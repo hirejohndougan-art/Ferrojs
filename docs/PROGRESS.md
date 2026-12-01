@@ -588,3 +588,12 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Decisions: D-061
 - Test262: 8699 (+0)
 - Next: 1.10c (error objects and a minimal `String()`).
+
+## 2026-12-01 03:40 UTC — Open questions recorded (chat session)
+- Result: review
+- Changed: new `docs/QUESTIONS.md` with the questions waiting on John and
+  the Actor/Critic review-loop items for the December monthly review. No
+  code changed; no task claimed.
+- Decisions: none
+- Test262: 8699 (+0)
+- Next: weekly report and monthly review are due; then 1.10c.
