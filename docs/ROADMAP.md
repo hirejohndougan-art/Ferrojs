@@ -202,7 +202,7 @@ Order matters: each task builds on the ones above it.
     engine; `print`, `$262` host object. First real baseline. Also
     regenerate `docs/reports/dashboard.md` (`tools/dashboard.sh`; it
     still shows the 2026-11-20 state). needs: 1.10c
-- [ ] 1.16 Scaling benchmarks (D-062, added 2026-12-22): benchmarks that
+- [~] (claimed 2026-12-22 19:13 UTC) 1.16 Scaling benchmarks (D-062, added 2026-12-22): benchmarks that
   run the same workload at size N and 2N (string built with `+=` in a
   loop, array grown by index, object with many properties added, a
   collection with a large live set) and a check, in `tools/bench.sh`,
