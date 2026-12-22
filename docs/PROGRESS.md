@@ -676,3 +676,23 @@ One entry per autopilot run, newest at the bottom. Format is in
   about 17,000 failures are `ReferenceError`s for missing built-ins
   (1.13a–i); about 2,300 throw `undefined` from method calls on string
   primitives (1.13d). Check the macOS job of the next weekly CI run.
+
+## 2026-12-22 19:55 UTC — 1.16 Scaling benchmarks
+- Result: merged
+- Changed: new `scaling` benchmark group (string `+=`, object grown by
+  index, named properties added, live linked list through several
+  collections), each at N and 2N; `benchcheck --scaling-known` fails a
+  2N/N ratio over 2.2× or an incomplete pair, and `tools/bench.sh` runs
+  it. Known exceptions in `conformance/scaling-known.txt` (only
+  shrinks). First ratios: concat 3.06× (flat strings copied on every
+  `+=`, listed; new task 1.17 fixes it), index 1.99×, properties
+  1.99×, live set 2.06×. Interp benchmarks drifted +0.6–2% against the
+  1.10c baseline with no engine change here (within 3%; rewritten).
+  Not risky and no `ferrojs-core` change, so no independent review.
+  Seen: the live-set loop costs about 10,000 instructions per
+  iteration, named properties about 14,000; worth a profile later.
+- Gate: all steps pass (Miri skipped: no nightly, `ferrojs-core`
+  unchanged).
+- Decisions: D-066
+- Test262: 12313 (+0)
+- Next: 1.17 (linear string building) or 1.12b, in roadmap order 1.17.

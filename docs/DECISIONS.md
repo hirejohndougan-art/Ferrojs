@@ -1685,3 +1685,39 @@ planning document and gets logged here as each is implemented.
   objects (D-054); async tests need Promise (1.14). Method calls on
   string primitives (`'a'.big()`) throw `undefined` until 1.13d, about
   2,300 failures. A native stack overflow would still abort the run.
+
+## D-066 Scaling benchmarks: `_n`/`_2n` pairs with a 2.2× limit and a known list
+- **Status:** Accepted (autopilot, 2026-12-22)
+- **Context:** task 1.16 (D-062): performance traps that pass Test262
+  (quadratic string building, quadratic growth, GC work that grows with
+  data it should not touch) must fail the gate.
+- **Decision:** a `scaling` benchmark group in `ferrojs-bench` runs each
+  workload at size N and 2N, as benchmarks named `<workload>_n` and
+  `<workload>_2n`. `benchcheck --scaling-known <file>` pairs them (any
+  benchmark group may add pairs) and fails when the 2N count is more
+  than 2.2× the N count, or when a pair is incomplete. The check needs
+  no baseline, so it runs before the toolchain comparison. Workloads:
+  string `+=` (N = 1,000), object grown by index (2,000), named
+  properties added (1,000), a linked list kept live while it grows
+  (30,000: every collection marks the list, so this is linear only
+  while the collection threshold grows with the live set). Workloads
+  known to be super-linear are listed in `conformance/scaling-known.txt`
+  with the task that fixes them; a listed workload that becomes linear,
+  or one that no longer runs, fails the check, so the list only shrinks
+  (like `tests/diff/pending.txt`, D-065). The pairs are also ordinary
+  benchmarks under the 3% regression check.
+- **First numbers:** concat 3.06× (flat strings copied on every `+=`;
+  listed, fixed by task 1.17), index growth 1.99×, named properties
+  1.99×, live set 2.06×.
+- **Why:** instruction counts are deterministic, so one pair per
+  workload gives a stable ratio without curve fitting; 2.2× leaves room
+  for N log N work and for the step pattern of collections (the live-set
+  ratio moves with where the thresholds fall) while a quadratic path
+  gives close to 4×. Sizes are large enough that the loop dominates the
+  call's fixed cost (which would pull the ratio below 2 and hide a
+  quadratic term).
+- **Rejected:** three or more sizes with a fitted exponent (more
+  Valgrind time for little gain); wall-clock timing (noisy on CI);
+  choosing sizes small enough that concat passes (hides the trap the
+  task exists to catch); arrays for index growth (no array literals
+  until 1.12b; switch the workload then).

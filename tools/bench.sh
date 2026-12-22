@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Instruction-count benchmarks with a 3% regression check (decision D-015).
+# Instruction-count benchmarks with a 3% regression check (decision D-015)
+# and a linear-scaling check of the `_n`/`_2n` workload pairs (task 1.16,
+# D-066; known exceptions in conformance/scaling-known.txt).
 #
 #   tools/bench.sh check            run the benchmarks, compare with the baseline
 #   tools/bench.sh check --write    same, then store the new counts (the gate)
@@ -16,6 +18,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 baseline="$root/conformance/bench-baseline.txt"
+known="$root/conformance/scaling-known.txt"
 cmd="${1:-check}"
 write="${2:-}"
 [ "$cmd" = check ] || { echo "usage: tools/bench.sh check [--write]"; exit 2; }
@@ -48,7 +51,8 @@ check="$root/target/release/benchcheck"
 echo "Benchmarks (instruction counts, $toolchain)"
 results="$(measure "$root" "$root/target")"
 status=0
-"$check" --summaries "$results" --baseline "$baseline" --toolchain "$toolchain" $write || status=$?
+"$check" --summaries "$results" --baseline "$baseline" --toolchain "$toolchain" \
+  --scaling-known "$known" $write || status=$?
 
 if [ "$status" = 3 ]; then
   echo "measuring origin/main with this toolchain for a comparable baseline..."
@@ -60,7 +64,8 @@ if [ "$status" = 3 ]; then
     "$check" --summaries "$main_results" --baseline "$tmp/baseline.txt" \
       --toolchain "$toolchain" --write >/dev/null
     status=0
-    "$check" --summaries "$results" --baseline "$tmp/baseline.txt" --toolchain "$toolchain" || status=$?
+    "$check" --summaries "$results" --baseline "$tmp/baseline.txt" --toolchain "$toolchain" \
+      --scaling-known "$known" || status=$?
   else
     echo "origin/main has no benchmarks yet; nothing to compare"
     status=0

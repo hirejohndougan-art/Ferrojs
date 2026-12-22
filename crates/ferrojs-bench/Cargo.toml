@@ -52,6 +52,10 @@ harness = false
 name = "interp"
 harness = false
 
+[[bench]]
+name = "scaling"
+harness = false
+
 [features]
 # See ferrojs-bytecode: measure dispatch with 150 extra ops (D-052).
 padding-ops = ["ferrojs-bytecode/padding-ops"]

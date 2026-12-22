@@ -202,12 +202,17 @@ Order matters: each task builds on the ones above it.
     engine; `print`, `$262` host object. First real baseline. Also
     regenerate `docs/reports/dashboard.md` (`tools/dashboard.sh`; it
     still shows the 2026-11-20 state). needs: 1.10c
-- [~] (claimed 2026-12-22 19:13 UTC) 1.16 Scaling benchmarks (D-062, added 2026-12-22): benchmarks that
+- [x] 1.16 (2026-12-22, D-066) Scaling benchmarks (D-062, added 2026-12-22): benchmarks that
   run the same workload at size N and 2N (string built with `+=` in a
   loop, array grown by index, object with many properties added, a
   collection with a large live set) and a check, in `tools/bench.sh`,
   that the 2N count stays under about 2.2× the N count (linear), so a
   quadratic path fails the gate. needs: 1.10b
+- [ ] 1.17 Linear string building (D-066, added 2026-12-22): `s += 'x'` in a
+  loop copies the whole string each time (scaling ratio 3.06×). Ropes or
+  an append buffer for concatenation results, flattened on demand;
+  remove `scaling/scaling/run.concat` from `conformance/scaling-known.txt`.
+  needs: 1.16
 - [x] 1.11 (2026-11-23) Host hooks for randomness, clocks and job ordering (D-008).
 - 1.12 Bytecode compiler, part 2 (split 2026-11-23: everything but
   default values needs objects, iterators or the interpreter):

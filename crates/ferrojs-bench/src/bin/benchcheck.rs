@@ -2,8 +2,11 @@
 //!
 //! ```text
 //! benchcheck --summaries <dir> --baseline <file> --toolchain <text>
-//!            [--threshold <percent>] [--write]
+//!            [--threshold <percent>] [--scaling-known <file>] [--write]
 //! ```
+//!
+//! With `--scaling-known`, the `_n`/`_2n` scaling pairs are checked for
+//! linear growth first (D-066); that check needs no baseline.
 //!
 //! Exit codes: 0 pass, 1 regression or missing benchmark, 2 usage or I/O
 //! error, 3 the baseline came from a different toolchain (not comparable).
@@ -14,6 +17,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ferrojs_bench::baseline::{compare, read_summaries, Baseline};
+use ferrojs_bench::scaling;
 
 fn main() -> ExitCode {
     match run() {
@@ -31,6 +35,7 @@ fn run() -> Result<ExitCode, String> {
     let mut toolchain = None;
     let mut threshold = 3.0;
     let mut write = false;
+    let mut scaling_known = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut value = || args.next().ok_or(format!("{a} needs a value"));
@@ -41,6 +46,7 @@ fn run() -> Result<ExitCode, String> {
             "--threshold" => {
                 threshold = value()?.parse().map_err(|_| "bad --threshold")?;
             }
+            "--scaling-known" => scaling_known = Some(PathBuf::from(value()?)),
             "--write" => write = true,
             _ => return Err(format!("unknown argument {a}")),
         }
@@ -56,6 +62,27 @@ fn run() -> Result<ExitCode, String> {
             summaries.display()
         ));
     }
+    if let Some(path) = scaling_known {
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let known = scaling::parse_known(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let s = scaling::check(&counts, &known);
+        println!(
+            "Scaling (2N/N instructions, limit {}x; known: {})",
+            scaling::MAX_RATIO,
+            path.display()
+        );
+        for line in &s.report {
+            println!("{line}");
+        }
+        if !s.passed() {
+            for f in &s.failures {
+                println!("  FAIL {f}");
+            }
+            return Ok(ExitCode::from(1));
+        }
+    }
+
     let new = Baseline {
         toolchain: toolchain.clone(),
         counts,
