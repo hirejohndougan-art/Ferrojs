@@ -198,7 +198,7 @@ Order matters: each task builds on the ones above it.
     objects (constructor, `name`, `message`, prototype chain), and the
     constructors exist as globals; a minimal `String()` for values the
     harness prints. The rest of 1.13 stays there. needs: 1.10b
-  - [ ] 1.10d Hook the Test262 runner's `ferrojs` engine to the real
+  - [~] (claimed 2026-12-22 17:15 UTC) 1.10d Hook the Test262 runner's `ferrojs` engine to the real
     engine; `print`, `$262` host object. First real baseline. Also
     regenerate `docs/reports/dashboard.md` (`tools/dashboard.sh`; it
     still shows the 2026-11-20 state). needs: 1.10c
