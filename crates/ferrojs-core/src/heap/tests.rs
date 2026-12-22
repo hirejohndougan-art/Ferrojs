@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+// The models are B-tree maps: the stress tests pick cells by iterating
+// them, and a hash map's order changes from process to process, which made
+// these seeded tests nondeterministic (a rare out-of-memory in CI).
+use std::collections::BTreeMap;
 
 use super::*;
 use crate::cage::NULL_REGION;
@@ -403,7 +406,7 @@ fn stress_collect_on_every_allocation() {
         (rng % n.max(1) as u64) as u32
     };
     // offset -> (id, edges) for every cell the model believes is alive.
-    let mut model: HashMap<u32, (u32, Vec<u32>)> = HashMap::new();
+    let mut model: BTreeMap<u32, (u32, Vec<u32>)> = BTreeMap::new();
     let mut roots: Vec<u32> = Vec::new();
     for step in 0..steps {
         // Mostly small cells, sometimes a large one.
@@ -580,7 +583,7 @@ fn stress_periodic_collection_with_chunk_runs() {
         rng ^= rng << 17;
         (rng % n.max(1) as u64) as u32
     };
-    let mut model: HashMap<u32, (u32, Vec<u32>)> = HashMap::new();
+    let mut model: BTreeMap<u32, (u32, Vec<u32>)> = BTreeMap::new();
     let mut roots: Vec<u32> = Vec::new();
     for step in 0..steps {
         let len = match next(40) {
