@@ -17,6 +17,10 @@ Rules for files:
   objects). Print `e.name` or `e instanceof X`, not `e.message`.
 - Only files under `errors/` may end with an uncaught error (the tests check
   this). Every other file must run to completion and print something.
+- A file FerroJS gets wrong because a feature is missing (not a
+  regression) may be listed in `pending.txt` with the task that fixes it
+  (D-065). Take it off the list as soon as it matches; the run fails until
+  then.
 - Group files by area in subdirectories. Add a file whenever a bug is fixed
   in an area this corpus can reach.
 

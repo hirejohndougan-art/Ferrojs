@@ -17,6 +17,7 @@ name = "dashboard"
 path = "src/bin/dashboard.rs"
 
 [dependencies]
+ferrojs = { path = "../ferrojs" }
 ferrojs-bench = { path = "../ferrojs-bench" }
 ferrojs-compiler = { path = "../ferrojs-compiler" }
 rayon = "1"

@@ -7,7 +7,7 @@
 //!   --filter <prefix>       only tests under this path, e.g. built-ins/Array (repeatable)
 //!   --no-intl               skip intl402 tests
 //!   --threads <n>           parallel runs (default: all cores)
-//!   --timeout <secs>        per-test timeout for external engines (default: 10)
+//!   --timeout <secs>        per-test timeout (default: 10)
 //!   --out <file>            write the full JSON report here
 //!   --baseline <file>       fail if any test listed here no longer passes
 //!   --write-baseline <file> save the passing tests as the new baseline
@@ -84,7 +84,7 @@ fn main() -> ExitCode {
     }
 
     let engine: Box<dyn Engine> = match args.engine.as_str() {
-        "ferrojs" => Box::new(FerroJs),
+        "ferrojs" => Box::new(FerroJs::new(args.timeout)),
         "node" => Box::new(External::node(args.timeout)),
         other => {
             eprintln!("unknown engine {other} (expected ferrojs or node)");

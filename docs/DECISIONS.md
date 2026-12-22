@@ -1646,3 +1646,42 @@ planning document and gets logged here as each is implemented.
   TypeError fails cleanly instead; `new String` waits for 1.13d;
   `Error.isError` and `Error.captureStackTrace` aren't there;
   `error_summary` ignores a non-string `name`.
+
+## D-065 The Test262 runner runs FerroJS in process; a pending list for the diff corpus
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.10d.
+- **Choice:** the runner's `ferrojs` engine (also used by `jsdiff`) runs
+  every script job on a fresh `ferrojs::Engine` (a new realm per job), on
+  its own thread with a 64 MiB stack, after the front end's early-error
+  check that decided negative syntax tests before (so those verdicts
+  can't change). A watchdog in the calling thread sets the engine's
+  interrupt flag at the timeout (`--timeout`, default 10 s, now for every
+  engine) and reports `Timeout`; a panic is caught and reported as a
+  crash. Host hooks: `print` (`String(msg)`, like the Node driver) and a
+  minimal `$262` with `global` and an empty `agent`, made by a setup
+  script as an implicit global assignment so it is configurable. Module
+  jobs are "not run" until modules exist. Uncaught errors report the
+  error's name (a thrown primitive gets a name that matches no error
+  type), syntax errors from the compiler the parse phase, compiler
+  `Unsupported` is "not run". First real baseline: 12,313 runs pass
+  (+3,614).
+  The diff corpus gets `tests/diff/pending.txt`, read only for
+  `--engine ferrojs`: files FerroJS is known to get wrong. A listed file
+  that differs is reported as pending; a listed file that matches, or a
+  name not in the corpus, fails the run, so the list only shrinks.
+- **Why:** running files for real is what 1.10 was for, but the corpus
+  uses built-ins FerroJS doesn't have yet (`Object.is`), and before this
+  task every file but one was skipped anyway, so the list compares more
+  than before, never less. Threads per job are cheap next to engine
+  setup (about 100 s for the whole suite on two cores) and give each job
+  a known stack and a clean timeout without a shared watchdog.
+- **Rejected:** treating a `ReferenceError` the reference doesn't throw
+  as "not run" (it would hide real scoping bugs); editing corpus files
+  to avoid missing built-ins (the corpus tests JavaScript, not FerroJS's
+  gaps); worker processes for FerroJS like Node's (isolation from
+  aborts, but a protocol and process start-up per job for no current
+  need; revisit if a stack overflow or abort ever kills a run).
+- **Known gaps:** `$262.evalScript`, `createRealm`, `detachArrayBuffer`
+  and `gc` need host functions that call into JavaScript or return
+  objects (D-054); async tests need Promise (1.14). Method calls on
+  string primitives (`'a'.big()`) throw `undefined` until 1.13d, about
+  2,300 failures. A native stack overflow would still abort the run.

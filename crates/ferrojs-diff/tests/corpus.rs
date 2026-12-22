@@ -2,7 +2,7 @@
 //! a second Node.js process. This checks the harness end to end and that
 //! every corpus file is deterministic. Skipped when `node` isn't installed.
 
-use ferrojs_diff::{load_corpus, run};
+use ferrojs_diff::{load_corpus, parse_pending, run};
 use ferrojs_test262::engine::{Execution, External, FerroJs};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -67,14 +67,20 @@ fn node_matches_node_on_the_corpus() {
 }
 
 #[test]
-fn ferrojs_runs_only_files_with_early_errors_until_it_runs_javascript() {
+fn ferrojs_matches_node_on_the_corpus() {
+    if !node_available() {
+        eprintln!("node not found; skipping");
+        return;
+    }
     let cases = load_corpus(&corpus_dir()).expect("corpus loads");
-    // The reference is never consulted for skipped files. FerroJS can parse
-    // (task 1.5) but not run code, so only files it rejects before running
-    // are compared: the syntax-error case.
-    let report = run(&cases, &FerroJs, &FerroJs);
-    assert!(report.passed());
-    assert_eq!(report.skipped(), cases.len() - 1);
+    let ferrojs = FerroJs::new(Duration::from_secs(10));
+    let mut report = run(&cases, &ferrojs, &External::node(Duration::from_secs(10)));
+    let pending = std::fs::read_to_string(corpus_dir().join("pending.txt")).unwrap_or_default();
+    report.apply_pending(&parse_pending(&pending));
+    assert!(report.passed(), "\n{report}");
+    // FerroJS runs JavaScript (task 1.10d): files are compared, not only
+    // the one rejected before running.
+    assert!(report.matched() >= 2, "\n{report}");
 }
 
 trait RunCase {

@@ -1,0 +1,7 @@
+# Corpus files FerroJS is known to get wrong (D-065), checked only for
+# `--engine ferrojs`. A listed file that still differs is reported as
+# pending; one that matches Node fails the run until it is taken off this
+# list. Never add a file to hide a regression: only files that never matched.
+# Format: <file>  # <why, and the task that fixes it>
+
+basics/arithmetic.js  # `Object.is` (1.13a)

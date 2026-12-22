@@ -12,9 +12,13 @@
 //! differs. `--engine node` compares Node.js with a second, independent Node.js
 //! process: it checks the harness and that every corpus file is
 //! deterministic.
+//!
+//! For `--engine ferrojs`, a `pending.txt` in a corpus directory lists files
+//! FerroJS is known to get wrong (D-065); see `ferrojs_diff::parse_pending`.
 
-use ferrojs_diff::{load_corpus, run};
+use ferrojs_diff::{load_corpus, parse_pending, run};
 use ferrojs_test262::engine::{Engine, External, FerroJs};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -44,7 +48,7 @@ fn main() -> ExitCode {
     }
 
     let engine: Box<dyn Engine> = match engine_name.as_str() {
-        "ferrojs" => Box::new(FerroJs),
+        "ferrojs" => Box::new(FerroJs::new(timeout)),
         "node" => Box::new(External::node(timeout)),
         other => {
             return usage(&format!(
@@ -55,7 +59,18 @@ fn main() -> ExitCode {
     let reference = External::node(timeout);
 
     let mut cases = Vec::new();
+    let mut pending = BTreeMap::new();
     for root in &roots {
+        let list = root.join("pending.txt");
+        if engine_name == "ferrojs" && list.is_file() {
+            match std::fs::read_to_string(&list) {
+                Ok(text) => pending.extend(parse_pending(&text)),
+                Err(e) => {
+                    eprintln!("could not read {}: {e}", list.display());
+                    return ExitCode::from(2);
+                }
+            }
+        }
         match load_corpus(root) {
             Ok(c) => cases.extend(c),
             Err(e) => {
@@ -69,7 +84,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let report = run(&cases, engine.as_ref(), &reference);
+    let mut report = run(&cases, engine.as_ref(), &reference);
+    report.apply_pending(&pending);
     println!("Differential test: {} vs node", engine.name());
     print!("{report}");
     if report.passed() {

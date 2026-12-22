@@ -8,11 +8,15 @@ use crate::job::{Job, Mode};
 use crate::metadata::Phase;
 use ferrojs_compiler::Goal;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// An uncaught error.
@@ -45,12 +49,43 @@ pub trait Engine: Send + Sync {
     fn run(&self, job: &Job) -> Execution;
 }
 
-/// FerroJS itself. It can parse and check early errors (task 1.5) but not
-/// run code yet, so only negative syntax tests can pass; everything that
-/// parses is reported as not run, until the interpreter lands (task 1.10).
-pub struct FerroJs;
+/// FerroJS itself, in process (task 1.10d). Every job gets a fresh
+/// [`ferrojs::Engine`] (a new realm, as Test262 requires) on its own thread,
+/// with Test262's host-defined `print` and a minimal `$262`.
+///
+/// The front end's early-error check runs first, exactly as before the
+/// engine could run code, so a negative syntax test is judged the same way
+/// whatever the interpreter does. Modules can't run yet and are reported as
+/// not run.
+pub struct FerroJs {
+    timeout: Duration,
+}
+
+/// Stack for the thread a job runs on. The compiler and the interpreter's
+/// native helpers recurse on deeply nested source; a stack overflow would
+/// abort the whole run, so give them room (only touched pages cost memory).
+const JOB_STACK: usize = 64 << 20;
+
+/// How long a job may take to stop after its interrupt flag is set before
+/// the runner gives up waiting for its thread.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Defines `$262` for a job. Host functions can only return primitives and
+/// can't call back into JavaScript yet (D-054), so `$262` has what plain
+/// JavaScript can build: `global` and an empty `agent`. `evalScript`,
+/// `createRealm`, `detachArrayBuffer` and `gc` come with the features they
+/// need. An implicit global assignment, not `var`, so `$262` is
+/// configurable as in other hosts; the global object comes from a sloppy
+/// function's `this` because top-level `this` doesn't compile yet.
+const SETUP_262: &str = "$262 = { agent: {} }; $262.global = (function () { return this; })();";
 
 impl FerroJs {
+    /// `timeout` is the wall-clock limit per job; a job still running then
+    /// is interrupted and reported as timed out.
+    pub fn new(timeout: Duration) -> FerroJs {
+        FerroJs { timeout }
+    }
+
     /// The (source, goal) pairs a job is made of. A module job's prelude is a
     /// separate script, checked first.
     fn sources(job: &Job) -> Vec<(String, Goal)> {
@@ -66,6 +101,100 @@ impl FerroJs {
             _ => vec![(job.script_source(), Goal::Script)],
         }
     }
+
+    /// Runs `source` as a script on a fresh engine, on a new thread, within
+    /// the timeout.
+    fn execute(&self, source: String) -> Execution {
+        let (stop_tx, stop_rx) = mpsc::channel::<Arc<AtomicBool>>();
+        let (done_tx, done_rx) = mpsc::channel::<Execution>();
+        let spawned = std::thread::Builder::new()
+            .name("ferrojs-job".into())
+            .stack_size(JOB_STACK)
+            .spawn(move || {
+                let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    run_in_fresh_engine(&source, &stop_tx)
+                }));
+                let execution = result.unwrap_or_else(|panic| {
+                    let why = panic
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| panic.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unknown panic".into());
+                    Execution::Crash(format!("panic: {why}"))
+                });
+                let _ = done_tx.send(execution);
+            });
+        if let Err(e) = spawned {
+            return Execution::Crash(format!("could not start a job thread: {e}"));
+        }
+        match done_rx.recv_timeout(self.timeout) {
+            Ok(execution) => execution,
+            Err(RecvTimeoutError::Disconnected) => Execution::Crash("job thread died".into()),
+            Err(RecvTimeoutError::Timeout) => {
+                // Stop the script, then wait (bounded) so a timed-out job
+                // doesn't keep a core busy. A job that never checks the
+                // flag is left behind; its thread ends with the process.
+                if let Ok(flag) = stop_rx.try_recv() {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                let _ = done_rx.recv_timeout(STOP_GRACE);
+                Execution::Timeout
+            }
+        }
+    }
+}
+
+/// The body of a job thread: makes the engine, hands its interrupt flag to
+/// the runner, installs the host hooks and runs the script.
+fn run_in_fresh_engine(source: &str, stop: &mpsc::Sender<Arc<AtomicBool>>) -> Execution {
+    let mut engine = match ferrojs::Engine::new() {
+        Ok(e) => e,
+        Err(e) => return Execution::Crash(format!("could not make an engine: {e}")),
+    };
+    let _ = stop.send(engine.interrupt_handle());
+
+    let printed = Rc::new(RefCell::new(Vec::new()));
+    let sink = printed.clone();
+    let installed = engine.register("print", move |args| {
+        // `String(msg)`, like the Node driver: no argument prints `undefined`.
+        let line = args
+            .first()
+            .unwrap_or(&ferrojs::JsValue::Undefined)
+            .to_string();
+        sink.borrow_mut().push(line);
+        Ok(ferrojs::JsValue::Undefined)
+    });
+    if let Err(e) = installed {
+        return Execution::Crash(format!("could not install print: {e}"));
+    }
+    if let Err(e) = engine.run(SETUP_262) {
+        return Execution::Crash(format!("could not define $262: {e}"));
+    }
+
+    let error = match engine.run(source) {
+        Ok(()) => None,
+        Err(ferrojs::Error::Syntax { message, .. }) => Some(Thrown {
+            phase: Some(Phase::Parse),
+            name: "SyntaxError".into(),
+            message,
+        }),
+        Err(ferrojs::Error::Unsupported(what)) => return Execution::Unsupported(what),
+        Err(ferrojs::Error::Uncaught {
+            value,
+            name,
+            message,
+        }) => Some(Thrown {
+            phase: Some(Phase::Runtime),
+            // A thrown primitive has no name: report it as the value, so
+            // it can never match an expected error type.
+            name: name.unwrap_or_else(|| format!("(thrown {value})")),
+            message: message.unwrap_or_default(),
+        }),
+        Err(ferrojs::Error::Terminated) => return Execution::Timeout,
+        Err(ferrojs::Error::OutOfMemory) => return Execution::Crash("out of memory".into()),
+    };
+    let printed = printed.borrow().clone();
+    Execution::Completed { error, printed }
 }
 
 impl Engine for FerroJs {
@@ -94,7 +223,10 @@ impl Engine for FerroJs {
                 error: None,
                 printed: Vec::new(),
             },
-            _ => Execution::Unsupported("FerroJS parses this but cannot run it yet".into()),
+            _ if job.mode == Mode::Module => {
+                Execution::Unsupported("FerroJS cannot run modules yet".into())
+            }
+            _ => self.execute(job.script_source()),
         }
     }
 }
@@ -305,9 +437,20 @@ mod tests {
         )
     }
 
+    fn ferrojs() -> FerroJs {
+        FerroJs::new(Duration::from_secs(10))
+    }
+
+    fn completed(e: &Execution) -> (&Option<Thrown>, &[String]) {
+        match e {
+            Execution::Completed { error, printed } => (error, printed),
+            other => panic!("not completed: {other:?}"),
+        }
+    }
+
     #[test]
     fn ferrojs_reports_early_errors_in_the_parse_phase() {
-        let e = FerroJs.run(&job(
+        let e = ferrojs().run(&job(
             Mode::NonStrict,
             "",
             "let a; let a;",
@@ -316,16 +459,18 @@ mod tests {
         assert!(parse_error(&e), "{e:?}");
         // The strict prelude counts: this only fails in strict mode.
         let strict = job(Mode::Strict, "'use strict';\n", "with ({}) {}", None);
-        assert!(parse_error(&FerroJs.run(&strict)));
-        assert!(matches!(
-            FerroJs.run(&job(Mode::NonStrict, "", "with ({}) {}", None)),
-            Execution::Unsupported(_)
-        ));
+        assert!(parse_error(&ferrojs().run(&strict)));
+        assert!(!parse_error(&ferrojs().run(&job(
+            Mode::NonStrict,
+            "",
+            "with ({}) {}",
+            None
+        ))));
     }
 
     #[test]
     fn ferrojs_missing_an_early_error_is_a_failure_not_a_skip() {
-        let e = FerroJs.run(&job(Mode::NonStrict, "", "1;", Some(Phase::Parse)));
+        let e = ferrojs().run(&job(Mode::NonStrict, "", "1;", Some(Phase::Parse)));
         assert_eq!(
             e,
             Execution::Completed {
@@ -333,13 +478,70 @@ mod tests {
                 printed: Vec::new()
             }
         );
-        // Runtime and resolution errors need execution, so those are not run.
-        for phase in [Phase::Runtime, Phase::Resolution] {
-            assert!(matches!(
-                FerroJs.run(&job(Mode::NonStrict, "", "1;", Some(phase))),
-                Execution::Unsupported(_)
-            ));
-        }
+    }
+
+    #[test]
+    fn ferrojs_runs_scripts_and_collects_print() {
+        let e = ferrojs().run(&job(
+            Mode::NonStrict,
+            "var p = 'x';\n",
+            "print(p + 1); print(2 * 3); print();",
+            None,
+        ));
+        let (error, printed) = completed(&e);
+        assert_eq!(*error, None);
+        assert_eq!(printed, ["x1", "6", "undefined"]);
+    }
+
+    #[test]
+    fn ferrojs_reports_runtime_errors_by_name() {
+        let e = ferrojs().run(&job(Mode::NonStrict, "", "print(1); nope;", None));
+        let (error, printed) = completed(&e);
+        let t = error.as_ref().expect("threw");
+        assert_eq!(t.phase, Some(Phase::Runtime));
+        assert_eq!(t.name, "ReferenceError");
+        assert_eq!(printed, ["1"]);
+
+        // A user-defined error class reports its name; a thrown primitive
+        // never looks like an error type.
+        let e = ferrojs().run(&job(
+            Mode::NonStrict,
+            "function Test262Error(m) { this.message = m; }\n\
+             Test262Error.prototype.name = 'Test262Error';\n",
+            "throw new Test262Error('bad');",
+            None,
+        ));
+        let t = completed(&e).0.clone().expect("threw");
+        assert_eq!(
+            (t.name.as_str(), t.message.as_str()),
+            ("Test262Error", "bad")
+        );
+        let e = ferrojs().run(&job(Mode::NonStrict, "", "throw 'TypeError';", None));
+        assert_ne!(completed(&e).0.as_ref().expect("threw").name, "TypeError");
+    }
+
+    #[test]
+    fn ferrojs_gives_each_job_a_fresh_realm_with_262() {
+        let a = ferrojs().run(&job(Mode::NonStrict, "", "var leaked = 1;", None));
+        assert_eq!(completed(&a).0, &None);
+        let b = ferrojs().run(&job(
+            Mode::NonStrict,
+            "",
+            "print(typeof leaked); print($262.global === (function () { return this; })()); print(typeof $262.agent);",
+            None,
+        ));
+        assert_eq!(completed(&b).1, ["undefined", "true", "object"]);
+    }
+
+    #[test]
+    fn ferrojs_times_out_endless_loops() {
+        let e = FerroJs::new(Duration::from_millis(200)).run(&job(
+            Mode::NonStrict,
+            "",
+            "for (;;) {}",
+            None,
+        ));
+        assert_eq!(e, Execution::Timeout);
     }
 
     #[test]
@@ -350,11 +552,11 @@ mod tests {
             "export const y = await 2;",
             None,
         );
-        assert!(matches!(FerroJs.run(&m), Execution::Unsupported(_)));
+        assert!(matches!(ferrojs().run(&m), Execution::Unsupported(_)));
         // The prelude is a script: `await` there is not top-level await.
         let bad = job(Mode::Module, "await 1;", "export {};", None);
-        assert!(parse_error(&FerroJs.run(&bad)));
+        assert!(parse_error(&ferrojs().run(&bad)));
         let bad = job(Mode::Module, "", "with ({}) {}", Some(Phase::Parse));
-        assert!(parse_error(&FerroJs.run(&bad)));
+        assert!(parse_error(&ferrojs().run(&bad)));
     }
 }

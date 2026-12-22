@@ -6,11 +6,11 @@ bytecode/bytecode/dispatch.count_loop 1138905
 heap/heap_alloc/bump_alloc.mixed 167391
 heap/heap_alloc/collect.half_live 439835
 heap/heap_alloc/cx_alloc.mixed 214725
-interp/interp/run.accessors 14335847
+interp/interp/run.accessors 14335833
 interp/interp/run.global_strings 4903364
 interp/interp/run.loop_with_calls 3099059
-interp/interp/run.properties 18303327
-objects/objects/get_large.large 1582879
+interp/interp/run.properties 18294323
+objects/objects/get_large.large 1583072
 objects/objects/get_set.two_objects 2004868
 parse/parse_group/front_end.mixed 1166545
 value/value_encoding/as_number.mixed 25447

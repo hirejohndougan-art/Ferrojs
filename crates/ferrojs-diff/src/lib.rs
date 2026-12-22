@@ -13,9 +13,16 @@
 //!
 //! An engine that reports `Unsupported` is counted as skipped, never as a
 //! match. A crash or timeout on either side is a difference.
+//!
+//! A corpus may list files FerroJS is known to get wrong in `pending.txt`
+//! (D-065), like the Test262 baseline in reverse: a listed file that still
+//! differs is reported as pending, not as a failure, and a listed file that
+//! now matches fails the run until it is taken off the list, so the list
+//! only shrinks.
 
 use ferrojs_test262::engine::{Engine, Execution, Thrown};
 use ferrojs_test262::job::{Job, Mode};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -80,6 +87,8 @@ pub enum Outcome {
     /// The engine under test can't run this file yet.
     Skipped(String),
     Differ(String),
+    /// Differs, but the file is listed in `pending.txt` as a known gap.
+    Pending(String),
 }
 
 fn describe_error(e: &Option<Thrown>) -> String {
@@ -171,9 +180,53 @@ impl Report {
     pub fn differ(&self) -> usize {
         self.differences().count()
     }
+    pub fn pending(&self) -> usize {
+        self.count(|o| matches!(o, Outcome::Pending(_)))
+    }
     pub fn passed(&self) -> bool {
         self.differ() == 0
     }
+
+    /// Applies a pending list (file name → reason): a listed file that
+    /// differs becomes pending; one that matches, or a name that isn't in
+    /// the corpus, is a difference, so the list can't hide anything or go
+    /// stale.
+    pub fn apply_pending(&mut self, pending: &BTreeMap<String, String>) {
+        for (name, outcome) in &mut self.results {
+            if !pending.contains_key(name) {
+                continue;
+            }
+            *outcome = match std::mem::replace(outcome, Outcome::Match) {
+                Outcome::Differ(why) => Outcome::Pending(why),
+                Outcome::Match => Outcome::Differ(
+                    "listed in pending.txt but matches now: take it off the list".into(),
+                ),
+                other => other,
+            };
+        }
+        for name in pending.keys() {
+            if !self.results.iter().any(|(n, _)| n == name) {
+                self.results.push((
+                    format!("pending.txt: {name}"),
+                    Outcome::Differ("no such corpus file".into()),
+                ));
+            }
+        }
+    }
+}
+
+/// Reads a pending list: one corpus file name per line (relative to the
+/// corpus root, `/` separators), optionally followed by `#` and the reason.
+/// Blank lines and lines starting with `#` are ignored.
+pub fn parse_pending(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| match l.split_once('#') {
+            Some((name, why)) => (name.trim().to_owned(), why.trim().to_owned()),
+            None => (l.to_owned(), String::new()),
+        })
+        .collect()
 }
 
 impl fmt::Display for Report {
@@ -181,12 +234,18 @@ impl fmt::Display for Report {
         for (name, why) in self.differences() {
             writeln!(f, "  DIFFER {name}: {why}")?;
         }
+        for (name, o) in &self.results {
+            if let Outcome::Pending(why) = o {
+                writeln!(f, "  pending {name}: {why}")?;
+            }
+        }
         writeln!(
             f,
-            "  {} files: {} match, {} differ, {} skipped (engine can't run them yet)",
+            "  {} files: {} match, {} differ, {} pending (pending.txt), {} skipped (engine can't run them yet)",
             self.results.len(),
             self.matched(),
             self.differ(),
+            self.pending(),
             self.skipped()
         )
     }
@@ -317,6 +376,33 @@ mod tests {
         assert!(!report.passed());
         assert_eq!(report.differences().next().unwrap().0, "b.js");
         assert!(report.to_string().contains("DIFFER b.js"));
+    }
+
+    #[test]
+    fn pending_files_may_differ_but_not_match() {
+        let pending =
+            parse_pending("# known gaps\n\nb.js  # needs Object.is\nc.js\ngone.js # removed\n");
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending["b.js"], "needs Object.is");
+        assert_eq!(pending["c.js"], "");
+        let mut report = Report {
+            results: vec![
+                ("a.js".into(), Outcome::Differ("x".into())),
+                ("b.js".into(), Outcome::Differ("y".into())),
+                ("c.js".into(), Outcome::Match),
+                ("d.js".into(), Outcome::Skipped("z".into())),
+            ],
+        };
+        report.apply_pending(&pending);
+        assert_eq!(report.results[0].1, Outcome::Differ("x".into()));
+        assert_eq!(report.results[1].1, Outcome::Pending("y".into()));
+        assert!(matches!(&report.results[2].1, Outcome::Differ(w) if w.contains("take it off")));
+        assert!(report
+            .results
+            .iter()
+            .any(|(n, _)| n == "pending.txt: gone.js"));
+        assert_eq!((report.pending(), report.differ()), (1, 3));
+        assert!(report.to_string().contains("pending b.js: y"));
     }
 
     #[test]
