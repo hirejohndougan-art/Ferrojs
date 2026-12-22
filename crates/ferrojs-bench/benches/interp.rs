@@ -36,6 +36,9 @@ fn loaded(f: &CompiledFunction) -> (Vm, u32) {
     })
     .expect("a heap");
     let t = vm.load(f).expect("loads");
+    // The one-time setup (intrinsics, built-in globals) isn't part of
+    // what these benchmarks measure (D-064).
+    vm.init().expect("a heap");
     (vm, t)
 }
 

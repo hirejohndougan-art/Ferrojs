@@ -35,7 +35,6 @@ use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use ferrojs_bytecode::ErrorKind;
 use ferrojs_compiler::CompileError;
 use ferrojs_vm::interp::{LoadError, Outcome};
 use ferrojs_vm::{Vm, VmOptions};
@@ -83,13 +82,17 @@ pub enum Error {
     Unsupported(String),
     /// The script threw and nothing caught it.
     Uncaught {
-        /// The thrown value. Until error objects exist (task 1.13), errors
-        /// the engine throws are `undefined` with `name` and `message` set.
+        /// The thrown value (an error object shows as
+        /// [`JsValue::Object`]).
         value: JsValue,
-        /// The error constructor's name, for errors the engine threw.
-        name: Option<&'static str>,
-        /// What went wrong, for errors the engine threw.
-        message: Option<&'static str>,
+        /// The error's name, if the thrown value is an object that has
+        /// one: its `name` property, else its constructor's name (task
+        /// 1.10c). Errors the engine throws are `TypeError`,
+        /// `ReferenceError`, ... objects.
+        name: Option<String>,
+        /// The error's `message` property, when there is a name (empty if
+        /// it has none).
+        message: Option<String>,
     },
     /// [`Engine::interrupt_handle`] was set while the script ran.
     Terminated,
@@ -99,12 +102,12 @@ pub enum Error {
 
 impl Error {
     /// The JavaScript error constructor this corresponds to, if any:
-    /// `SyntaxError` for syntax errors, the engine's error kind for
-    /// uncaught errors it threw.
-    pub fn name(&self) -> Option<&'static str> {
+    /// `SyntaxError` for syntax errors, the error's name for uncaught
+    /// errors.
+    pub fn name(&self) -> Option<&str> {
         match self {
             Error::Syntax { .. } => Some("SyntaxError"),
-            Error::Uncaught { name, .. } => *name,
+            Error::Uncaught { name, .. } => name.as_deref(),
             _ => None,
         }
     }
@@ -125,7 +128,10 @@ impl fmt::Display for Error {
                 name: Some(name),
                 message,
                 ..
-            } => write!(f, "Uncaught {name}: {}", message.unwrap_or("")),
+            } => match message.as_deref() {
+                Some(m) if !m.is_empty() => write!(f, "Uncaught {name}: {m}"),
+                _ => write!(f, "Uncaught {name}"),
+            },
             Error::Uncaught { value, .. } => write!(f, "Uncaught {value}"),
             Error::Terminated => f.write_str("terminated"),
             Error::OutOfMemory => f.write_str("out of memory"),
@@ -214,22 +220,19 @@ impl Engine {
         })?;
         match outcome {
             Outcome::Returned(_) => Ok(()),
-            Outcome::Threw(v, kind) => {
+            Outcome::Threw(v, _) => {
+                // Read before anything allocates: `v` is only valid until
+                // then.
+                let summary = self.vm.error_summary(v);
                 let value = self.vm.host_value(v);
-                Err(match kind {
-                    Some(k) => {
-                        let (name, message) = describe(k);
-                        Error::Uncaught {
-                            value,
-                            name: Some(name),
-                            message: Some(message),
-                        }
-                    }
-                    None => Error::Uncaught {
-                        value,
-                        name: None,
-                        message: None,
-                    },
+                let (name, message) = match summary {
+                    Some((n, m)) => (Some(n), Some(m)),
+                    None => (None, None),
+                };
+                Err(Error::Uncaught {
+                    value,
+                    name,
+                    message,
                 })
             }
             Outcome::Terminated => Err(Error::Terminated),
@@ -253,40 +256,6 @@ impl Engine {
     /// while set every run stops at its first check.
     pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
         self.vm.interrupt.clone()
-    }
-}
-
-/// The error constructor and a message for an error the engine threw.
-fn describe(k: ErrorKind) -> (&'static str, &'static str) {
-    match k {
-        ErrorKind::UninitializedBinding => (
-            "ReferenceError",
-            "cannot access a variable before its declaration has run",
-        ),
-        ErrorKind::ConstAssignment => ("TypeError", "assignment to a constant"),
-        ErrorKind::NotCallable => ("TypeError", "not a function"),
-        ErrorKind::StackOverflow => ("RangeError", "maximum call stack size exceeded"),
-        ErrorKind::UnresolvableReference => ("ReferenceError", "a name is not defined"),
-        ErrorKind::GlobalRedeclaration => (
-            "SyntaxError",
-            "a global declaration clashes with an existing one",
-        ),
-        ErrorKind::InvalidAssignmentTarget => ("ReferenceError", "invalid assignment target"),
-        ErrorKind::NullishBase => (
-            "TypeError",
-            "cannot read or write properties of undefined or null",
-        ),
-        ErrorKind::NotAnObject => ("TypeError", "the right side of 'in' is not an object"),
-        ErrorKind::PropertyRefused => ("TypeError", "the property can't be assigned or deleted"),
-        ErrorKind::HostResult => (
-            "TypeError",
-            "a host function returned an object or a function",
-        ),
-        ErrorKind::NotAConstructor => ("TypeError", "not a constructor"),
-        ErrorKind::BadInstanceOf => (
-            "TypeError",
-            "the right side of 'instanceof' is not callable or has no object prototype",
-        ),
     }
 }
 

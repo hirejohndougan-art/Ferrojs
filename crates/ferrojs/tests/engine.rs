@@ -111,6 +111,31 @@ fn errors_carry_their_kind_and_phase() {
 }
 
 #[test]
+fn thrown_error_objects_report_their_name_and_message() {
+    let mut e = Engine::new().unwrap();
+    let err = e.run("throw new TypeError('boom')").unwrap_err();
+    assert_eq!(
+        err,
+        Error::Uncaught {
+            value: JsValue::Object,
+            name: Some("TypeError".into()),
+            message: Some("boom".into()),
+        }
+    );
+    assert_eq!(err.to_string(), "Uncaught TypeError: boom");
+    let err = e
+        .run("var x = new Error(); x.name = 'Mine'; throw x")
+        .unwrap_err();
+    assert_eq!(err.to_string(), "Uncaught Mine");
+    // No `name`: the constructor's.
+    let err = e.run("function Plain() {} throw new Plain()").unwrap_err();
+    assert_eq!(err.name(), Some("Plain"));
+    // An engine error caught and thrown again keeps its name.
+    let err = e.run("try { null.x } catch (c) { throw c }").unwrap_err();
+    assert_eq!(err.name(), Some("TypeError"));
+}
+
+#[test]
 fn the_interrupt_handle_terminates_a_running_script() {
     let mut e = Engine::new().unwrap();
     let stop = e.interrupt_handle();

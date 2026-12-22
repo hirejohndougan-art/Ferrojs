@@ -47,8 +47,15 @@
 //!   copies `this` and the arguments out of the heap, runs the closure
 //!   and stores its result; no frame is pushed.
 //!
-//! Error objects come with 1.13: until then a thrown error is `undefined`
-//! with its [`ErrorKind`] recorded, as in the toy context.
+//! - **Built-in functions** (task 1.10c, D-064): host function objects
+//!   whose internal word carries [`builtins::BUILTIN_TAG`] and an index
+//!   into the static table in [`crate::builtins`]. Unlike host functions
+//!   they work on the heap directly, through the interpreter.
+//!
+//! - **Errors** (task 1.10c, D-064): every error the engine throws is a
+//!   real error object (`TypeError`, `ReferenceError`, ...) with a
+//!   `message`, made from the intrinsics; its [`ErrorKind`] is recorded
+//!   too, for embedders.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -67,6 +74,7 @@ use ferrojs_core::gc::{Global, Scope};
 use ferrojs_core::{Gc, NoGc};
 use ferrojs_value::{HeapRef, Kind, Value};
 
+use crate::builtins::{self, Builtin, ErrorType};
 use crate::native::{DefineError, HostValue, NativeFn};
 use crate::shape::Attrs;
 use crate::{
@@ -222,14 +230,27 @@ pub(crate) struct State {
 /// atoms of the function properties.
 pub(crate) struct Intrinsics {
     /// `Object.prototype`: an ordinary object, prototype `null`.
-    object_prototype: Global<Object>,
+    pub(crate) object_prototype: Global<Object>,
     /// `Function.prototype`: a host function that returns `undefined`,
     /// prototype `Object.prototype`.
-    function_prototype: Global<Object>,
-    length: Global<JsString>,
-    name: Global<JsString>,
-    prototype: Global<JsString>,
-    constructor: Global<JsString>,
+    pub(crate) function_prototype: Global<Object>,
+    pub(crate) length: Global<JsString>,
+    pub(crate) name: Global<JsString>,
+    pub(crate) prototype: Global<JsString>,
+    pub(crate) constructor: Global<JsString>,
+    pub(crate) message: Global<JsString>,
+    pub(crate) cause: Global<JsString>,
+    pub(crate) to_string: Global<JsString>,
+    /// The constructor and prototype of each error type, by
+    /// [`ErrorType`] (task 1.10c).
+    pub(crate) errors: Vec<ErrorIntrinsics>,
+}
+
+/// One error type's intrinsics: `%NativeError%` and
+/// `%NativeError.prototype%`.
+pub(crate) struct ErrorIntrinsics {
+    pub(crate) constructor: Global<Object>,
+    pub(crate) prototype: Global<Object>,
 }
 
 impl State {
@@ -390,6 +411,17 @@ impl Vm {
         })
     }
 
+    /// Makes the intrinsics, the built-in globals and the global
+    /// environment now instead of on the first run (they are made once
+    /// per engine either way).
+    pub fn init(&mut self) -> Result<(), LoadError> {
+        let Vm {
+            cx, tables, interp, ..
+        } = self;
+        cx.scope(|s| prepare(s, tables, interp))
+            .map_err(|()| LoadError::OutOfMemory)
+    }
+
     /// Loads script `f` (from `compile_script`) and runs it. Scripts run
     /// in order share the global object and the global lexical
     /// environment, like several `<script>` elements.
@@ -427,6 +459,37 @@ impl Vm {
         host_value(self.cx.nogc(), v)
     }
 
+    /// The error name and message of a thrown value `v`, if it is an
+    /// object with a name: its `name` property (own or inherited, a
+    /// string), else its constructor's `name`; the message is its
+    /// `message` property if that is a string, else empty. Getters aren't
+    /// run. A heap reference in `v` must still be valid (no allocation
+    /// since the run returned it).
+    pub fn error_summary(&self, v: Value) -> Option<(String, String)> {
+        let nogc = self.cx.nogc();
+        let o = cell_of::<Object>(nogc, v, CellKind::Object)?;
+        let atoms = &self.tables.atoms;
+        let text = |o: Gc<'_, Object>, key: &str| -> Option<String> {
+            let units: Vec<u16> = key.encode_utf16().collect();
+            let k = atoms.get(&units)?.get(nogc);
+            match object::get(nogc, o, k) {
+                object::Got::Value(v) => units_of(nogc, v).map(|u| String::from_utf16_lossy(&u)),
+                object::Got::Getter(_) => None,
+            }
+        };
+        let name = text(o, "name").or_else(|| {
+            let units: Vec<u16> = "constructor".encode_utf16().collect();
+            let k = atoms.get(&units)?.get(nogc);
+            match object::get(nogc, o, k) {
+                object::Got::Value(c) => {
+                    text(cell_of::<Object>(nogc, c, CellKind::Object)?, "name")
+                }
+                object::Got::Getter(_) => None,
+            }
+        })?;
+        Some((name, text(o, "message").unwrap_or_default()))
+    }
+
     /// Installs host function `f` as global `name`: a writable,
     /// configurable, non-enumerable property of the global object, like a
     /// built-in function (ECMA-262 §18). Replaces an earlier one of the
@@ -458,7 +521,8 @@ impl Vm {
             let intrinsics = interp.intrinsics.as_ref().expect("made by prepare");
             let k = string::atom(s, tables, name).map_err(oom)?.bind(s.nogc());
             let k = s.root(k);
-            let c = new_host_function(s, tables, intrinsics, index as u32, k)
+            let proto = s.root(intrinsics.function_prototype.get(s.nogc()));
+            let c = new_host_function(s, tables, intrinsics, proto, index as u64, k, 0)
                 .map_err(|()| DefineError::OutOfMemory)?
                 .bind(s.nogc());
             let c = s.root(c);
@@ -572,11 +636,14 @@ fn prepare(s: &mut Scope<'_>, tables: &mut Tables, st: &mut State) -> Result<(),
             .bind(s.nogc());
         let nogc = s.nogc();
         init_env(nogc, e, FIRST_LEXICAL_SLOTS, None);
-        st.globals = Some(Globals {
+        let globals = Globals {
             object,
             lexical: nogc.global(e),
             names: HashMap::new(),
-        });
+        };
+        let intrinsics = st.intrinsics.as_ref().expect("just made");
+        builtins::install_globals(s, tables, intrinsics, &globals.object)?;
+        st.globals = Some(globals);
     }
     if st.type_names.is_empty() {
         for name in TYPE_NAMES {
@@ -604,6 +671,9 @@ fn make_intrinsics(
     let name = atom(s, "name")?;
     let prototype = atom(s, "prototype")?;
     let constructor = atom(s, "constructor")?;
+    let message = atom(s, "message")?;
+    let cause = atom(s, "cause")?;
+    let to_string = atom(s, "toString")?;
     let empty = atom(s, "")?;
     let op = object::new_object(s, tables, None, object::DEFAULT_INLINE)
         .map_err(oom)?
@@ -626,21 +696,27 @@ fn make_intrinsics(
         define_fixed(n, f, nm, e)?;
         Ok(n.nogc().global(f.get(n.nogc())))
     })?;
-    // Only once it exists: a failed attempt leaves no dead entry.
-    natives.push(Box::new(|_, _| Ok(HostValue::Undefined)));
-    Ok(Intrinsics {
+    let mut intrinsics = Intrinsics {
         object_prototype,
         function_prototype: fp,
         length,
         name,
         prototype,
         constructor,
-    })
+        message,
+        cause,
+        to_string,
+        errors: Vec::new(),
+    };
+    builtins::make_intrinsics(s, tables, &mut intrinsics)?;
+    // Only once everything exists: a failed attempt leaves no dead entry.
+    natives.push(Box::new(|_, _| Ok(HostValue::Undefined)));
+    Ok(intrinsics)
 }
 
 /// Defines `length` or `name` on a new function: not writable, not
 /// enumerable, configurable (ECMA-262 §10.2.9, §10.2.10).
-fn define_fixed(
+pub(crate) fn define_fixed(
     s: &mut Scope<'_>,
     f: ferrojs_core::gc::Root<'_, Object>,
     key: ferrojs_core::gc::Root<'_, JsString>,
@@ -705,25 +781,29 @@ fn new_function(
     })
 }
 
-/// A new host function object for table entry `index`, named `name`
-/// (`length` 0; not a constructor).
-fn new_host_function<'s>(
+/// A new host function object with internal word `word` (a host
+/// function table index, or a built-in's tag and index), prototype
+/// `proto`, named `name`, with `length` `length`. Built-in constructors
+/// get their `prototype` property from the caller.
+pub(crate) fn new_host_function<'s>(
     s: &mut Scope<'s>,
     tables: &mut Tables,
     intr: &Intrinsics,
-    index: u32,
+    proto: ferrojs_core::gc::Root<'_, Object>,
+    word: u64,
     name: ferrojs_core::gc::Root<'_, JsString>,
+    length: u32,
 ) -> Result<ferrojs_core::Unbound<Object>, ()> {
     let oom = |_| ();
-    let proto = s.root(intr.function_prototype.get(s.nogc()));
     let f = object::new_function_object(s, tables, proto, FUNCTION_INLINE, object::HOST)
         .map_err(oom)?
         .bind(s.nogc());
     let nogc = s.nogc();
-    nogc.write_u32(f, object::internal_word(nogc, f), index);
+    nogc.write_u64(f, object::internal_word(nogc, f), word);
     let f = s.root(f);
     let len = s.root(intr.length.get(s.nogc()));
-    define_fixed(s, f, len, RootedValue::Primitive(Value::from_i32(0)))?;
+    let length = Value::from_i32(i32::try_from(length).unwrap_or(i32::MAX));
+    define_fixed(s, f, len, RootedValue::Primitive(length))?;
     let key = s.root(intr.name.get(s.nogc()));
     define_fixed(s, f, key, RootedValue::String(name))?;
     Ok(f.get(s.nogc()).unbind())
@@ -733,7 +813,7 @@ fn new_host_function<'s>(
 /// live function object.
 /// On the call path: one header read, one internal word read.
 #[inline]
-fn function_word(nogc: NoGc<'_>, v: Value) -> Option<(u64, u64)> {
+pub(crate) fn function_word(nogc: NoGc<'_>, v: Value) -> Option<(u64, u64)> {
     let Kind::Object(HeapRef(r)) = v.kind() else {
         return None;
     };
@@ -772,7 +852,7 @@ fn units_of(nogc: NoGc<'_>, v: Value) -> Option<Vec<u16>> {
 
 /// `v` rooted in scope `n` (for storing it after allocations), or `None`
 /// for values a property can't hold (the TDZ marker, dead references).
-fn rooted<'n>(n: &Scope<'n>, v: Value) -> Option<RootedValue<'n>> {
+pub(crate) fn rooted<'n>(n: &Scope<'n>, v: Value) -> Option<RootedValue<'n>> {
     let nogc = n.nogc();
     match v.kind() {
         Kind::String(HeapRef(r)) => Some(RootedValue::String(n.root(nogc.handle(r)?))),
@@ -789,10 +869,23 @@ enum Called {
     Native(Value),
 }
 
-/// The host function index of `v`, if it is a live host function.
+/// The host function index of `v`, if it is a live host function (not
+/// a built-in).
 fn native_index(nogc: NoGc<'_>, v: Value) -> Option<usize> {
     match function_word(nogc, v)? {
-        (flags, word) if flags & object::HOST != 0 => Some(word as u32 as usize),
+        (flags, word) if flags & object::HOST != 0 && word & builtins::BUILTIN_TAG == 0 => {
+            Some(word as u32 as usize)
+        }
+        _ => None,
+    }
+}
+
+/// The built-in `v` is, if it is a live built-in function object.
+pub(crate) fn builtin_of(nogc: NoGc<'_>, v: Value) -> Option<Builtin> {
+    match function_word(nogc, v)? {
+        (flags, word) if flags & object::HOST != 0 && word & builtins::BUILTIN_TAG != 0 => {
+            Builtin::from_index(word as u32)
+        }
         _ => None,
     }
 }
@@ -821,7 +914,7 @@ fn host_value(nogc: NoGc<'_>, v: Value) -> HostValue {
 }
 
 /// The cell `v` refers to if it is a live cell of `kind`.
-fn cell_of<'a, T>(nogc: NoGc<'a>, v: Value, kind: CellKind) -> Option<Gc<'a, T>> {
+pub(crate) fn cell_of<'a, T>(nogc: NoGc<'a>, v: Value, kind: CellKind) -> Option<Gc<'a, T>> {
     let Kind::Object(HeapRef(r)) = v.kind() else {
         return None;
     };
@@ -869,14 +962,14 @@ fn to_number(v: Value) -> Option<f64> {
 }
 
 /// The interpreter over one entry call.
-struct Interp<'r, 's> {
-    s: &'r mut Scope<'s>,
+pub(crate) struct Interp<'r, 's> {
+    pub(crate) s: &'r mut Scope<'s>,
     stack: &'r FrameStack,
     templates: &'r mut Vec<Template>,
     type_names: &'r [Value],
     globals: &'r mut Globals,
-    intrinsics: &'r Intrinsics,
-    tables: &'r mut Tables,
+    pub(crate) intrinsics: &'r Intrinsics,
+    pub(crate) tables: &'r mut Tables,
     natives: &'r mut Vec<NativeFn>,
     interrupt: &'r std::sync::atomic::AtomicBool,
     fp: u32,
@@ -966,6 +1059,22 @@ impl Interp<'_, '_> {
         }
     }
 
+    /// Calls `callee`, which isn't a closure: a host function or a
+    /// built-in runs to completion without a frame; anything else is a
+    /// `TypeError`.
+    fn call_host(&mut self, callee: Value, this: Value, args: &[Value]) -> Result<Called, Thrown> {
+        if let Some(i) = self.native_of(callee) {
+            return self.call_native(i, this, args).map(Called::Native);
+        }
+        if let Some(b) = builtin_of(self.s.nogc(), callee) {
+            if let Flow::Throw = self.check_interrupt() {
+                return Err(Thrown);
+            }
+            return builtins::call(self, b, this, args, Value::UNDEFINED).map(Called::Native);
+        }
+        Err(self.error(ErrorKind::NotCallable))
+    }
+
     /// Calls host function `i` with `this` and `args`: its result, or
     /// the throw (its error value, already pending).
     fn call_native(&mut self, i: usize, this: Value, args: &[Value]) -> Result<Value, Thrown> {
@@ -991,22 +1100,45 @@ impl Interp<'_, '_> {
         }
     }
 
-    fn error(&mut self, e: ErrorKind) -> Thrown {
-        self.last_error = Some(e);
-        self.stack.put(0, Value::UNDEFINED.to_bits());
-        Thrown
+    /// Throws a new error object for engine error `e` (task 1.10c): its
+    /// type and message come from [`builtins::describe`].
+    pub(crate) fn error(&mut self, e: ErrorKind) -> Thrown {
+        let (ty, message) = builtins::describe(e);
+        let thrown = self.throw_error(ty, message);
+        if !self.oom {
+            self.last_error = Some(e);
+        }
+        thrown
+    }
+
+    /// Throws a new error object of type `ty` with `message`, as the
+    /// built-ins do (no [`ErrorKind`] is recorded).
+    pub(crate) fn throw_error(&mut self, ty: ErrorType, message: &str) -> Thrown {
+        let units: Vec<u16> = message.encode_utf16().collect();
+        let proto = self.intrinsics.errors[ty as usize]
+            .prototype
+            .get(self.s.nogc())
+            .offset();
+        match builtins::new_error_object(self, proto, Some(&units), None) {
+            Ok(v) => {
+                self.last_error = None;
+                self.stack.put(0, v.to_bits());
+                Thrown
+            }
+            Err(()) => self.out_of_memory(),
+        }
     }
 
     /// A throw for what this interpreter can't do yet (strings, objects):
     /// `undefined` with no error kind, like the toy context.
-    fn fail<T>(&mut self) -> Result<T, Thrown> {
+    pub(crate) fn fail<T>(&mut self) -> Result<T, Thrown> {
         self.last_error = None;
         self.stack.put(0, Value::UNDEFINED.to_bits());
         Err(Thrown)
     }
 
     /// Allocation failed: stop, uncatchably.
-    fn out_of_memory(&mut self) -> Thrown {
+    pub(crate) fn out_of_memory(&mut self) -> Thrown {
         self.oom = true;
         self.terminating = true;
         self.stack.put(0, Value::UNDEFINED.to_bits());
@@ -1069,7 +1201,7 @@ impl Interp<'_, '_> {
     }
 
     /// ToString for primitives other than symbols, as code units.
-    fn text(&self, v: Value) -> Option<Vec<u16>> {
+    pub(crate) fn text(&self, v: Value) -> Option<Vec<u16>> {
         let t = match v.kind() {
             Kind::String(_) => return self.units(v),
             Kind::Undefined => "undefined".to_owned(),
@@ -1089,7 +1221,7 @@ impl Interp<'_, '_> {
     }
 
     /// A new (not interned) string cell holding `units`.
-    fn make_string(&mut self, units: &[u16]) -> Completion {
+    pub(crate) fn make_string(&mut self, units: &[u16]) -> Completion {
         if units.len() > MAX_STRING_UNITS {
             return self.fail();
         }
@@ -1163,7 +1295,7 @@ impl Interp<'_, '_> {
 
     /// The existing atom for `units`, if any (no allocation: a key no
     /// atom exists for is on no object).
-    fn find_atom(&self, units: &[u16]) -> Option<Gc<'_, JsString>> {
+    pub(crate) fn find_atom(&self, units: &[u16]) -> Option<Gc<'_, JsString>> {
         let nogc = self.s.nogc();
         self.tables.atoms.get(units).map(|g| g.get(nogc))
     }
@@ -1509,14 +1641,11 @@ impl Interp<'_, '_> {
         let callee = self.reg(site.callee);
         let Some(t) = self.template_of(callee) else {
             // Bytecode functions first: host calls are the rare case.
-            if let Some(i) = self.native_of(callee) {
-                let this = self.reg(site.this);
-                let args: Vec<Value> = (0..site.argc.0)
-                    .map(|a| self.reg(Reg(site.args.0 + a)))
-                    .collect();
-                return self.call_native(i, this, &args).map(Called::Native);
-            }
-            return Err(self.error(ErrorKind::NotCallable));
+            let this = self.reg(site.this);
+            let args: Vec<Value> = (0..site.argc.0)
+                .map(|a| self.reg(Reg(site.args.0 + a)))
+                .collect();
+            return self.call_host(callee, this, &args);
         };
         // Stack overflow before the interrupt check, as in the toy
         // context (`push_frame` checks again with the exact frame).
@@ -1566,7 +1695,24 @@ impl Interp<'_, '_> {
         let callee = self.reg(site.callee);
         let t = match self.template_of(callee) {
             Some(t) if self.templates[t as usize].constructor => t,
-            // Arrows, methods, host functions and non-functions.
+            None => match builtin_of(self.s.nogc(), callee) {
+                Some(b) if b.is_constructor() => {
+                    // A built-in constructor runs without a frame, with
+                    // `new.target` = the callee (no spread or `super` yet).
+                    if let Flow::Throw = self.check_interrupt() {
+                        return Err(Thrown);
+                    }
+                    let args: Vec<Value> = (0..site.argc.0)
+                        .map(|i| self.reg(Reg(site.args.0 + i)))
+                        .collect();
+                    return builtins::call(self, b, Value::UNDEFINED, &args, callee)
+                        .map(Called::Native);
+                }
+                // Host functions, non-constructor built-ins and
+                // non-functions.
+                _ => return Err(self.error(ErrorKind::NotAConstructor)),
+            },
+            // Arrows and methods.
             _ => return Err(self.error(ErrorKind::NotAConstructor)),
         };
         let top = self.frame_end();
@@ -1649,12 +1795,10 @@ impl Interp<'_, '_> {
             None => &[],
         };
         let Some(t) = self.template_of(p.callee) else {
-            if let Some(i) = self.native_of(p.callee) {
-                return self.call_native(i, p.this, args).map(Called::Native);
-            }
-            // Only functions are stored as getters and setters, so this
-            // can't happen yet; Object.defineProperty (1.13) checks too.
-            return Err(self.error(ErrorKind::NotCallable));
+            // Only functions are stored as getters and setters, so
+            // NotCallable can't happen yet; Object.defineProperty (1.13)
+            // checks too.
+            return self.call_host(p.callee, p.this, args);
         };
         let top = self.frame_end();
         if !self.fits(top, t, args.len() as u32) {
@@ -2335,12 +2479,20 @@ const FUNCTION_PROTOTYPE_NAMES: [&str; 6] =
 /// a built-in prototype once the built-ins exist (1.13): looking it up
 /// must fail cleanly instead of answering `undefined` or `false`.
 fn missing_builtin(nogc: NoGc<'_>, base: Value, units: &[u16]) -> bool {
+    let is = |names: &[&str]| {
+        names
+            .iter()
+            .any(|n| n.encode_utf16().eq(units.iter().copied()))
+    };
     number::is_object_prototype_name(units)
-        || (function_word(nogc, base).is_some()
-            && FUNCTION_PROTOTYPE_NAMES
-                .iter()
-                .any(|n| n.encode_utf16().eq(units.iter().copied())))
+        || (function_word(nogc, base).is_some() && is(&FUNCTION_PROTOTYPE_NAMES))
+        // The `String` constructor's own properties come with 1.13e.
+        || (builtin_of(nogc, base) == Some(Builtin::String) && is(&STRING_CONSTRUCTOR_NAMES))
 }
+
+/// The own properties the `String` constructor will have (1.13e): read
+/// before then, they fail cleanly instead of answering `undefined`.
+const STRING_CONSTRUCTOR_NAMES: [&str; 4] = ["fromCharCode", "fromCodePoint", "prototype", "raw"];
 
 /// Whether `units` spell `length`.
 fn is_length(units: &[u16]) -> bool {

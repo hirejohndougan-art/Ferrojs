@@ -75,8 +75,13 @@ fn run_scripts(vm: &mut Vm, sources: &[&str]) -> String {
                     ) => "throw:TypeError".into(),
                     Some(ErrorKind::GlobalRedeclaration) => "throw:SyntaxError".into(),
                     Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),
-                    None => format!("throw:{}", show(vm, v)),
-                }
+                    // A thrown error object: its name, as the Node side
+                    // prints it.
+                    None => match vm.error_summary(v) {
+                        Some((name, _)) => format!("throw:{name}"),
+                        None => format!("throw:{}", show(vm, v)),
+                    },
+                };
             }
             other => return format!("{other:?}"),
         }
@@ -184,15 +189,11 @@ fn lexical_bindings_report_their_tdz_and_a_failed_script_keeps_its_declarations(
     );
     assert_eq!(vm.global("late"), Some(Value::UNINITIALIZED));
     let f = compile_script_source("late = 2;").unwrap();
-    assert_eq!(
-        vm.run_script(&f).unwrap(),
-        Outcome::Threw(Value::UNDEFINED, Some(ErrorKind::UninitializedBinding))
-    );
+    let out = vm.run_script(&f).unwrap();
+    assert_threw(&vm, out, ErrorKind::UninitializedBinding);
     let f = compile_script_source("var late;").unwrap();
-    assert_eq!(
-        vm.run_script(&f).unwrap(),
-        Outcome::Threw(Value::UNDEFINED, Some(ErrorKind::GlobalRedeclaration))
-    );
+    let out = vm.run_script(&f).unwrap();
+    assert_threw(&vm, out, ErrorKind::GlobalRedeclaration);
     assert_eq!(vm.global("missing"), None);
 }
 
@@ -219,10 +220,8 @@ fn many_lexical_bindings_grow_the_environment() {
     // TDZ after it.
     let decls: Vec<String> = (0..400).map(|i| format!("h{i} = {i}")).collect();
     let src = format!("let h = h1, {};", decls.join(", "));
-    assert_eq!(
-        run(&mut vm, &src).unwrap(),
-        Outcome::Threw(Value::UNDEFINED, Some(ErrorKind::UninitializedBinding))
-    );
+    let out = run(&mut vm, &src).unwrap();
+    assert_threw(&vm, out, ErrorKind::UninitializedBinding);
 }
 
 /// Property cases only the interpreter can run (the toy context has no
@@ -327,6 +326,93 @@ const ACCESSOR_CASES: &[&[&str]] = &[
 #[test]
 fn accessors_match_node() {
     match_node(ACCESSOR_CASES);
+}
+
+/// Error objects (task 1.10c, D-064): errors the engine throws are real
+/// `TypeError`, `ReferenceError`, ... objects; the error constructors,
+/// `Error.prototype.toString` and a minimal `String()`.
+const ERROR_CASES: &[&[&str]] = &[
+    &["var result; try { null.x; } catch (e) { result = (e instanceof TypeError) + ',' + (e instanceof Error) + ',' + (e.constructor === TypeError) + ',' + e.name + ',' + typeof e.message; }"],
+    &["var result; try { missing; } catch (e) { result = e.name + (e instanceof ReferenceError) + (e instanceof TypeError); }"],
+    &["'use strict'; var result; const k = 1; try { k = 2; } catch (e) { result = e.name + (e.constructor === TypeError); }"],
+    &["var result; function r() { return 1 + r(); } try { r(); } catch (e) { result = e.name + (e instanceof RangeError); }"],
+    &["var result; try { (void 0)(); } catch (e) { result = e.name; } try { new (function () {}.x)(); } catch (e) { result += e.name; }"],
+    &["var result; try { 1 in 2; } catch (e) { result = e.name; } try { ({}) instanceof 3; } catch (e) { result += e.name; }"],
+    &["var result; try { undefinedFn(); } catch (e) { result = typeof e.message + (e.message.length > 0); }"],
+    &["var e = new TypeError('boom'); var result = e.message + ',' + e.name + ',' + (e instanceof Error) + ',' + (e instanceof TypeError) + ',' + ('message' in e);"],
+    &["var e = RangeError('x'); var result = (e instanceof RangeError) + e.message + (Error('y') instanceof Error);"],
+    &["var e = new Error(); var a = e.message; delete Error.prototype.message; var result = a + '|' + e.message;"],
+    &["var result = new TypeError('bad').toString() + '|' + new Error().toString() + '|' + String(new SyntaxError('s')) + '|' + new RangeError('r').toString();"],
+    &["var e = new Error('m'); e.name = ''; var a = e.toString(); e.name = undefined; var b = e.toString(); e.message = ''; e.name = 'N'; var c = e.toString(); e.message = undefined; e.name = 7; var result = a + '|' + b + '|' + c + '|' + e.toString();"],
+    &["var result; var t = new Error().toString; try { t(); } catch (e) { result = e.name; }"],
+    &["var o = { toString: new Error().toString, name: 'Own', message: 'msg' }; var result = o.toString() + '|' + String(o);"],
+    &["var e = new Error('m', { cause: 42 }); var result = e.cause + ',' + ('cause' in new Error('m', {})) + ',' + ('cause' in new Error('m', 5)) + ',' + ('cause' in new Error('m', { cause: undefined }));"],
+    &["var e = new TypeError('m', { get cause() { return 1; }, cause: 'data' }); var result = e.cause;"],
+    &["var result = new Error(42).message + typeof new Error(42).message + new Error(null).message + new Error(true).message + new Error(undefined).message;"],
+    &["var result = (TypeError.prototype instanceof Error) + ',' + (Error.prototype instanceof Error) + ',' + TypeError.prototype.name + ',' + (TypeError.prototype.constructor === TypeError) + ',' + TypeError.length + Error.length + ',' + TypeError.name + ',' + Error.prototype.toString.name + Error.prototype.toString.length;"],
+    &["var result = typeof Error + typeof TypeError.prototype + typeof Error.prototype.toString + typeof EvalError + typeof URIError + new URIError('u').name + new EvalError().name + ReferenceError.prototype.message.length;"],
+    &["var result; try { new (new Error().toString)(); } catch (e) { result = e.name; }"],
+    &["var result = String() + '|' + String(1.5) + '|' + String(null) + '|' + String(undefined) + '|' + String(true) + '|' + String('s') + '|' + String(-0) + '|' + String.length + String.name;"],
+    &["Error = 5; var result = Error;"],
+    &["var e = new Error('a'); e.message = 'b'; var result = e.message + delete e.message + e.message;"],
+    &["var result; var e = new Error('m'); e.name = e; try { String(e); } catch (x) { result = x.name; }"],
+    &["var e = new Error('inner'); var o = new Error('outer'); o.name = e; var result = o.toString();"],
+    &["var result = TypeError.prototype.toString === Error.prototype.toString;"],
+    &["throw new TypeError('uncaught');"],
+    &["function F() { this.name = 'Custom'; } throw new F();"],
+    &["var result; try { throw new SyntaxError('s'); } catch (e) { result = e.name + e.message; }"],
+];
+
+#[test]
+fn errors_match_node() {
+    match_node(ERROR_CASES);
+}
+
+#[test]
+fn to_string_of_what_needs_script_code_fails_cleanly() {
+    // Calling script functions from built-ins (ToPrimitive on ordinary
+    // objects, getters) and wrapper objects come later (1.13).
+    for src in [
+        "var result = String({});",
+        "var result = String(function () {});",
+        "var result = new String('a');",
+        "var result = String({ toString: function () { return 'x'; } });",
+        "var result = new Error({ toString: function () { return 'x'; } });",
+        "var e = new Error('m'); var o = { get name() { return 'g'; } }; o.toString = e.toString; var result = o.toString();",
+        "var result = new Error('m', { get cause() { return 1; } });",
+        "var result = String.prototype;",
+        "var result = String.fromCharCode;",
+        "String.prototype.foo = 1;",
+    ] {
+        let f = compile_script_source(src).unwrap();
+        assert_eq!(
+            vm(false).run_script(&f).unwrap(),
+            Outcome::Threw(Value::UNDEFINED, None),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn engine_errors_survive_collections_and_keep_their_kind() {
+    for stress in [false, true] {
+        let mut vm = vm(stress);
+        let f = compile_script_source(
+            "var kept = {}; var i = 0; for (; i < 50; i++) { try { null.x; } catch (e) { kept[i] = e; } } var result = kept[0] !== kept[1] && kept[49].name;",
+        )
+        .unwrap();
+        assert!(matches!(vm.run_script(&f).unwrap(), Outcome::Returned(_)));
+        let v = vm.global("result").unwrap();
+        assert_eq!(
+            vm.string_units(v)
+                .map(|u| String::from_utf16_lossy(&u))
+                .as_deref(),
+            Some("TypeError")
+        );
+        let f = compile_script_source("undefined.y;").unwrap();
+        let out = vm.run_script(&f).unwrap();
+        assert_threw(&vm, out, ErrorKind::NullishBase);
+    }
 }
 
 #[test]
@@ -495,4 +581,19 @@ const CONSTRUCT_CASES: &[&[&str]] = &[
 #[test]
 fn construct_matches_node() {
     match_node(CONSTRUCT_CASES);
+}
+
+/// An error the engine threw: a real error object of the type that goes
+/// with `kind` (task 1.10c).
+#[track_caller]
+fn assert_threw(vm: &Vm, out: Outcome, kind: ErrorKind) {
+    let Outcome::Threw(v, Some(k)) = out else {
+        panic!("{out:?}")
+    };
+    assert_eq!(k, kind);
+    let (name, message) = ferrojs_vm::error_kind_info(kind);
+    assert_eq!(
+        vm.error_summary(v),
+        Some((name.to_owned(), message.to_owned()))
+    );
 }

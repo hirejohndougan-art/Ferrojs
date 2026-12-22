@@ -42,6 +42,7 @@ use ferrojs_core::heap::HeapOptions;
 use ferrojs_core::{Cage, CageError, Gc, Heap, NoGc, Trace};
 use ferrojs_value::{Kind, Value};
 
+pub(crate) mod builtins;
 pub mod elements;
 pub mod host;
 pub mod interp;
@@ -50,6 +51,7 @@ pub mod object;
 pub mod shape;
 pub mod string;
 
+pub use builtins::error_kind_info;
 pub use native::{HostValue, NativeFn};
 pub use object::{Descriptor, Got, Object, PropertyValue, SetResult};
 pub use shape::Shape;

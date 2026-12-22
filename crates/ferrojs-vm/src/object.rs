@@ -12,7 +12,8 @@
 //! ```
 //!
 //! Header flags: bit 8 marks an array (`elements::ARRAY`), bit 9 a
-//! closure ([`CLOSURE`]), bit 10 a host function ([`HOST`]). Functions are
+//! closure ([`CLOSURE`]), bit 10 a host function ([`HOST`]), bit 11 an
+//! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c). Functions are
 //! ordinary objects with one extra 8-byte internal word after the inline
 //! slots (task 1.10a, D-057): a closure's holds its template index (low
 //! half) and its environment cell (high half, 0 for none, traced); a host
@@ -168,6 +169,9 @@ pub const MAX_INLINE: u32 = 256;
 pub const CLOSURE: u64 = 1 << 9;
 /// Header flag of a host function.
 pub const HOST: u64 = 1 << 10;
+/// Header flag of an object with an \[\[ErrorData\]\] internal slot (made
+/// by the `Error` constructors or thrown by the engine; task 1.10c).
+pub const ERROR_DATA: u64 = 1 << 11;
 
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
@@ -243,6 +247,17 @@ pub fn internal_word(nogc: NoGc<'_>, o: Gc<'_, Object>) -> u32 {
     let h = header(nogc, o);
     debug_assert!(h & (CLOSURE | HOST) != 0, "not a function object");
     INLINE + 8 * inline_count(h)
+}
+
+/// Marks `o` as having an \[\[ErrorData\]\] internal slot.
+pub fn set_error_data(nogc: NoGc<'_>, o: Gc<'_, Object>) {
+    let h = header(nogc, o);
+    nogc.write_u32(o, 0, (h | ERROR_DATA) as u32);
+}
+
+/// Whether `o` has an \[\[ErrorData\]\] internal slot.
+pub fn has_error_data(nogc: NoGc<'_>, o: Gc<'_, Object>) -> bool {
+    header(nogc, o) & ERROR_DATA != 0
 }
 
 /// The object's shape.

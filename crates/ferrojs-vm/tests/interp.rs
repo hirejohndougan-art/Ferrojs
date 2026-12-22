@@ -163,10 +163,8 @@ fn deep_recursion_is_a_range_error_and_the_vm_recovers() {
     let f = compile("function f(n) { function g(k) { return 1 + g(k + 1); } return g(0); }");
     let mut vm = vm(false);
     let base = vm.stack_top();
-    assert_eq!(
-        vm.run_function(&f, &[]).unwrap(),
-        Outcome::Threw(Value::UNDEFINED, Some(ErrorKind::StackOverflow))
-    );
+    let out = vm.run_function(&f, &[]).unwrap();
+    assert_threw(&vm, out, ErrorKind::StackOverflow);
     assert_eq!(vm.stack_top(), base);
     // Caught inside, the frames above the handler are gone.
     let f = compile(
@@ -245,10 +243,8 @@ fn unverifiable_code_is_refused() {
 fn undeclared_globals_are_reference_errors() {
     let mut vm = vm(false);
     let f = compile("function f() { return missing; }");
-    assert_eq!(
-        vm.run_function(&f, &[]).unwrap(),
-        Outcome::Threw(Value::UNDEFINED, Some(ErrorKind::UnresolvableReference))
-    );
+    let out = vm.run_function(&f, &[]).unwrap();
+    assert_threw(&vm, out, ErrorKind::UnresolvableReference);
 }
 
 #[test]
@@ -264,5 +260,20 @@ fn values_held_only_by_environment_slots_survive() {
     assert_eq!(
         vm.run_function(&f, &[Value::from_i32(10)]).unwrap(),
         Outcome::Returned(Value::from_i32(7045))
+    );
+}
+
+/// An error the engine threw: a real error object of the type that goes
+/// with `kind` (task 1.10c).
+#[track_caller]
+fn assert_threw(vm: &Vm, out: Outcome, kind: ErrorKind) {
+    let Outcome::Threw(v, Some(k)) = out else {
+        panic!("{out:?}")
+    };
+    assert_eq!(k, kind);
+    let (name, message) = ferrojs_vm::error_kind_info(kind);
+    assert_eq!(
+        vm.error_summary(v),
+        Some((name.to_owned(), message.to_owned()))
     );
 }

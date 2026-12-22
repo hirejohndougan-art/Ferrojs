@@ -8,7 +8,6 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-ferrojs-bytecode = { path = "../ferrojs-bytecode" }
 ferrojs-compiler = { path = "../ferrojs-compiler" }
 ferrojs-core = { path = "../ferrojs-core" }
 ferrojs-vm = { path = "../ferrojs-vm" }

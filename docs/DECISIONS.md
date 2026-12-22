@@ -1595,3 +1595,54 @@ planning document and gets logged here as each is implemented.
 - **Rejected:** starting the spec generator now (the plan puts it in
   Phase 2, and Phase 1's gate only needs real scripts to run);
   built-ins in `interp.rs` (it would triple in size).
+
+## D-064 Error objects and built-in functions that work on the heap
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.10c.
+- **Choice:** every error the engine throws is a real error object: a
+  new ordinary object with the \[\[ErrorData\]\] header flag (object
+  header bit 11, `object::ERROR_DATA`), prototype
+  `%NativeError.prototype%` and an own `message` (writable,
+  configurable, not enumerable). `Interp::error(kind)` makes it and still
+  records the `ErrorKind` for `Outcome::Threw`; `builtins::describe`
+  maps each kind to its type and message. Built-in functions are host
+  function objects (D-057) whose internal word has `BUILTIN_TAG`
+  (bit 32) set and a `Builtin` index in the low half; they run inside the
+  interpreter, on the heap, to completion without a frame, and get
+  `new.target` (the callee under `new`, `undefined` for a call). This
+  task adds `Error`, `EvalError`, `RangeError`, `ReferenceError`,
+  `SyntaxError`, `TypeError`, `URIError` (§20.5, with
+  InstallErrorCause), `Error.prototype.toString` and a minimal global
+  `String()` (§22.1.1.1). The error constructors and prototypes are
+  intrinsics made with `Object.prototype`; the globals are installed when
+  the global object is made. Built-ins can't call script code yet:
+  where the spec would (a getter, a script `toString`, OrdinaryToPrimitive
+  on an ordinary object whose methods arrive with 1.13a), they fail
+  cleanly. Engine errors keep fixed messages (no names in them yet).
+  The embedding API's `Error::Uncaught` now carries the thrown object's
+  `name` (else its constructor's name) and `message` as `String`s
+  (`Vm::error_summary`), so user-thrown errors report too.
+- **Benchmarks:** the interpreter benchmarks used to measure the
+  one-time engine setup (`call_template` runs `prepare` first). Setup
+  grew from about 50k to about 300k instructions with the intrinsics, so
+  the benchmarks now call the new `Vm::init()` in their setup and
+  measure only the run. Setup-free, `run.global_strings` is 3.7% slower
+  (4,729,641 → 4,903,364): the global object now has 11 properties, over
+  `shape::TABLE_MIN` (8), so global loads use the hashed key table
+  instead of a short chain scan. Every real script will have that many
+  globals once 1.13 lands, so this is the honest cost; the other
+  benchmarks moved by under 0.5% setup-free. Baseline rewritten.
+- **Rejected:** a separate table and cell kind for built-ins (one
+  function layout keeps `typeof`, `instanceof`, properties and the tracer
+  unchanged); built-ins through the owned-value host function path
+  (D-054: they need object identity and allocation); lazy intrinsics (a
+  check on every error throw for little gain).
+- **Review:** independent review found nothing serious in the code;
+  fixed its finding that the `String` constructor's future properties
+  (`prototype`, `fromCharCode`, ...) read `undefined` instead of failing
+  cleanly.
+- **Known gaps:** a hashed lookup losing to an 11-entry scan suggests
+  revisiting `TABLE_MIN` or a global-load cache; engine throws allocate
+  a fresh message string each time; OrdinaryToPrimitive step 4's
+  TypeError fails cleanly instead; `new String` waits for 1.13d;
+  `Error.isError` and `Error.captureStackTrace` aren't there;
+  `error_summary` ignores a non-string `name`.
