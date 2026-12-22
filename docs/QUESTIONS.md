@@ -5,14 +5,14 @@ roadmap. Written 2026-11-30 from a chat session that made no code
 changes. Remove an item once it is answered or moved into
 `docs/ROADMAP.md`.
 
-## State when this was written
+## State (updated 2026-12-22, December monthly review)
 
-- Last merged task: 1.10b (2026-11-25). Next: 1.10c (error objects and a
-  minimal `String()`), then 1.10d (Test262 runner on the real engine).
-- The scheduled runs were paused from about 2026-11-25/26 until
-  2026-12-22, when they resumed (so question 1 below is answered).
-- Due at the next run: the weekly report (first run after Sunday
-  2026-11-29) and the monthly review (first run on or after 2026-12-01).
+- Last merged task: 1.10b (2026-11-25); main fixed 2026-12-22. Next:
+  1.10c (error objects and a minimal `String()`), then 1.10d.
+- Runs were paused 2026-11-26 to 2026-12-21. The weekly report
+  (2026-W51) and the December monthly review are done.
+- Design changes that need John (D-062) are listed here under
+  Questions when a run proposes one. None yet.
 
 ## Questions
 
@@ -25,35 +25,16 @@ changes. Remove an item once it is answered or moved into
 3. **Keep the repo public?** It was made public on 2026-11-24 so the CI
    Miri job could run. Blocks nothing; open since then.
 
-## To add to the roadmap: Actor/Critic review loop
+## Moved out
 
-From Confluent's Kafka-to-Rust translation
-(https://thenewstack.io/confluent-kafka-rust-agents/). Not started.
-Needs entries in `docs/ROADMAP.md` and a change to `docs/AUTOPILOT.md`
-(which only a monthly review may edit, so the December review should
-take this up).
-
-- [ ] **Spec-step Critic.** For each ECMAScript operation changed, the
-  Critic goes through the spec's numbered algorithm steps one by one
-  against the Rust code and flags missing steps, steps in the wrong
-  order, and missing throws.
-- [ ] **Loop until clean.** For `ferrojs-core` and risky work, the Actor
-  revises until the Critic has no findings. Cap at 3 rounds; if findings
-  remain, mark the task stuck `[!]` with a note.
-- [ ] **Performance gate.** Add a small benchmark check so code that
-  passes Test262 but is slow (strings built in a loop, GC stalls) fails
-  the gate. The Critic also looks for performance problems.
-- [ ] **No test-specific hacks.** The Critic flags code that
-  special-cases Test262 tests instead of following the spec.
-- [ ] **Flag big design decisions for John.** Changes to value
-  representation, GC design or JIT architecture get marked
-  (needs John) instead of decided by the autopilot.
-
-Use the full loop only for core and risky work; ordinary tasks keep the
-single review pass.
+- The Actor/Critic review loop items were taken up by the December 2026
+  monthly review: `docs/AUTOPILOT.md` steps 2, 4, 7 and 10, decision
+  D-062, roadmap task 1.16.
 
 ## Watch
 
-- Nothing open. (The `ferrojs-core` heap stress test failure seen in
+- The macOS and Windows jobs have not passed since the 2026-12-22 fix;
+  a `workflow_dispatch` run on `main` was started after the December
+  review to check them. (The `ferrojs-core` heap stress test failure seen in
   1.10b and the 2026-12-06 macOS run was a nondeterministic test, fixed
   2026-12-22.)

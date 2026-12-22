@@ -25,7 +25,15 @@ one of these files.
    five entries of `docs/PROGRESS.md`, and `docs/DECISIONS.md`. Skim
    `docs/PLAN.md` sections relevant to the task.
 2. **Check main is healthy.** Run the gate (below) on `main`. If it fails,
-   the run's task is to fix `main`, nothing else.
+   the run's task is to fix `main`, nothing else. Also look at the newest
+   CI run on `main` that ran the macOS and Windows jobs (event `schedule`
+   or `workflow_dispatch`:
+   `gh api "repos/hirejohndougan-art/ferrojs/actions/runs?branch=main&event=schedule&per_page=1"`,
+   and the same with `event=workflow_dispatch`); if the newer of the two
+   failed, fixing it is this run's task (D-062: three failed weekly runs
+   went unnoticed while runs were paused). After such a fix, start a
+   `workflow_dispatch` run on `main` once the fix is pushed, so the next
+   run can see whether it worked.
 3. **Special runs come first:**
    - First run on or after the 1st of a month: do the **monthly review**
      (below) instead of a task.
@@ -33,7 +41,8 @@ one of these files.
      then continue with a task if there's room.
 4. **Pick one task:** the first `[ ]` task in `docs/ROADMAP.md` whose
    dependencies are done, skipping tasks marked `[!]` (stuck) unless every
-   other task is blocked, and skipping tasks already marked `[~]` with a
+   other task is blocked, skipping tasks marked `(needs John)` (step 7),
+   and skipping tasks already marked `[~]` with a
    claim less than 8 hours old (another run is on them). **Claim it right
    away:** mark it `[~] (claimed <yyyy-mm-dd hh:mm UTC>)`, commit only that
    line, and push to `main` before doing any other work. If the push is
@@ -55,6 +64,13 @@ one of these files.
    status **Accepted (autopilot, date)**, the choice, what was rejected and
    why. Never contradict an accepted decision silently: supersede it with a
    new entry that explains why.
+   **Exception (D-062, John):** a change to the value representation
+   (D-001), the heap and GC design (D-002, D-022, D-023) or the JIT
+   architecture (D-003, copy-and-patch) is not decided by a run. Write it
+   as **Proposed (needs John)** in `docs/DECISIONS.md`, add it to
+   `docs/QUESTIONS.md`, mark the task `(needs John)` in the roadmap, push
+   that, and pick another task. Work inside an accepted design is not
+   such a change.
 8. **Build on a branch.** `git switch -c auto/<yyyy-mm-dd>-<short-task-name>`.
    Write the code and its tests. Every bug fix lands with a test that
    reproduces it.
@@ -65,7 +81,18 @@ one of these files.
     separate subagent that has not seen the work and ask it to review the
     diff for memory-safety, GC-rooting, soundness and spec bugs. Fix what it
     finds and re-run the gate. If it finds a problem you can't fix this run,
-    don't merge.
+    don't merge. The reviewer (the Critic, D-062) also:
+    - goes through the numbered steps of every ECMAScript algorithm the
+      diff implements or changes, one by one against the Rust code, and
+      flags missing steps, steps in the wrong order and missing throws;
+    - flags code that special-cases Test262 tests (file names, harness
+      functions, expected messages) instead of following the spec;
+    - flags likely performance traps (quadratic loops, strings rebuilt in
+      a loop, allocation on a hot path with no benchmark).
+    After fixing, give the revised diff to a fresh reviewer; repeat until a
+    review finds nothing serious, at most 3 rounds. If serious findings
+    remain after round 3, don't merge: push the branch and mark the task
+    `[!]` with the open findings.
 10a. **Which model does the work (D-058, John's request 2026-11-25;
     supersedes D-049 and D-048).** Every run and every subagent uses
     Opus 5.5. Runs take the next task in roadmap order, core or routine;
@@ -157,6 +184,10 @@ tools/deny.sh
   demand (D-026). If the weekly run fails on one of them, fixing it is the
   next run's task.
 - When a gate step is added, add it to this list and to `.github/workflows/ci.yml`.
+- Performance traps that pass Test262 but are slow (a string built in a
+  loop, quadratic array growth, GC work that grows with data it should
+  not touch) are caught by the scaling benchmarks of task 1.16 (D-062),
+  which the benchmark step runs like any other benchmark.
 
 ## Pacing
 

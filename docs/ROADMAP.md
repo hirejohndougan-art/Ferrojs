@@ -6,9 +6,9 @@ run-sized tasks; the monthly review breaks down the next one.
 
 Status marks: `[ ]` to do · `[~]` in progress · `[x]` done · `[!]` stuck.
 `(risky)` means an independent review is required before merging.
+`(needs John)` means a design change waits on John (D-062); runs skip it.
 `needs: X.Y` lists tasks that must be done first.
-Routine and core work, and which model may do which: `docs/AUTOPILOT.md`
-step 10a (D-049).
+Which model does the work: `docs/AUTOPILOT.md` step 10a (D-058).
 
 ## Timeline targets (from the plan; rough)
 
@@ -199,8 +199,15 @@ Order matters: each task builds on the ones above it.
     constructors exist as globals; a minimal `String()` for values the
     harness prints. The rest of 1.13 stays there. needs: 1.10b
   - [ ] 1.10d Hook the Test262 runner's `ferrojs` engine to the real
-    engine; `print`, `$262` host object. First real baseline.
-    needs: 1.10c
+    engine; `print`, `$262` host object. First real baseline. Also
+    regenerate `docs/reports/dashboard.md` (`tools/dashboard.sh`; it
+    still shows the 2026-11-20 state). needs: 1.10c
+- [ ] 1.16 Scaling benchmarks (D-062, added 2026-12-22): benchmarks that
+  run the same workload at size N and 2N (string built with `+=` in a
+  loop, array grown by index, object with many properties added, a
+  collection with a large live set) and a check, in `tools/bench.sh`,
+  that the 2N count stays under about 2.2× the N count (linear), so a
+  quadratic path fails the gate. needs: 1.10b
 - [x] 1.11 (2026-11-23) Host hooks for randomness, clocks and job ordering (D-008).
 - 1.12 Bytecode compiler, part 2 (split 2026-11-23: everything but
   default values needs objects, iterators or the interpreter):
@@ -209,15 +216,50 @@ Order matters: each task builds on the ones above it.
   - [ ] 1.12b Rest parameters, spread arguments and array literals.
     needs: 1.7, 1.8c
   - [ ] 1.12c Destructuring (declarations, parameters, assignment,
-    catch), with the iterator protocol for arrays. needs: 1.12b, 1.8b
+    catch), with the iterator protocol for arrays. needs: 1.12b, 1.8b,
+    1.13c (`Symbol.iterator`, D-063)
   - [ ] 1.12d The arguments object (mapped and unmapped), sloppy `this`.
     needs: 1.7, 1.8c
   - [ ] 1.12e Classes: constructors, methods, fields, `super`.
     needs: 1.7, 1.8e
   - [ ] 1.12f Generators as state machines. needs: 1.7, 1.12c
   - [ ] 1.12g Async functions and await. needs: 1.12f, 1.14
-- [ ] 1.13 Basic built-ins: Object, Function, Error types, Array, String,
-  Number, Boolean, Math, JSON (hand-written; spec generation comes in 2).
+- 1.13 Basic built-ins (split 2026-12-22, D-063; hand-written, one file
+  each under `crates/ferrojs-vm/src/builtins/`, with `// Step N.`
+  comments; spec generation comes in Phase 2; Error types are 1.10c):
+  - [ ] 1.13a `Object`: the constructor, `defineProperty(ies)`,
+    `getOwnPropertyDescriptor(s)`, `getOwnPropertyNames`, `keys`,
+    `values`, `entries`, `getPrototypeOf`, `setPrototypeOf`, `create`,
+    `assign`, `freeze`/`seal`/`preventExtensions` and their `is…`
+    tests; `Object.prototype` `hasOwnProperty`, `isPrototypeOf`,
+    `propertyIsEnumerable`, `toString`, `valueOf`. needs: 1.10c
+  - [ ] 1.13b `Function.prototype` `call`, `apply`, `bind` (bound
+    function objects, `[[Construct]]` through them) and a minimal
+    `toString`. needs: 1.10c
+  - [ ] 1.13c Symbols: symbol cells, `Symbol()`, `description`,
+    `Symbol.for`/`keyFor`, the well-known symbols, symbol-keyed
+    properties, `typeof`. needs: 1.13a
+  - [ ] 1.13d Primitive wrappers and conversions: ToPrimitive (with
+    `valueOf`/`toString` and `Symbol.toPrimitive`), ToObject, `Boolean`
+    and `Number` (constructors, statics, `toString(radix)`, `toFixed`,
+    `toPrecision`, `toExponential`); bind sloppy `this` once per call
+    (D-059 gap). needs: 1.13a, 1.13c
+  - [ ] 1.13e `String`: the constructor, `fromCharCode`/`fromCodePoint`,
+    and the `String.prototype` methods that need no RegExp (`charAt`,
+    `charCodeAt`, `codePointAt`, `indexOf`, `slice`, `substring`,
+    `split` by string, `trim…`, case mapping, `padStart`/`padEnd`,
+    `repeat`, `includes`, `startsWith`, `endsWith`, `at`, `concat`).
+    needs: 1.13d
+  - [ ] 1.13f `Array`, part 1: the constructor, `isArray`, `of`, and
+    `push`, `pop`, `shift`, `unshift`, `slice`, `splice`, `concat`,
+    `join`, `toString`, `indexOf`, `lastIndexOf`, `includes`,
+    `reverse`, `fill`, `at`. needs: 1.13a, 1.12b
+  - [ ] 1.13g `Array`, part 2: callback methods (`forEach`, `map`,
+    `filter`, `reduce`, `reduceRight`, `some`, `every`, `find…`,
+    `findLast…`) and a stable `sort`. needs: 1.13f, 1.13b
+  - [ ] 1.13h `Math` (random through the host hook, D-041). needs: 1.10c
+  - [ ] 1.13i `JSON.parse` and `JSON.stringify`, with a fuzz target for
+    `parse`. needs: 1.13e, 1.13f
 - [ ] 1.14 Promise and the job queue.
 - [ ] 1.15 Benchmarks against QuickJS (or the closest available engine);
   record the interpreter-vs-QuickJS ratio. Phase 1 gate: real scripts run

@@ -1543,3 +1543,55 @@ planning document and gets logged here as each is implemented.
   `LoadThisSloppy` binds on every evaluation of `this`; once 1.13 makes
   a primitive `this` a wrapper object, binding must move to once per
   call (prologue or a register), or `this === this` breaks.
+
+## D-062 Review loop with a spec-step Critic; big design changes go to John
+- **Status:** Accepted (December 2026 monthly review, autopilot,
+  2026-12-22). Items noted in a chat session with John on 2026-11-30
+  (`docs/QUESTIONS.md`, from Confluent's Kafka-to-Rust agents); the
+  last point narrows D-012 at his request.
+- **Choice:** changes to `docs/AUTOPILOT.md`:
+  1. The independent reviewer of step 10 (the Critic) also walks every
+     changed ECMAScript algorithm step by step against the code
+     (missing steps, wrong order, missing throws), flags Test262-specific
+     special cases, and flags performance traps.
+  2. Risky and core work loops: after fixes, a fresh reviewer looks at
+     the revised diff, until a review finds nothing serious, at most 3
+     rounds; still-serious findings after round 3 mean no merge and `[!]`.
+  3. A new task 1.16 adds scaling benchmarks (work at size N vs 2N) that
+     the existing benchmark step checks, so linear code that turns
+     quadratic fails the gate even when Test262 passes.
+  4. Changes to the value representation (D-001), the heap and GC design
+     (D-002, D-022, D-023) or the JIT architecture (D-003) are written as
+     **Proposed (needs John)**, listed in `docs/QUESTIONS.md`, and the
+     task is marked `(needs John)` and skipped. Everything else stays
+     fully automated (D-012).
+  5. Step 2 also checks the newest CI run on `main` that ran the macOS
+     and Windows jobs: the weekly runs failed on 2026-12-06, -13 and -20
+     with nobody looking, because those jobs never run on a push.
+- **Why:** reviews so far checked memory safety and rooting well but
+  spec-step coverage only loosely, and nothing stopped a test-shaped
+  shortcut. Three rounds caps the cost; only risky and core tasks pay it.
+- **Rejected:** the full loop for every task (most tasks are routine and
+  the single review pass has been enough); a wall-clock timing gate
+  (CI timing is noisy; instruction counts at two sizes measure growth
+  exactly); asking John about every decision (he chose automation).
+
+## D-063 Basic built-ins split into nine tasks, one module each
+- **Status:** Accepted (December 2026 monthly review, autopilot,
+  2026-12-22)
+- **Choice:** roadmap task 1.13 becomes 1.13a–i: Object, Function
+  methods, Symbol, primitive wrappers and conversions (with Boolean and
+  Number), String, Array (two parts), Math, JSON. Error types stay in
+  1.10c. Built-ins live in `crates/ferrojs-vm/src/builtins/`, one file
+  per constructor or namespace, hand-written for now (the spec-generated
+  runtime comes in Phase 2 and can replace them file by file). Each
+  built-in's body carries `// Step N.` comments that match the spec's
+  numbered steps, so the Critic (D-062) can check them. Symbols move
+  before destructuring: 1.12c (array destructuring) uses
+  `Symbol.iterator`, so it now needs 1.13c.
+- **Why:** the old single task was many runs of work. `interp.rs`
+  (2,348 lines) and `codegen.rs` (3,148) are already the largest files;
+  putting built-ins in their own modules keeps the interpreter readable.
+- **Rejected:** starting the spec generator now (the plan puts it in
+  Phase 2, and Phase 1's gate only needs real scripts to run);
+  built-ins in `interp.rs` (it would triple in size).

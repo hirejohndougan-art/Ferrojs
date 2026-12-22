@@ -616,3 +616,21 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Test262: 8699 (+0)
 - Next: the December monthly review and the weekly report are still due
   (runs were paused 2026-11-26 to 2026-12-21); then 1.10c.
+
+## 2026-12-22 13:40 UTC — December monthly review and weekly report 2026-W51
+- Result: review
+- Changed: `docs/reports/2026-12-review.md` and `docs/reports/2026-W51.md`
+  (covers the paused weeks W48–W51). AUTOPILOT.md: the Actor/Critic
+  review loop from the 2026-11-30 chat notes (spec-step Critic, no
+  Test262 hacks, up to 3 review rounds for risky work, `(needs John)`
+  for value/GC/JIT design changes) and a health check of the weekly
+  macOS/Windows CI jobs. Roadmap: 1.13 split into 1.13a–i, new 1.16
+  scaling benchmarks, 1.12c needs 1.13c, 1.10d regenerates the
+  dashboard. Docs only; started a `workflow_dispatch` CI run on `main`
+  to check the macOS fix from earlier today.
+- Gate: docs only, no code changed; `main`'s code passed the full gate
+  earlier today (CI run 51044728073).
+- Decisions: D-062, D-063
+- Test262: 8699 (+0)
+- Next: check the `workflow_dispatch` run's macOS and Windows jobs
+  (AUTOPILOT step 2); then 1.10c.
