@@ -193,7 +193,7 @@ Order matters: each task builds on the ones above it.
     \[\[Construct\]\] (OrdinaryCreateFromConstructor, `this` in the new
     frame, returning an object), `new.target`, OrdinaryHasInstance.
     needs: 1.10a
-  - [ ] 1.10c Error objects: the engine throws real `Error`,
+  - [~] (claimed 2026-12-22 15:14 UTC) 1.10c Error objects: the engine throws real `Error`,
     `TypeError`, `ReferenceError`, `SyntaxError` and `RangeError`
     objects (constructor, `name`, `message`, prototype chain), and the
     constructors exist as globals; a minimal `String()` for values the
