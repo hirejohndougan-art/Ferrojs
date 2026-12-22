@@ -634,3 +634,24 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Test262: 8699 (+0)
 - Next: check the `workflow_dispatch` run's macOS and Windows jobs
   (AUTOPILOT step 2); then 1.10c.
+
+## 2026-12-22 16:20 UTC — 1.10c Error objects, error constructors, minimal `String()`
+- Result: merged
+- Changed: engine errors are real `TypeError`/`ReferenceError`/
+  `SyntaxError`/`RangeError` objects with a message (header flag for
+  \[\[ErrorData\]\]). New built-in mechanism (`builtins/`, host function
+  objects with a tag): the seven error constructors (InstallErrorCause),
+  `Error.prototype.toString`, `String()`. `Engine` reports a thrown
+  object's name and message. 29 new Node-checked cases (plain and GC
+  stress). Benchmarks now exclude one-time setup (`Vm::init`);
+  `global_strings` +3.7% setup-free from the larger global object
+  (D-064), baseline rewritten. Independent review: nothing serious;
+  fixed its finding (`String.prototype` etc. now fail cleanly).
+  The `workflow_dispatch` CI run's macOS job never got a runner
+  (GitHub capacity, then cancelled by the next push); not a code
+  failure. Started a new `workflow_dispatch` run after this push.
+- Gate: all steps pass (Miri skipped: no nightly, `ferrojs-core`
+  unchanged).
+- Decisions: D-064
+- Test262: 8699 (+0)
+- Next: check the new `workflow_dispatch` run's macOS job; then 1.10d.
