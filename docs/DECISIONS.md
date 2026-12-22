@@ -1763,3 +1763,23 @@ planning document and gets logged here as each is implemented.
   rules for the same gain on the benchmark); flattening inside readers
   (they hold `NoGc` and can't allocate); recursion in the walk (stack
   overflow on deep ropes); flattening in `key()` (benchmark cost).
+
+## D-068 CI concurrency groups are per event, so pushes don't cancel weekly runs
+- **Status:** Accepted (autopilot, 2026-12-22)
+- **Context:** the `workflow_dispatch` run started after task 1.17
+  (run 51181024456) ended as a failure: its macOS job was never picked
+  up by a hosted runner (GitHub annotation: "not acquired by Runner of
+  type hosted even after multiple attempts", macOS arm64 capacity) and
+  was cancelled. All other jobs passed, Windows included. Looking into
+  it showed a second, real risk: the workflow's concurrency group was
+  `ci-<ref>` with `cancel-in-progress`, shared by every event, so the
+  push run started in the same second was cancelled, and any autopilot
+  push to `main` (every two hours) while a weekly or on-demand run is
+  still queued or running cancels its slow macOS/Windows jobs.
+- **Decision:** the group is `ci-<ref>-<event name>`. A newer push still
+  cancels an older push run on the same branch; schedule and dispatch
+  runs are only cancelled by a newer run of the same event.
+- **Rejected:** dropping `cancel-in-progress` (every push would run to
+  the end, wasting Actions minutes on the private repo, D-026); a
+  `timeout-minutes` or retry for the macOS job (runner capacity is
+  GitHub's side; re-running is enough).

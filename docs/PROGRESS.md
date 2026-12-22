@@ -718,3 +718,21 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Next: 1.12b (rest, spread, array literals). Possible follow-up from
   the review: compare strings in place without allocating (`===` on
   ropes, keys).
+
+## 2026-12-22 23:12 UTC — CI fix: weekly/on-demand runs cancelled
+- Result: fixed main
+- Changed: the newest `workflow_dispatch` run on `main` (51181024456)
+  failed: its macOS job was never acquired by a hosted runner (macOS
+  arm64 capacity, per GitHub's annotation) and was cancelled; every
+  other job passed. While checking, found that the CI concurrency group
+  was shared by all events, so an autopilot push cancels a queued or
+  running weekly/dispatch run. Group is now per event
+  (`ci-<ref>-<event>`). A new `workflow_dispatch` run was started after
+  the push so the next run can see the macOS/Windows result.
+- Gate: all steps pass (Miri skipped: no nightly, `ferrojs-core`
+  unchanged). Bench counts within 0.03% (baseline not rewritten).
+- Decisions: D-068
+- Test262: 12313 (+0)
+- Next: 1.12b (rest, spread, array literals). If the new dispatch run's
+  macOS job again isn't picked up by a runner, re-run it rather than
+  changing code.
