@@ -655,3 +655,24 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Decisions: D-064
 - Test262: 8699 (+0)
 - Next: check the new `workflow_dispatch` run's macOS job; then 1.10d.
+
+## 2026-12-22 18:05 UTC — 1.10d Test262 runner on the real engine
+- Result: merged
+- Changed: the runner's `ferrojs` engine (also `jsdiff`'s) runs each
+  script job on a fresh `ferrojs::Engine` on its own thread: `print`,
+  minimal `$262` (`global`, `agent`), timeout through the interrupt flag,
+  panics reported as crashes; early-error check unchanged, modules not
+  run. `tests/diff/pending.txt` lists corpus files FerroJS gets wrong for
+  missing features (`basics/arithmetic.js`: `Object.is`); a listed file
+  that matches fails the run. Dashboard regenerated. Not a risky task
+  and no `ferrojs-core` change, so no independent review. The
+  `workflow_dispatch` run 51101453240: every job green except macOS,
+  cancelled after 15 min with no steps (no runner); not a code failure.
+- Gate: all steps pass (Miri skipped: no nightly, `ferrojs-core`
+  unchanged).
+- Decisions: D-065
+- Test262: 12313 (+3614)
+- Next: 1.16 (scaling benchmarks), then 1.12b. Biggest Test262 levers:
+  about 17,000 failures are `ReferenceError`s for missing built-ins
+  (1.13a–i); about 2,300 throw `undefined` from method calls on string
+  primitives (1.13d). Check the macOS job of the next weekly CI run.
