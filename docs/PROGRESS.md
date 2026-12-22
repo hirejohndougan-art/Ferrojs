@@ -597,3 +597,22 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Decisions: none
 - Test262: 8699 (+0)
 - Next: weekly report and monthly review are due; then 1.10c.
+
+## 2026-12-22 11:35 UTC — Fix main: cargo-deny advisories and a flaky core test
+- Result: fixed main
+- Changed: the weekly CI had failed three weeks running. `cargo-deny`
+  (since 2026-12-14): serde 1.0.229 yanked and three serde_json
+  advisories (RUSTSEC-2026-0649, -0650, -0659); `Cargo.lock` now has
+  serde 1.0.230 and serde_json 1.0.157. macOS (2026-12-06) and the 1.10b
+  CI run: `heap::tests::stress_periodic_collection_with_chunk_runs` ran
+  out of memory. Cause: the seeded stress tests picked cells by iterating
+  a `HashMap`, whose order is random per process; about 1 order in 100
+  keeps enough large cells reachable to fill the 96-chunk cage (confirmed
+  with 200 forced orders: 2 OOMs, no GC fault). The models are now
+  `BTreeMap`s, so the tests are deterministic. Test-only change in
+  `ferrojs-core`; no engine code changed.
+- Gate: all steps pass (Miri: no nightly here, CI run 51044728073, all jobs green).
+- Decisions: none
+- Test262: 8699 (+0)
+- Next: the December monthly review and the weekly report are still due
+  (runs were paused 2026-11-26 to 2026-12-21); then 1.10c.
