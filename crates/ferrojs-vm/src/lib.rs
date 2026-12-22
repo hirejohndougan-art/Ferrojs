@@ -146,7 +146,15 @@ impl Trace for Tracer {
             }
         };
         match kind {
-            CellKind::String => {}
+            CellKind::String => {
+                // A rope's two halves (task 1.17, D-067); flat strings
+                // hold no references.
+                if header & string::ROPE != 0 {
+                    assert!(string::ROPE_SIZE <= size, "rope larger than its cell");
+                    edges.push(cage.read_u32(cell + string::ROPE_LEFT));
+                    edges.push(cage.read_u32(cell + string::ROPE_RIGHT));
+                }
+            }
             CellKind::Shape => {
                 assert!(shape::SIZE <= size, "shape larger than its cell");
                 for field in shape::REF_FIELDS {

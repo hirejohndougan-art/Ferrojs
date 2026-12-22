@@ -81,6 +81,16 @@ const STRING_CASES: &[&[&str]] = &[
     &["var result = `${+''}|${+'0b101'}|${+'0o17'}|${+'-0x1'}|${+'Infinity'}|${+'-Infinity'}|${+'infinity'}|${+'1_0'}|${+'.5'}|${+'5.'}|${+'.'}|${+'+.5e1'}|${+'1e'}|${+'\\u00a0 7 \\ufeff'}`;"],
     &["var result = `${!''}${!'0'}${!' '}` + ('' ? 1 : 2) + ('x' && 'y') + ('' || 'z');"],
     &["var s = ''; for (let i = 0; i < 5; i++) s += i; var result = s;"],
+    // Ropes (task 1.17, D-067): long concatenations, deep on the left
+    // and on the right, Latin-1 and two-byte halves, read back by
+    // comparison, indexing, `length` and as property keys.
+    &["var s = ''; for (let i = 0; i < 300; i++) s += i % 10; var result = s + '|' + s.length + s[123] + s[299];"],
+    &["var s = 'end'; for (let i = 0; i < 200; i++) s = (i % 7) + s; var result = s;"],
+    &["var s = ''; for (let i = 0; i < 100; i++) s += i % 3 ? 'ab' : '\\u00e9\\u{1F600}'; var result = s + s.length;"],
+    &["var a = 'abcdefghijklmno', b = a + a, c = b + (a + b); var result = c + c.length + (c === a + a + a + a + a) + (c == b + (b + a)) + (c !== b + b + b);"],
+    &["var o = {}, k = 'longkey_' + 'abcdefghij'; o[k] = 5; o['longkey_abcdefghij'] += 1; var result = o[k] + ('longkey_' + 'abcdefghij' in o);"],
+    &["var a = ''; for (let i = 0; i < 20; i++) a += 'b'; var result = `${a < a + 'a'},${a + 'c' > a + 'b'},${a + 'a' < a},${'' + a === a}`;"],
+    &["var t = 'abcdefgh' + 'ijklmnop'; var result = t + t + (t + t).length + -(t + '') + !(t + '') + (1 + t + 1);"],
     &["let a = 1, b = 'x'; var result = `${a}${b}` + `pre${a + 1}mid${b}post` + `` + `${null}${undefined}${true}`;"],
     &["let n = 0; var result = `${n++}-${n++}-${n}`;"],
     &["function f() { let s = 'a'; s = `${s}b${s}`; return s; } var result = f();"],

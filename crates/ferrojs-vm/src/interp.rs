@@ -17,9 +17,10 @@
 //! - Every value the interpreter holds across an allocation lives in a
 //!   stack slot or is rooted in a short nested scope; nothing else needs
 //!   rooting.
-//! - **Strings** (task 1.7c, D-050): constants are atoms; concatenation and
-//!   ToString make flat, non-interned string cells, so strings compare by
-//!   contents (code units), not by reference.
+//! - **Strings** (task 1.7c, D-050): constants are atoms; ToString makes
+//!   flat, non-interned string cells and concatenation makes ropes for
+//!   long results (task 1.17, D-067), so strings compare by contents
+//!   (code units), not by reference.
 //! - **Globals** (task 1.7c, D-050): the global object is an ordinary
 //!   object (prototype `Object.prototype` since 1.10a); `var` and
 //!   function declarations are its non-configurable properties, implicit
@@ -913,6 +914,15 @@ fn host_value(nogc: NoGc<'_>, v: Value) -> HostValue {
     }
 }
 
+/// The string cell of string value `v`, if it is a live string.
+fn string_cell(nogc: NoGc<'_>, v: Value) -> Option<Gc<'_, JsString>> {
+    let Kind::String(HeapRef(r)) = v.kind() else {
+        return None;
+    };
+    let s = nogc.handle::<JsString>(r)?;
+    (nogc.read_u8(s, 0) == CellKind::String as u8).then_some(s)
+}
+
 /// The cell `v` refers to if it is a live cell of `kind`.
 pub(crate) fn cell_of<'a, T>(nogc: NoGc<'a>, v: Value, kind: CellKind) -> Option<Gc<'a, T>> {
     let Kind::Object(HeapRef(r)) = v.kind() else {
@@ -1145,7 +1155,34 @@ impl Interp<'_, '_> {
         Thrown
     }
 
+    /// Flattens string value `v` if it is a rope that hasn't been
+    /// (task 1.17, D-067), before it is read in full: later reads of it
+    /// copy one flat string instead of walking the tree. Best effort: if
+    /// the allocation fails the rope stays and reads still walk it.
+    #[inline(always)]
+    fn flatten(&mut self, v: Value) {
+        if v.is_string() {
+            self.flatten_string(v);
+        }
+    }
+    #[inline(never)]
+    fn flatten_string(&mut self, v: Value) {
+        let nogc = self.s.nogc();
+        let Some(r) = string_cell(nogc, v) else {
+            return;
+        };
+        if !string::needs_flatten(nogc, r) {
+            return;
+        }
+        let _ = self.s.scope(|n| {
+            let r = n.root(string_cell(n.nogc(), v).expect("a string"));
+            string::flatten(n, r)
+        });
+    }
+
     fn numbers(&mut self, a: Value, b: Value, f: impl FnOnce(f64, f64) -> f64) -> Completion {
+        self.flatten(a);
+        self.flatten(b);
         match (self.num(a), self.num(b)) {
             (Some(x), Some(y)) => Ok(Value::number(f(x, y))),
             _ => self.fail(),
@@ -1153,6 +1190,8 @@ impl Interp<'_, '_> {
     }
 
     fn predicate(&mut self, a: Value, b: Value, f: impl FnOnce(f64, f64) -> bool) -> Completion {
+        self.flatten(a);
+        self.flatten(b);
         match (self.num(a), self.num(b)) {
             (Some(x), Some(y)) => Ok(Value::from_bool(f(x, y))),
             _ => self.fail(),
@@ -1166,12 +1205,8 @@ impl Interp<'_, '_> {
 
     /// The length of string value `v`, without copying it.
     fn str_len(&self, v: Value) -> Option<u32> {
-        let Kind::String(HeapRef(r)) = v.kind() else {
-            return None;
-        };
         let nogc = self.s.nogc();
-        let s = nogc.handle::<JsString>(r)?;
-        (nogc.read_u8(s, 0) == CellKind::String as u8).then(|| string::len(nogc, s))
+        string_cell(nogc, v).map(|s| string::len(nogc, s))
     }
 
     /// Whether `a` and `b` are strings with the same contents.
@@ -1226,6 +1261,56 @@ impl Interp<'_, '_> {
             return self.fail();
         }
         match string::alloc_units(self.s, units) {
+            Ok(g) => Ok(Value::string(HeapRef(g.bind(self.s.nogc()).offset()))),
+            Err(_) => Err(self.out_of_memory()),
+        }
+    }
+
+    /// `a + b` when either is a string: ToString of the side that isn't
+    /// (short text), then a flat copy for short results and a rope over
+    /// two string cells for long ones, so nothing long is copied (task
+    /// 1.17, D-067). Kept out of `rt_add` so the numeric path stays small.
+    #[inline(never)]
+    fn concat_values(&mut self, a: Value, b: Value) -> Completion {
+        let text = |v: Value| match self.str_len(v) {
+            Some(l) => Some((l as usize, None)),
+            None => self.text(v).map(|t| (t.len(), Some(t))),
+        };
+        let (Some((la, ta)), Some((lb, tb))) = (text(a), text(b)) else {
+            return self.fail();
+        };
+        if la + lb > MAX_STRING_UNITS {
+            return self.fail();
+        }
+        if la + lb < string::MIN_ROPE as usize {
+            let (Some(mut x), Some(y)) =
+                (ta.or_else(|| self.units(a)), tb.or_else(|| self.units(b)))
+            else {
+                return self.fail();
+            };
+            x.extend_from_slice(&y);
+            return self.make_string(&x);
+        }
+        let done = self.s.scope(|n| {
+            // Root both strings before allocating either text.
+            let mut ra = ta
+                .is_none()
+                .then(|| n.root(string_cell(n.nogc(), a).expect("a string")));
+            let mut rb = tb
+                .is_none()
+                .then(|| n.root(string_cell(n.nogc(), b).expect("a string")));
+            if let Some(t) = ta {
+                let g = string::alloc_units(n, &t)?.bind(n.nogc());
+                ra = Some(n.root(g));
+            }
+            if let Some(t) = tb {
+                let g = string::alloc_units(n, &t)?.bind(n.nogc());
+                rb = Some(n.root(g));
+            }
+            let (ra, rb) = (ra.expect("rooted"), rb.expect("rooted"));
+            string::concat(n, ra, rb)
+        });
+        match done {
             Ok(g) => Ok(Value::string(HeapRef(g.bind(self.s.nogc()).offset()))),
             Err(_) => Err(self.out_of_memory()),
         }
@@ -2124,19 +2209,7 @@ impl OpCtx for Interp<'_, '_> {
 
     fn rt_add(&mut self, a: Value, b: Value) -> Completion {
         if a.is_string() || b.is_string() {
-            // Check the length before copying anything (a number or other
-            // primitive's text is short).
-            let len = |v: Value| self.str_len(v).map_or(0, |l| l as usize);
-            if len(a) + len(b) > MAX_STRING_UNITS {
-                return self.fail();
-            }
-            return match (self.text(a), self.text(b)) {
-                (Some(mut x), Some(y)) => {
-                    x.extend_from_slice(&y);
-                    self.make_string(&x)
-                }
-                _ => self.fail(),
-            };
+            return self.concat_values(a, b);
         }
         self.numbers(a, b, |x, y| x + y)
     }
@@ -2147,6 +2220,8 @@ impl OpCtx for Interp<'_, '_> {
         self.numbers(a, b, |x, y| x * y)
     }
     fn rt_less_than(&mut self, a: Value, b: Value) -> Completion {
+        self.flatten(a);
+        self.flatten(b);
         if let Some(o) = self.string_order(a, b) {
             return Ok(Value::from_bool(o.is_lt()));
         }
@@ -2155,12 +2230,16 @@ impl OpCtx for Interp<'_, '_> {
     fn rt_strict_equal(&mut self, a: Value, b: Value) -> bool {
         // Numbers are handled inline. Strings compare by contents (only
         // atoms are interned); everything else by identity.
+        // No flattening here: `StrictEqual` must not allocate. Strings of
+        // different lengths are told apart without reading them.
         a == b || self.same_string(a, b)
     }
     fn rt_numeric(&mut self, op: NumericOp, a: Value, b: Value) -> Completion {
         self.numbers(a, b, |x, y| number::numeric(op, x, y))
     }
     fn rt_compare(&mut self, op: CompareOp, a: Value, b: Value) -> Completion {
+        self.flatten(a);
+        self.flatten(b);
         if let Some(o) = self.string_order(a, b) {
             return Ok(Value::from_bool(match op {
                 CompareOp::Greater => o.is_gt(),
@@ -2171,6 +2250,7 @@ impl OpCtx for Interp<'_, '_> {
         self.predicate(a, b, |x, y| number::compare(op, x, y))
     }
     fn rt_unary(&mut self, op: UnaryOp, a: Value) -> Completion {
+        self.flatten(a);
         match self.num(a) {
             Some(x) => Ok(Value::number(number::unary(op, x))),
             None => self.fail(),
@@ -2184,6 +2264,10 @@ impl OpCtx for Interp<'_, '_> {
         // object against a primitive needs ToPrimitive (with the
         // built-ins); any other mix compares as numbers.
         if a.is_string() && b.is_string() {
+            if self.str_len(a) == self.str_len(b) {
+                self.flatten(a);
+                self.flatten(b);
+            }
             return Ok(Value::from_bool(self.same_string(a, b)));
         }
         let object = |v: Value| matches!(v.kind(), Kind::Object(_));
@@ -2263,6 +2347,9 @@ impl OpCtx for Interp<'_, '_> {
             return Err(self.error(ErrorKind::NullishBase).into());
         }
         let key = self.key(key)?;
+        if matches!(key, Key::Index(_)) {
+            self.flatten(obj);
+        }
         let nogc = self.s.nogc();
         match (self.base(obj), &key) {
             (Base::Object(o), Key::Index(i)) => Ok(elements::get(nogc, o, *i)),
@@ -2309,7 +2396,7 @@ impl OpCtx for Interp<'_, '_> {
                     // Nothing on String.prototype has an index key.
                     return Ok(Value::UNDEFINED);
                 }
-                let unit = string::units(nogc, s)[*i as usize];
+                let unit = string::unit_at(nogc, s, *i).expect("below the length");
                 Ok(self.make_string(&[unit])?)
             }
             // Other keys on strings, numbers and booleans need their

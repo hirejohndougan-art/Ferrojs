@@ -34,6 +34,13 @@ use gungraun::prelude::*;
 const CONCAT: &str =
     "function f(n) { let s = ''; for (let i = 0; i < n; i++) s += 'x'; return s; }";
 
+/// A string built with `+=`, then every unit read by index and compared:
+/// linear only if the rope is flattened once rather than walked on every
+/// read (task 1.17, D-067).
+#[cfg(target_os = "linux")]
+const CONCAT_INDEX: &str = "function f(n) { let s = ''; for (let i = 0; i < n; i++) s += 'x'; \
+     let c = 0; for (let i = 0; i < n; i++) if (s[i] === 'x') c++; return c; }";
+
 /// An object grown by index (indexed elements; becomes an array once
 /// array literals exist, task 1.12b).
 #[cfg(target_os = "linux")]
@@ -81,6 +88,14 @@ fn concat_2n() -> (Vm, u32, i32) {
     loaded(CONCAT, 2_000)
 }
 #[cfg(target_os = "linux")]
+fn concat_index_n() -> (Vm, u32, i32) {
+    loaded(CONCAT_INDEX, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn concat_index_2n() -> (Vm, u32, i32) {
+    loaded(CONCAT_INDEX, 2_000)
+}
+#[cfg(target_os = "linux")]
 fn index_grow_n() -> (Vm, u32, i32) {
     loaded(INDEX_GROW, 2_000)
 }
@@ -109,6 +124,8 @@ fn live_set_2n() -> (Vm, u32, i32) {
 #[library_benchmark]
 #[bench::concat_n(setup = concat_n)]
 #[bench::concat_2n(setup = concat_2n)]
+#[bench::concat_index_n(setup = concat_index_n)]
+#[bench::concat_index_2n(setup = concat_index_2n)]
 #[bench::index_grow_n(setup = index_grow_n)]
 #[bench::index_grow_2n(setup = index_grow_2n)]
 #[bench::many_props_n(setup = many_props_n)]

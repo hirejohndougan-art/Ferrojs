@@ -1721,3 +1721,45 @@ planning document and gets logged here as each is implemented.
   choosing sizes small enough that concat passes (hides the trap the
   task exists to catch); arrays for index growth (no array literals
   until 1.12b; switch the workload then).
+
+## D-067 Ropes for long concatenations, flattened in place on first full read
+- **Status:** Accepted (autopilot, 2026-12-22)
+- **Context:** task 1.17: `s += 'x'` copied the whole string every time
+  (scaling ratio 3.06×, D-066).
+- **Decision:** a rope is a string cell with the `ROPE` header flag
+  (bit 10) and two string references, `left` (+8) and `right` (+12), in
+  a 16-byte cell; the header keeps the length. `string::concat` returns
+  the other side when one side is empty (so no rope has an empty half),
+  a flat copy when the result is under 13 units (`MIN_ROPE`), else a
+  rope. The interpreter's `+` converts the non-string side to a flat
+  string first and roots both sides before allocating. Readers walk a
+  rope with an explicit stack from its right end (a left-deep rope needs
+  two stack entries; nothing recurses), and check that each rope's
+  halves are non-empty and add up to its length, so a corrupt heap can't
+  make the walk loop. `string::flatten` copies a rope once into a flat
+  string and turns it into an indirection (`FLAT`, bit 11, both halves
+  pointing at the copy), so later reads take one hop and the old tree
+  can be collected. The interpreter flattens (best effort: on allocation
+  failure the rope stays) before indexing, numeric conversion,
+  relational comparison and `==` between equal-length strings; not in
+  `===` (the `StrictEqual` op is not `may_gc`) nor in property-key
+  conversion (the check there cost 7% on the property benchmarks; a rope
+  key is walked on each use). `string::unit_at` reads one unit in place,
+  so `s[i]` on a flat or flattened string is O(1) (it copied the whole
+  string before). The GC tracer reports both halves.
+- **Numbers:** concat ratio 1.98× (was 3.06×), concat_n 8.41M → 2.34M
+  instructions; new `concat_index` workload (build, then index every
+  unit) 1.99×; `global_strings` −9.7%; accessors/properties +0.9%/+1.1%
+  (the extra string checks), within the 3% limit; baseline rewritten.
+  20,000 appends then 20,000 indexed reads: 0.05 s (0.33 s before).
+- **Known costs (accepted):** before it is flattened, a string built one
+  unit at a time holds a 16-byte cell per step (plus the appended
+  piece's cell), as in other engines; a loop that appends and fully
+  reads the same string each step stays quadratic (as before); `===` on
+  two long ropes walks and copies both each time (it can't flatten);
+  a later task can compare in place without allocating.
+- **Rejected:** an append buffer with shared, extensible storage
+  (dependent strings sharing one buffer: more cell kinds and aliasing
+  rules for the same gain on the benchmark); flattening inside readers
+  (they hold `NoGc` and can't allocate); recursion in the walk (stack
+  overflow on deep ropes); flattening in `key()` (benchmark cost).

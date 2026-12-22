@@ -208,7 +208,7 @@ Order matters: each task builds on the ones above it.
   collection with a large live set) and a check, in `tools/bench.sh`,
   that the 2N count stays under about 2.2× the N count (linear), so a
   quadratic path fails the gate. needs: 1.10b
-- [~] (claimed 2026-12-22 21:13 UTC) 1.17 Linear string building (D-066, added 2026-12-22): `s += 'x'` in a
+- [x] 1.17 (2026-12-22, D-067) Linear string building (D-066, added 2026-12-22): `s += 'x'` in a
   loop copies the whole string each time (scaling ratio 3.06×). Ropes or
   an append buffer for concatenation results, flattened on demand;
   remove `scaling/scaling/run.concat` from `conformance/scaling-known.txt`.

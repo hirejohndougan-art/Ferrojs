@@ -696,3 +696,25 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Decisions: D-066
 - Test262: 12313 (+0)
 - Next: 1.17 (linear string building) or 1.12b, in roadmap order 1.17.
+
+## 2026-12-22 22:40 UTC — 1.17 Linear string building (ropes)
+- Result: merged
+- Changed: long concatenation results (13+ units) are ropes (string
+  cells with two halves), read without recursion and flattened in place
+  on first full read (indexing, numeric conversion, comparison); `s[i]`
+  reads one unit in place. GC tracer reports rope edges. `concat`
+  removed from `conformance/scaling-known.txt` (ratio 3.06× → 1.98×);
+  new `concat_index` scaling workload (1.99×). New `tests/ropes.rs` and
+  seven Node-checked rope cases in `STRING_CASES` (plain and GC stress).
+  Bench baseline rewritten (concat −72%, `global_strings` −9.7%,
+  accessors/properties +0.9%/+1.1%; D-067). Independent review, three
+  rounds: round 1 found reads re-walking ropes (fixed: flattening),
+  round 2 found `===` allocating in a non-`may_gc` op (fixed), round 3
+  nothing serious.
+- Gate: all steps pass (Miri skipped: no nightly, `ferrojs-core`
+  unchanged).
+- Decisions: D-067
+- Test262: 12313 (+0)
+- Next: 1.12b (rest, spread, array literals). Possible follow-up from
+  the review: compare strings in place without allocating (`===` on
+  ropes, keys).
