@@ -1740,6 +1740,14 @@ impl Interp<'_, '_> {
         self.enter(t, callee, this, &args, site.tail, info, pc)
     }
 
+    /// The interrupt check (`OpCtx::check_interrupt`) for code outside the dispatch loop.
+    pub(crate) fn poll_interrupt(&mut self) -> Result<(), Thrown> {
+        match self.check_interrupt() {
+            Flow::Throw => Err(Thrown),
+            _ => Ok(()),
+        }
+    }
+
     /// The arguments of the call at `site`.
     fn site_args(&self, site: CallSite) -> Vec<Value> {
         (0..site.argc.0)
@@ -1910,14 +1918,17 @@ impl Interp<'_, '_> {
             .pending
             .take()
             .expect("Flow::Accessor leaves a pending call");
-        let args: Vec<Value> = p.arg.into_iter().collect();
+        let args: &[Value] = match &p.arg {
+            Some(v) => std::slice::from_ref(v),
+            None => &[],
+        };
         let info = dst.map_or(DISCARD, |d| u64::from(d.0));
         match self.template_of(p.callee) {
-            Some(t) => self.enter(t, p.callee, p.this, &args, false, info, pc),
+            Some(t) => self.enter(t, p.callee, p.this, args, false, info, pc),
             // Only functions are stored as getters and setters, so
             // NotCallable can't happen yet; Object.defineProperty (1.13)
             // checks too. A bound function getter unwraps like a call.
-            None => self.call_other(p.callee, p.this, args, false, info, pc),
+            None => self.call_other(p.callee, p.this, args.to_vec(), false, info, pc),
         }
     }
 

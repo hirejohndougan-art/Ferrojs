@@ -17,6 +17,8 @@
 //! (traced like a closure's) holding the bound target, the bound `this`
 //! and the bound arguments, in that order; its low half is 0 (D-091).
 
+use std::collections::VecDeque;
+
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_value::{HeapRef, Value};
 
@@ -37,6 +39,9 @@ const MAX_HOPS: u32 = 1 << 16;
 /// is a `RangeError` (they could never fit on the frame stack anyway).
 const MAX_ARGS: usize = 1 << 16;
 
+/// At most this many argument values copied while unwrapping one call.
+const MAX_COPIED: usize = 1 << 20;
+
 /// The callee, `this` and arguments a call of `callee` with `this` and
 /// `args` ends up making once `Function.prototype.call`,
 /// `Function.prototype.apply` and bound functions are applied: a closure,
@@ -46,39 +51,35 @@ pub(crate) fn unwrap_call(
     it: &mut Interp<'_, '_>,
     mut callee: Value,
     mut this: Value,
-    mut args: Vec<Value>,
+    args: Vec<Value>,
 ) -> Result<(Value, Value, Vec<Value>), Thrown> {
-    let mut hops = 0u32;
+    // A deque: `call` takes from the front, bound arguments go in front.
+    let mut args = VecDeque::from(args);
+    let mut work = Work::default();
     loop {
         let nogc = it.s.nogc();
         let Some((flags, word)) = function_word(nogc, callee) else {
-            return Ok((callee, this, args));
+            return Ok((callee, this, args.into()));
         };
         if flags & object::CLOSURE != 0 {
-            return Ok((callee, this, args));
+            return Ok((callee, this, args.into()));
         }
-        if hops == MAX_HOPS {
-            return Err(it.error(ErrorKind::StackOverflow));
-        }
-        hops += 1;
         if flags & object::BOUND != 0 {
+            work.hop(it, 0)?;
             // [[Call]] of a bound function (§10.4.1.1).
             // Step 1. Let target be F.[[BoundTargetFunction]].
             // Step 2. Let boundThis be F.[[BoundThis]].
             // Step 3. Let boundArgs be F.[[BoundArguments]].
-            let (target, bound_this, mut list) = bound_parts(it, word);
             // Step 4. Let args be the list-concatenation of boundArgs and
             // argumentsList.
-            if list.len().saturating_add(args.len()) > MAX_ARGS {
-                return Err(it.error(ErrorKind::StackOverflow));
-            }
-            list.extend_from_slice(&args);
+            let (target, bound_this) = prepend_bound(it, word, &mut args, &mut work)?;
             // Step 5. Return ? Call(target, boundThis, args).
-            (callee, this, args) = (target, bound_this, list);
+            (callee, this) = (target, bound_this);
             continue;
         }
         match builtin_of(nogc, callee) {
             Some(Builtin::FunctionCall) => {
+                work.hop(it, 0)?;
                 // Function.prototype.call(thisArg, ...args) (§20.2.3.3).
                 // Step 1. Let func be the this value.
                 let func = this;
@@ -88,14 +89,11 @@ pub(crate) fn unwrap_call(
                 }
                 // Step 3. Perform PrepareForTailCall(): this hop replaces
                 // the call. Step 4. Return ? Call(func, thisArg, args).
-                let this_arg = if args.is_empty() {
-                    Value::UNDEFINED
-                } else {
-                    args.remove(0)
-                };
+                let this_arg = args.pop_front().unwrap_or(Value::UNDEFINED);
                 (callee, this) = (func, this_arg);
             }
             Some(Builtin::FunctionApply) => {
+                work.hop(it, 0)?;
                 // Function.prototype.apply(thisArg, argArray) (§20.2.3.1).
                 // Step 1. Let func be the this value.
                 let func = this;
@@ -103,7 +101,7 @@ pub(crate) fn unwrap_call(
                 if function_word(it.s.nogc(), func).is_none() {
                     return Err(not_callable(it, "Function.prototype.apply"));
                 }
-                let this_arg = args.first().copied().unwrap_or(Value::UNDEFINED);
+                let this_arg = args.front().copied().unwrap_or(Value::UNDEFINED);
                 let arg_array = args.get(1).copied().unwrap_or(Value::UNDEFINED);
                 let list = if arg_array.is_nullish() {
                     // Step 3. If argArray is either undefined or null:
@@ -112,15 +110,73 @@ pub(crate) fn unwrap_call(
                 } else {
                     // Step 4. Let argList be ?
                     // CreateListFromArrayLike(argArray).
-                    list_from_array_like(it, arg_array)?
+                    list_from_array_like(it, arg_array, &mut work)?
                 };
                 // Step 5. Perform PrepareForTailCall(). Step 6. Return ?
                 // Call(func, thisArg, argList).
-                (callee, this, args) = (func, this_arg, list);
+                (callee, this, args) = (func, this_arg, VecDeque::from(list));
             }
-            _ => return Ok((callee, this, args)),
+            _ => return Ok((callee, this, args.into())),
         }
     }
+}
+
+/// How much one call has done unwrapping `call`, `apply` and bound
+/// functions: hops and argument values copied. Over the limits is a
+/// `RangeError` (a cycle such as `apply.apply(apply, a)` with
+/// `a[1] = a` never ends otherwise), and every hop polls the interrupt
+/// flag so the watchdog can stop a long chain.
+#[derive(Default)]
+struct Work {
+    hops: u32,
+    values: usize,
+}
+
+impl Work {
+    /// Counts one hop that copies `values` argument values.
+    fn hop(&mut self, it: &mut Interp<'_, '_>, values: usize) -> Result<(), Thrown> {
+        it.poll_interrupt()?;
+        self.hops += 1;
+        self.copy(it, values)?;
+        if self.hops > MAX_HOPS {
+            return Err(it.error(ErrorKind::StackOverflow));
+        }
+        Ok(())
+    }
+
+    /// Counts `values` more argument values copied.
+    fn copy(&mut self, it: &mut Interp<'_, '_>, values: usize) -> Result<(), Thrown> {
+        self.values = self.values.saturating_add(values);
+        if self.values > MAX_COPIED {
+            return Err(it.error(ErrorKind::StackOverflow));
+        }
+        Ok(())
+    }
+}
+
+/// Puts bound function `word`'s bound arguments in front of `args` and
+/// returns its target and bound `this`.
+fn prepend_bound(
+    it: &mut Interp<'_, '_>,
+    word: u64,
+    args: &mut VecDeque<Value>,
+    work: &mut Work,
+) -> Result<(Value, Value), Thrown> {
+    let e = bound_cell(it, word);
+    let count = (it.s.nogc().read_u64(e_cell(it, e), 0) >> 32) as u32;
+    let bound = count.saturating_sub(2) as usize;
+    if bound.saturating_add(args.len()) > MAX_ARGS {
+        return Err(it.error(ErrorKind::StackOverflow));
+    }
+    work.copy(it, bound)?;
+    let nogc = it.s.nogc();
+    let cell = e_cell(it, e);
+    let value =
+        |i: u32| Value::from_bits_checked(nogc.read_u64(cell, ENV_SLOTS + 8 * i)).expect("a value");
+    for i in (2..count).rev() {
+        args.push_front(value(i));
+    }
+    Ok((value(0), value(1)))
 }
 
 /// The callee and arguments `new callee(...args)` ends up constructing
@@ -130,33 +186,30 @@ pub(crate) fn unwrap_call(
 pub(crate) fn unwrap_construct(
     it: &mut Interp<'_, '_>,
     mut callee: Value,
-    mut args: Vec<Value>,
+    args: Vec<Value>,
 ) -> Result<(Value, Vec<Value>), Thrown> {
-    let mut hops = 0u32;
+    if bound_word(it, callee).is_none() {
+        return Ok((callee, args));
+    }
+    let mut args = VecDeque::from(args);
+    let mut work = Work::default();
     while let Some(word) = bound_word(it, callee) {
-        if hops == MAX_HOPS {
-            return Err(it.error(ErrorKind::StackOverflow));
-        }
-        hops += 1;
+        work.hop(it, 0)?;
         // Step 1. Let target be F.[[BoundTargetFunction]].
         // Step 2. Assert: IsConstructor(target) is true: the caller checks
         // the final target (a bound function is a constructor exactly when
         // its target is).
         // Step 3. Let boundArgs be F.[[BoundArguments]].
-        let (target, _, mut list) = bound_parts(it, word);
         // Step 4. Let args be the list-concatenation of boundArgs and
         // argumentsList.
-        if list.len().saturating_add(args.len()) > MAX_ARGS {
-            return Err(it.error(ErrorKind::StackOverflow));
-        }
-        list.extend_from_slice(&args);
+        let (target, _) = prepend_bound(it, word, &mut args, &mut work)?;
         // Step 5. If SameValue(F, newTarget) is true, set newTarget to
         // target: `new` passes the callee itself, so newTarget follows the
         // target all the way down. Step 6. Return ? Construct(target, args,
         // newTarget).
-        (callee, args) = (target, list);
+        callee = target;
     }
-    Ok((callee, args))
+    Ok((callee, args.into()))
 }
 
 /// The bound target at the end of a chain of bound functions starting at
@@ -165,9 +218,23 @@ pub(crate) fn bound_target(it: &Interp<'_, '_>, mut f: Value) -> Value {
     // A bound function's target is made before it, so the chain is
     // finite.
     while let Some(word) = bound_word(it, f) {
-        f = bound_parts(it, word).0;
+        let nogc = it.s.nogc();
+        let cell = e_cell(it, bound_cell(it, word));
+        f = Value::from_bits_checked(nogc.read_u64(cell, ENV_SLOTS)).expect("a value");
     }
     f
+}
+
+/// The offset of bound function `word`'s environment cell.
+fn bound_cell(_it: &Interp<'_, '_>, word: u64) -> u32 {
+    (word >> 32) as u32
+}
+
+/// The environment cell at offset `e`.
+fn e_cell<'a>(it: &'a Interp<'_, '_>, e: u32) -> ferrojs_core::Gc<'a, EnvCell> {
+    it.s.nogc()
+        .handle::<EnvCell>(e)
+        .expect("a bound function holds its environment cell")
 }
 
 /// Bound function `f`'s internal word, if `f` is one.
@@ -178,20 +245,6 @@ fn bound_word(it: &Interp<'_, '_>, f: Value) -> Option<u64> {
     }
 }
 
-/// The target, `this` and arguments in a bound function's internal word.
-fn bound_parts(it: &Interp<'_, '_>, word: u64) -> (Value, Value, Vec<Value>) {
-    let nogc = it.s.nogc();
-    let e = nogc
-        .handle::<EnvCell>((word >> 32) as u32)
-        .expect("a bound function holds its environment cell");
-    let count = (nogc.read_u64(e, 0) >> 32) as u32;
-    debug_assert!(count >= 2, "target and this");
-    let value =
-        |i: u32| Value::from_bits_checked(nogc.read_u64(e, ENV_SLOTS + 8 * i)).expect("a value");
-    let args = (2..count).map(value).collect();
-    (value(0), value(1), args)
-}
-
 fn not_callable(it: &mut Interp<'_, '_>, what: &str) -> Thrown {
     let message = format!("{what} called on a value that is not a function");
     it.throw_error(ErrorType::Type, &message)
@@ -199,7 +252,11 @@ fn not_callable(it: &mut Interp<'_, '_>, what: &str) -> Thrown {
 
 /// CreateListFromArrayLike(`v`) (§7.3.18), for `v` neither `undefined`
 /// nor `null`.
-fn list_from_array_like(it: &mut Interp<'_, '_>, v: Value) -> Result<Vec<Value>, Thrown> {
+fn list_from_array_like(
+    it: &mut Interp<'_, '_>,
+    v: Value,
+    work: &mut Work,
+) -> Result<Vec<Value>, Thrown> {
     // Step 1. If obj is not an Object, throw a TypeError.
     if cell_of::<Object>(it.s.nogc(), v, CellKind::Object).is_none() {
         return Err(it.throw_error(
@@ -212,6 +269,7 @@ fn list_from_array_like(it: &mut Interp<'_, '_>, v: Value) -> Result<Vec<Value>,
     if len > MAX_ARGS as f64 {
         return Err(it.error(ErrorKind::StackOverflow));
     }
+    work.copy(it, len as usize)?;
     // Steps 3-5: Get(obj, ! ToString(index)) for each index below len.
     // Elements hold only data properties (an index key always goes to the
     // elements store), so no getter can run and nothing allocates.

@@ -1783,3 +1783,104 @@ planning document and gets logged here as each is implemented.
   the end, wasting Actions minutes on the private repo, D-026); a
   `timeout-minutes` or retry for the macOS job (runner capacity is
   GitHub's side; re-running is enough).
+
+## D-090 `call` and `apply` are applied in the call path, not run as built-ins
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13b (branch
+  `hold/1.13b`, held for John's merge go-ahead).
+- **Context:** built-ins run to completion without a frame (D-064), so a
+  built-in can't call a script function. `Function.prototype.call` and
+  `apply` exist only to call one.
+- **Decision:** when the callee of a call (or of a getter or setter call)
+  isn't a closure, the interpreter first hands callee, `this` and
+  arguments to `builtins::unwrap_call`, which applies
+  `Function.prototype.call` (§20.2.3.3), `apply` (§20.2.3.1, with
+  CreateListFromArrayLike) and bound functions (§10.4.1.1) in a loop until
+  it reaches a closure, which gets an ordinary frame (a tail call stays a
+  tail call: PrepareForTailCall is the hop replacing the call), or
+  anything else, which goes to the host call path as before (a host
+  function, another built-in, or a `TypeError` for a non-callable).
+  The closure fast path is unchanged. More than 2^16 hops (only a cycle
+  such as `apply.apply(apply, a)` with `a[1] = a` gets there) and more
+  than 2^16 arguments from `apply` or a bound function are a
+  `RangeError`, like a call stack overflowing. Calling `call` or `apply`
+  through any other route (none exists) fails cleanly.
+- **Why:** one frame per call, like `f(x)`; no re-entrant interpreter
+  loop (which would need a second dispatch loop on the Rust stack, and
+  breaks tail calls and the frame-stack-only design of ARCHITECTURE.md
+  §3); the hot closure path pays nothing.
+- **Rejected:** a re-entrant `Interp::call_function` that runs a nested
+  dispatch loop (built-ins will need it eventually for callbacks, 1.13g,
+  but it is a bigger change and its own decision); new bytecode ops for
+  `call`/`apply` (the compiler can't know what `f.call` is).
+
+## D-091 Bound functions are host functions with a `BOUND` flag and an environment cell
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13b.
+- **Decision:** a bound function exotic object (§10.4.1.3) is a function
+  object (D-057) with the `HOST` flag and the new object header flag
+  `object::BOUND` (bit 12). Its internal word's high half is an
+  environment cell (no parent) holding \[\[BoundTargetFunction\]\],
+  \[\[BoundThis\]\] and \[\[BoundArguments\]\] in its slots, in that order;
+  the low half is 0. The object tracer reports the high half for `BOUND`
+  objects as it does for closures. Host-function and built-in lookups
+  exclude `BOUND`. Its prototype is the target's \[\[GetPrototypeOf\]\];
+  it has `length` and `name` (`bound <name>`) like other functions and no
+  `prototype`.
+- **Why:** reuses the function layout, the existing traced edge in the
+  internal word and an existing cell kind (an environment cell is already
+  a traced array of values), so the tracer, heap verifier and every
+  object operation work unchanged; no new cell kind. Not a heap or GC
+  design change (D-062): an object flag and one more traced edge of an
+  existing shape, like ropes (D-067).
+- **Rejected:** a new cell kind for bound data (tracer, verifier and
+  `CellKind` changes for the same effect); hidden properties on the
+  function (visible to property enumeration later, and keys would need
+  reserving); flattening bound-of-bound chains at creation (allowed only
+  when unobservable; not needed for correctness, revisit if a benchmark
+  shows deep chains).
+- **Known gaps:** a target whose prototype is `null` can't exist yet
+  (`Object.setPrototypeOf` is 1.13a); `bind` on such a target fails
+  cleanly until `new_function_object` accepts a null prototype.
+
+## D-092 `new` and `instanceof` through bound functions follow the target chain
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13b.
+- **Decision:** `Construct` unwraps a chain of bound functions first
+  (§10.4.1.2): bound arguments are prepended at each level and, because
+  `new` passes the callee as newTarget, newTarget becomes each target in
+  turn, so the final target is both the constructor and `new.target`.
+  Whether the result is a constructor is decided on that final target
+  (a bound function has \[\[Construct\]\] exactly when its target does),
+  so `new (arrow.bind())` is a `TypeError`. `instanceof` with a bound
+  function on the right uses the end of the bound chain (OrdinaryHasInstance
+  step 2; without `Symbol.hasInstance` the recursive InstanceofOperator is
+  OrdinaryHasInstance again).
+- **Rejected:** a separate newTarget operand through the construct path
+  (nothing can make newTarget differ from the final target until
+  `Reflect.construct` and `super` exist; they will add it).
+
+## D-093 Minimal `Function.prototype.toString`: NativeFunction syntax for every function
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13b.
+- **Decision:** `toString` returns `function <name>() { [native code] }`
+  for every callable `this` and throws a `TypeError` otherwise. The name
+  is a built-in's initial `name`, or a script function's own string
+  `name`; it is left out when it isn't an ASCII IdentifierName (bound
+  functions, accessors, `Function.prototype`, embedder host functions).
+  OrdinaryToPrimitive in built-ins recognises it, so `String(f)` works.
+- **Known gap:** §20.2.3.5 step 2 requires a script function's source
+  text; the compiler keeps no source spans yet. A later task stores each
+  function's source range in its template and returns the slice.
+- **Rejected:** a made-up body for script functions (no grammar allows
+  it and it would mislead); leaving `toString` out (Test262's harness
+  and real code call it on built-ins).
+
+## D-094 CreateListFromArrayLike and ToLength in built-ins
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13b.
+- **Decision:** `apply`'s CreateListFromArrayLike (§7.3.18) reads
+  `length` along the prototype chain, with an array's exotic `length`
+  found where it sits, and applies ToLength (§7.1.20; ToNumber for
+  primitives including strings, a clean failure for objects until
+  ToPrimitive, 1.13d). Indices come from the elements store, which holds
+  only data properties, so no script code can run and nothing
+  allocates while the list is built. A `length` getter fails cleanly.
+- **Why:** these are the shared helpers later array-like built-ins
+  (1.13f/g) need; they live in `builtins/function.rs` until a second user
+  moves them to `builtins/mod.rs`.

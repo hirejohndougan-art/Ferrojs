@@ -623,6 +623,31 @@ fn apply_cycles_end_in_a_range_error() {
     assert_eq!(got, show_text("RangeError"));
 }
 
+/// Review of 1.13b: long unwrapping work is bounded (and linear), so
+/// these end quickly in an error instead of running for minutes.
+#[test]
+fn long_call_apply_chains_are_bounded() {
+    for (src, want) in [
+        (
+            "var ap = (function () {}).apply; var a = { length: 65536, 0: ap }; a[1] = a; var result; try { ap.apply(ap, a); } catch (e) { result = e.name; }",
+            "RangeError",
+        ),
+        (
+            "var c = (function () {}).call; var a = { length: 65536 }; for (var i = 0; i < 65536; i++) a[i] = c; var result; try { c.apply(c, a); } catch (e) { result = e.name; }",
+            "RangeError",
+        ),
+        (
+            "var f = function () { return 'end'; }; for (var i = 0; i < 20000; i++) f = f.bind(null, i); var result = f() + (new f() instanceof f);",
+            "endtrue",
+        ),
+    ] {
+        let start = std::time::Instant::now();
+        let got = run_scripts(&mut vm(false), &[src]);
+        assert_eq!(got, show_text(want), "{src}");
+        assert!(start.elapsed().as_secs() < 20, "{src} took too long");
+    }
+}
+
 /// Bound functions survive collections: target, `this` and arguments
 /// live only in the bound function's cell.
 #[test]
