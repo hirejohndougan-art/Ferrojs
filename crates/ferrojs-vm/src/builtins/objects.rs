@@ -602,8 +602,9 @@ fn to_string(it: &mut Interp<'_, '_>, this: Value) -> Completion {
         Kind::Null => "Null",
         // Steps 3-14 for primitives: ToObject makes a wrapper whose
         // builtinTag this is. Boolean, Number and String prototypes
-        // (1.13d, 1.13e) can't have an `@@toStringTag` yet; a Symbol
-        // wrapper finds Symbol.prototype's below.
+        // don't exist yet (1.13d, 1.13e), so their wrappers' chain is
+        // Object.prototype's (walked below); a Symbol wrapper's starts at
+        // Symbol.prototype.
         Kind::Other(ferrojs_value::OtherKind::Symbol, _) => "Object",
         Kind::Bool(_) => "Boolean",
         Kind::Int32(_) | Kind::Double(_) => "Number",
@@ -630,16 +631,16 @@ fn to_string(it: &mut Interp<'_, '_>, this: Value) -> Completion {
     );
     let found = if props::object_of(it, this).is_some() {
         get(it, this, key, this)?
-    } else if crate::symbol::of_value(it.s.nogc(), this).is_some() {
-        // ToObject(symbol)'s prototype is Symbol.prototype; the symbol
-        // itself is an equally good receiver for a getter's `this`
-        // until wrappers exist (1.13d) only if no getter runs.
-        let sym = it
-            .intrinsics
-            .symbols
-            .as_ref()
-            .expect("made with the intrinsics");
-        let proto = Value::object(HeapRef(sym.prototype.get(it.s.nogc()).offset()));
+    } else if !this.is_undefined() && !this.is_null() {
+        // A wrapper's chain: Symbol.prototype for a symbol, else (until
+        // the other prototypes exist) Object.prototype. A getter would
+        // see the wrapper object as `this`: a clean failure.
+        let nogc = it.s.nogc();
+        let proto = match (crate::symbol::of_value(nogc, this), &it.intrinsics.symbols) {
+            (Some(_), Some(sym)) => sym.prototype.get(nogc).offset(),
+            _ => it.intrinsics.object_prototype.get(nogc).offset(),
+        };
+        let proto = Value::object(HeapRef(proto));
         // Get up the chain from Symbol.prototype.
         let mut cur = proto;
         loop {

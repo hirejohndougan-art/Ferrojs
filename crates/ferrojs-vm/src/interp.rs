@@ -2315,6 +2315,21 @@ impl OpCtx for Interp<'_, '_> {
         ) {
             let w = sym.well_known[builtins::WellKnown::HasInstance as usize].get(nogc);
             match object::get(nogc, t, crate::symbol::key_cell(w)) {
+                // Function.prototype's default, still to come, would be
+                // found by a non-callable object inheriting it.
+                object::Got::Value(h)
+                    if h.is_undefined()
+                        && function_word(nogc, target).is_none()
+                        && builtins::unfinished_symbol(
+                            nogc,
+                            self.intrinsics,
+                            self.global_value(),
+                            target,
+                            w.offset(),
+                        ) =>
+                {
+                    return self.fail();
+                }
                 object::Got::Value(h) if h.is_undefined() || h.is_null() => {}
                 _ => return self.fail(),
             }
@@ -2836,6 +2851,12 @@ impl OpCtx for Interp<'_, '_> {
                 }
             }
             (Base::Object(o), Key::Symbol(sym)) => {
+                // A non-configurable member the built-ins will have.
+                let g = self.global_value();
+                let ov = Value::object(HeapRef(o.offset()));
+                if builtins::unfinished_own_symbol(self.s.nogc(), self.intrinsics, g, ov, sym) {
+                    return self.fail();
+                }
                 let o = o.offset();
                 let done = self.s.scope(|n| {
                     let nogc = n.nogc();

@@ -91,8 +91,6 @@ built-ins/Function/S10.1.1_A1_T3.js:default
 built-ins/Function/S10.1.1_A1_T3.js:strict
 built-ins/Function/prototype/S15.3.3.1_A4.js:default
 built-ins/Function/prototype/S15.3.3.1_A4.js:strict
-built-ins/Function/prototype/Symbol.hasInstance/this-val-prototype-non-obj.js:default
-built-ins/Function/prototype/Symbol.hasInstance/this-val-prototype-non-obj.js:strict
 built-ins/Infinity/S15.1.1.2_A2_T2.js:default
 built-ins/NaN/S15.1.1.1_A1.js:default
 built-ins/NaN/S15.1.1.1_A1.js:strict
@@ -1921,6 +1919,8 @@ built-ins/Object/hasOwn/prototype.js:default
 built-ins/Object/hasOwn/prototype.js:strict
 built-ins/Object/hasOwn/symbol_own_property.js:default
 built-ins/Object/hasOwn/symbol_own_property.js:strict
+built-ins/Object/hasOwn/symbol_property_toPrimitive.js:default
+built-ins/Object/hasOwn/symbol_property_toPrimitive.js:strict
 built-ins/Object/hasOwn/symbol_property_toString.js:default
 built-ins/Object/hasOwn/symbol_property_toString.js:strict
 built-ins/Object/hasOwn/symbol_property_valueOf.js:default
@@ -2287,6 +2287,8 @@ built-ins/Object/prototype/hasOwnProperty/S15.2.4.5_A6.js:default
 built-ins/Object/prototype/hasOwnProperty/S15.2.4.5_A6.js:strict
 built-ins/Object/prototype/hasOwnProperty/symbol_own_property.js:default
 built-ins/Object/prototype/hasOwnProperty/symbol_own_property.js:strict
+built-ins/Object/prototype/hasOwnProperty/symbol_property_toPrimitive.js:default
+built-ins/Object/prototype/hasOwnProperty/symbol_property_toPrimitive.js:strict
 built-ins/Object/prototype/hasOwnProperty/symbol_property_toString.js:default
 built-ins/Object/prototype/hasOwnProperty/symbol_property_toString.js:strict
 built-ins/Object/prototype/hasOwnProperty/symbol_property_valueOf.js:default
@@ -2303,6 +2305,8 @@ built-ins/Object/prototype/propertyIsEnumerable/S15.2.4.7_A9.js:default
 built-ins/Object/prototype/propertyIsEnumerable/S15.2.4.7_A9.js:strict
 built-ins/Object/prototype/propertyIsEnumerable/symbol_own_property.js:default
 built-ins/Object/prototype/propertyIsEnumerable/symbol_own_property.js:strict
+built-ins/Object/prototype/propertyIsEnumerable/symbol_property_toPrimitive.js:default
+built-ins/Object/prototype/propertyIsEnumerable/symbol_property_toPrimitive.js:strict
 built-ins/Object/prototype/propertyIsEnumerable/symbol_property_toString.js:default
 built-ins/Object/prototype/propertyIsEnumerable/symbol_property_toString.js:strict
 built-ins/Object/prototype/propertyIsEnumerable/symbol_property_valueOf.js:default

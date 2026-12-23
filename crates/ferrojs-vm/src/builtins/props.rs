@@ -565,6 +565,14 @@ pub(crate) fn define_own_property(
     if is_length(it, k) && elements::is_array(nogc, obj) {
         return define_array_length(it, o, desc);
     }
+    if let PropKey::Symbol(sym) = k {
+        // A non-configurable member the built-ins will have
+        // (Function.prototype[@@hasInstance]) would refuse.
+        let g = it.global_value();
+        if super::unfinished_own_symbol(it.s.nogc(), it.intrinsics, g, o, sym) {
+            return it.fail();
+        }
+    }
     if matches!(k, PropKey::Index(_)) && desc.is_accessor() {
         // Accessor elements: not yet (D-071).
         return it.fail();

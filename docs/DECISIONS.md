@@ -1891,3 +1891,46 @@ planning document and gets logged here as each is implemented.
 - **Rejected:** a key table for `Object.prototype`'s shape below
   `TABLE_MIN` (D-064 found hashed lookups slower than short scans);
   leaving `Object.prototype` empty until a cache exists.
+
+## D-073 Symbols: their own cells, keyed by identity in shapes
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13c (lane A,
+  held for John's merge). Inside D-001 (symbols already had their
+  `OtherKind` tag) and D-060 (keys hashed by offset).
+- **Choice:** a symbol is a `Symbol` cell (kind 13: header, description
+  value), valued `Value::other(Symbol, cell)`. Symbols are property keys
+  by identity: their cell goes where an atom goes in shapes, key tables
+  and dictionaries, which compare and hash by offset; the object model's
+  key parameters stay typed `JsString`, a symbol cell is cast to it
+  (`symbol::key_cell`) and listings tell them apart by the kind byte.
+  `RootedValue::Symbol` roots one. `Symbol.for`'s registry is in
+  `Tables` (strong, with a set of offsets for `keyFor`). Built-ins: the
+  `Symbol` constructor, `for`, `keyFor`, the 13 well-known symbols,
+  `Symbol.prototype` (`toString`, `valueOf`, `description`,
+  `@@toPrimitive`, `@@toStringTag`), `Object.getOwnPropertySymbols`,
+  `@@toStringTag` in `Object.prototype.toString`, `@@toPrimitive` in
+  the built-ins' ToPrimitive, `String(symbol)`. The interpreter gets
+  symbol keys (`o[sym]`, literals, accessors, `in`, `delete`), symbol
+  bases for reads (`sym.description`, Symbol.prototype with the symbol
+  as receiver), and TypeErrors for a symbol in `+` and templates.
+  `instanceof` fails cleanly when a `@@hasInstance` would be called.
+  Members still to come (`Function.prototype[@@hasInstance]`,
+  `Array.prototype[@@iterator]`, `[@@unscopables]`) fail cleanly on
+  read, write, define, delete and reflection.
+- **Why:** reusing the offset-keyed shape machinery needs no new key
+  representation; a cast at one boundary is cheaper than making every
+  object-model function generic.
+- **Rejected:** symbols as specially flagged string cells (a string
+  API would accept them silently); a separate symbol-keyed property
+  table per object (a second lookup on every miss).
+- **Known gaps:** wrapper objects (`Object(sym)`), the interpreter's
+  own ToPrimitive, ToNumber and loose equality of symbols, writes and
+  deletes on symbol bases (1.13d); host functions see a symbol as an
+  object; computed-key function names are `""` (as for string keys).
+  Shape transitions are strong (Phase 1), so a fresh symbol used as a
+  key on fresh objects is never collected and lengthens the root
+  shape's sibling scan, as distinct computed string keys already do;
+  weak transitions (Phase 5) fix both.
+- **Review:** three Critic rounds, all findings fixed (symbol keys
+  rooted across script calls, unfinished well-known-symbol members on
+  every path, user `@@toPrimitive` / `@@hasInstance`, toStringTag up
+  the chain); the round-3 fixes had no fourth review.

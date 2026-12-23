@@ -161,6 +161,9 @@ fn unfinished_symbol_members_fail_cleanly() {
         "var F = {}; F[Symbol.hasInstance] = function () { return true; }; var result = 1 instanceof F;",
         "var f = function () {}; f[Symbol.hasInstance] = 1;",
         "var a = Object.keys({}); a[Symbol.unscopables] = 1;",
+        "var FP = Object.getPrototypeOf(function () {}); var result = delete FP[Symbol.hasInstance];",
+        "var FP = Object.getPrototypeOf(function () {}); Object.defineProperty(FP, Symbol.hasInstance, { value: 1 });",
+        "var G = Object.create(function () {}); var result = 1 instanceof G;",
     ] {
         let f = compile_script_source(src).unwrap();
         assert_eq!(
