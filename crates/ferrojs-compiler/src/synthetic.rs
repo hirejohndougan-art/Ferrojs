@@ -45,6 +45,11 @@ pub(crate) struct FnSynth {
     pub(crate) args_slot: Option<u32>,
     /// Environment slot of `this`, if captured.
     pub(crate) this_slot: Option<u32>,
+    /// A `var` named `arguments` in the function: it starts out holding
+    /// the arguments object (§10.2.11 steps 18, 22 and 27).
+    pub(crate) var_args: Option<SymbolId>,
+    /// A parameter is named `arguments` (then there is no object).
+    param_named_arguments: bool,
 }
 
 impl FnSynth {
@@ -88,6 +93,18 @@ impl Synthetic {
             mapped_params: HashMap::new(),
         };
         for (&scope, f) in &mut syn.fns {
+            if !f.param_named_arguments {
+                let var = scoping.iter_bindings_in(scope).find(|&b| {
+                    let flags = scoping.symbol_flags(b);
+                    scoping.symbol_ident(b).as_str() == "arguments"
+                        && flags.is_function_scoped_declaration()
+                        && !flags.intersects(oxc_semantic::SymbolFlags::Function)
+                });
+                if var.is_some() {
+                    f.var_args = var;
+                    f.uses_args = true;
+                }
+            }
             if f.maps_params() {
                 for (i, &p) in f.params.iter().enumerate() {
                     syn.mapped_params.insert(p, (scope, i as u32));
@@ -157,6 +174,16 @@ impl<'a> Visit<'a> for Finder<'_> {
             mapped: simple && !self.scoping.scope_flags(scope).is_strict_mode(),
             ..FnSynth::default()
         };
+        for p in &it.params.items {
+            if let BindingPattern::BindingIdentifier(id) = &p.pattern {
+                info.param_named_arguments |= id.name == "arguments";
+            }
+        }
+        if let Some(rest) = &it.params.rest {
+            if let BindingPattern::BindingIdentifier(id) = &rest.rest.argument {
+                info.param_named_arguments |= id.name == "arguments";
+            }
+        }
         if simple {
             let mut names = HashSet::new();
             for p in &it.params.items {

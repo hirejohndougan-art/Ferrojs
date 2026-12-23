@@ -577,19 +577,6 @@ fn compile_fn(
 
     // The arguments object comes first (task 1.12d, D-095): it copies the
     // arguments from the parameter registers before anything writes them.
-    if !f.arrow {
-        let named = scoping
-            .iter_bindings_in(f.scope)
-            .find(|&b| scoping.symbol_ident(b).as_str() == "arguments");
-        if let Some(sym) = named {
-            if !param_syms.contains(&sym)
-                && !scoping.symbol_flags(sym).intersects(SymbolFlags::Function)
-                && scoping.symbol_flags(sym).is_function_scoped_declaration()
-            {
-                return unsupported("a `var` named arguments", f.span);
-            }
-        }
-    }
     if let Some(info) = synth.as_ref().filter(|i| i.uses_args) {
         if info.mapped && info.duplicate_params {
             return unsupported("the arguments object with repeated parameter names", f.span);
@@ -610,6 +597,11 @@ fn compile_fn(
     if let Some(info) = &synth {
         if let (Some(slot), Some(r)) = (info.args_slot, g.args_reg) {
             g.asm.store_env(EnvSlot { depth: 0, slot }, r);
+        }
+        if let (Some(var), Some(r)) = (info.var_args, g.args_reg) {
+            // `var arguments` starts out as the arguments object; the
+            // register keeps it for the mapped parameters.
+            g.init_binding(var, f.scope, r);
         }
         if let Some(slot) = info.this_slot {
             // Arrows use this function's `this`, bound once here.

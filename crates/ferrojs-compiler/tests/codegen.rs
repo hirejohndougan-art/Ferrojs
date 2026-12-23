@@ -239,7 +239,6 @@ fn everything_else_is_unsupported_not_miscompiled() {
         // The arguments object (task 1.12d): what stays out.
         "function f(a, a) { return arguments; }",
         "function f(a) { arguments = 1; return a; }",
-        "function f() { var arguments; return arguments; }",
         "function f() { return '\\uD800'; }",
         "function f() { return `a\\uDC00${1}`; }",
         "function f() { return f`x`; }",
