@@ -129,7 +129,7 @@ const CONSTRUCT: u64 = 1 << 33;
 
 // Functions are objects (D-057): see `object::CLOSURE` and `object::HOST`.
 /// Inline slots of a function object: `length`, `name`, `prototype`.
-const FUNCTION_INLINE: u32 = 3;
+pub(crate) const FUNCTION_INLINE: u32 = 3;
 // Env cell: header (kind | slot count << 32), parent reference, slots.
 /// Offset of an environment's parent reference.
 pub const ENV_PARENT: u32 = 8;
@@ -891,7 +891,10 @@ enum Called {
 /// a built-in).
 fn native_index(nogc: NoGc<'_>, v: Value) -> Option<usize> {
     match function_word(nogc, v)? {
-        (flags, word) if flags & object::HOST != 0 && word & builtins::BUILTIN_TAG == 0 => {
+        (flags, word)
+            if flags & (object::HOST | object::BOUND) == object::HOST
+                && word & builtins::BUILTIN_TAG == 0 =>
+        {
             Some(word as u32 as usize)
         }
         _ => None,
@@ -901,7 +904,10 @@ fn native_index(nogc: NoGc<'_>, v: Value) -> Option<usize> {
 /// The built-in `v` is, if it is a live built-in function object.
 pub(crate) fn builtin_of(nogc: NoGc<'_>, v: Value) -> Option<Builtin> {
     match function_word(nogc, v)? {
-        (flags, word) if flags & object::HOST != 0 && word & builtins::BUILTIN_TAG != 0 => {
+        (flags, word)
+            if flags & (object::HOST | object::BOUND) == object::HOST
+                && word & builtins::BUILTIN_TAG != 0 =>
+        {
             Builtin::from_index(word as u32)
         }
         _ => None,
@@ -1245,7 +1251,7 @@ impl Interp<'_, '_> {
 
     /// ToNumber for primitives other than symbols (strings by
     /// StringToNumber); `None` for objects until ToPrimitive exists.
-    fn num(&self, v: Value) -> Option<f64> {
+    pub(crate) fn num(&self, v: Value) -> Option<f64> {
         if v.is_string() {
             // A lone surrogate becomes U+FFFD, which is just as invalid in
             // a StringNumericLiteral: the result is NaN either way.
@@ -1762,6 +1768,14 @@ impl Interp<'_, '_> {
         if self.template_of(callee).is_some() {
             return self.enter_frame(callee, this, args, false);
         }
+        // `call`, `apply` and bound functions first, as in the call path
+        // (task 1.13b). Nothing in between runs script code or allocates,
+        // and the values it adds are reachable from `callee` and `args`.
+        let (callee, this, args) = builtins::unwrap_call(self, callee, this, args.to_vec())?;
+        let args = &args[..];
+        if self.template_of(callee).is_some() {
+            return self.enter_frame(callee, this, args, false);
+        }
         // A built-in can call a built-in that calls back (a `toString`
         // that is `toLocaleString`): counted like a frame.
         if self.depth >= MAX_NATIVE_DEPTH {
@@ -1779,6 +1793,8 @@ impl Interp<'_, '_> {
     /// IsConstructor(`v`) (ECMA-262 §7.2.4): an ordinary function made
     /// as a constructor, or a built-in constructor.
     pub(crate) fn is_constructor(&self, v: Value) -> bool {
+        // A bound function is one if its target is (§10.4.1.3 step 5).
+        let v = builtins::bound_target(self, v);
         match self.template_of(v) {
             Some(t) => self.templates[t as usize].constructor,
             None => builtin_of(self.s.nogc(), v).is_some_and(|b| b.is_constructor()),
@@ -1791,6 +1807,9 @@ impl Interp<'_, '_> {
     /// [`Interp::call_value`], values needed afterwards must be kept
     /// reachable.
     pub(crate) fn construct_value(&mut self, callee: Value, args: &[Value]) -> Completion {
+        // A bound function constructs its target (task 1.13b).
+        let (callee, args) = builtins::unwrap_construct(self, callee, args.to_vec())?;
+        let args = &args[..];
         if let Some(t) = self.template_of(callee) {
             if !self.templates[t as usize].constructor {
                 return Err(self.error(ErrorKind::NotAConstructor));
@@ -1932,27 +1951,75 @@ impl Interp<'_, '_> {
             return self.construct(site, pc);
         }
         let callee = self.reg(site.callee);
+        let this = self.reg(site.this);
+        let info = u64::from(site.dst.0);
         let Some(t) = self.template_of(callee) else {
             // Bytecode functions first: host calls are the rare case.
+            // Not callable before the arguments: a spread call's may be
+            // billions of holes.
             if function_word(self.s.nogc(), callee).is_none() {
                 return Err(self.error(ErrorKind::NotCallable));
             }
-            let this = self.reg(site.this);
             let args = self.call_args(&site)?;
-            return self.call_host(callee, this, &args);
+            return self.call_other(callee, this, args, site.tail, info, pc);
         };
+        let args = self.call_args(&site)?;
+        self.enter(t, callee, this, &args, site.tail, info, pc)
+    }
+
+    /// The interrupt check (`OpCtx::check_interrupt`) for code outside the dispatch loop.
+    pub(crate) fn poll_interrupt(&mut self) -> Result<(), Thrown> {
+        match self.check_interrupt() {
+            Flow::Throw => Err(Thrown),
+            _ => Ok(()),
+        }
+    }
+
+    /// Calls `callee`, which isn't a closure: `Function.prototype.call`,
+    /// `apply` and bound functions are applied first (task 1.13b, D-090),
+    /// so a closure they lead to gets a frame like a direct call; anything
+    /// else goes to [`Self::call_host`].
+    fn call_other(
+        &mut self,
+        callee: Value,
+        this: Value,
+        args: Vec<Value>,
+        tail: bool,
+        info: u64,
+        pc: usize,
+    ) -> Result<Called, Thrown> {
+        let (callee, this, args) = builtins::unwrap_call(self, callee, this, args)?;
+        match self.template_of(callee) {
+            Some(t) => self.enter(t, callee, this, &args, tail, info, pc),
+            None => self.call_host(callee, this, &args),
+        }
+    }
+
+    /// Pushes the frame for closure `callee` (template `t`) called from the
+    /// instruction at `pc`, replacing the current frame for a tail call;
+    /// `info` is the return info of a call that isn't a tail call.
+    #[allow(clippy::too_many_arguments)]
+    fn enter(
+        &mut self,
+        t: u32,
+        callee: Value,
+        this: Value,
+        args: &[Value],
+        tail: bool,
+        info: u64,
+        pc: usize,
+    ) -> Result<Called, Thrown> {
+        let argc = u32::try_from(args.len()).unwrap_or(u32::MAX);
         // Stack overflow before the interrupt check, as in the toy
         // context (`push_frame` checks again with the exact frame).
-        let start = if site.tail { self.fp } else { self.frame_end() };
-        if !self.fits(start, t, self.call_argc(&site)) {
+        let start = if tail { self.fp } else { self.frame_end() };
+        if !self.fits(start, t, argc) {
             return Err(self.error(ErrorKind::StackOverflow));
         }
         if let Flow::Throw = self.check_interrupt() {
             return Err(Thrown);
         }
-        let this = self.reg(site.this);
-        let args = self.call_args(&site)?;
-        if site.tail {
+        if tail {
             // Keep this frame's link to its caller (ARCHITECTURE.md §3.4).
             let (caller, call_pc, info) = (
                 self.slot(CALLER_FP),
@@ -1960,19 +2027,10 @@ impl Interp<'_, '_> {
                 self.slot(RETURN_INFO),
             );
             let fp = self.fp;
-            self.push_frame(fp, callee, this, &args, caller, call_pc, info)?;
+            self.push_frame(fp, callee, this, args, caller, call_pc, info)?;
         } else {
             let top = self.frame_end();
-            let info = u64::from(site.dst.0);
-            self.push_frame(
-                top,
-                callee,
-                this,
-                &args,
-                u64::from(self.fp),
-                pc as u64,
-                info,
-            )?;
+            self.push_frame(top, callee, this, args, u64::from(self.fp), pc as u64, info)?;
         }
         Ok(Called::Frame)
     }
@@ -1984,7 +2042,17 @@ impl Interp<'_, '_> {
     /// stays reachable, and is the result unless the constructor returns
     /// an object.
     fn construct(&mut self, site: CallSite, pc: usize) -> Result<Called, Thrown> {
-        let callee = self.reg(site.callee);
+        // The arguments before `dst` is written: bytecode the compiler
+        // didn't make may put `dst` among them (review of 1.10b). Not a
+        // constructor before the arguments: a spread call's may be
+        // billions of holes.
+        if !self.is_constructor(self.reg(site.callee)) {
+            return Err(self.error(ErrorKind::NotAConstructor));
+        }
+        let args = self.call_args(&site)?;
+        // A bound function constructs its target, with its bound arguments
+        // first and `new.target` = the target (task 1.13b).
+        let (callee, args) = builtins::unwrap_construct(self, self.reg(site.callee), args)?;
         let t = match self.template_of(callee) {
             Some(t) if self.templates[t as usize].constructor => t,
             None => match builtin_of(self.s.nogc(), callee) {
@@ -1994,7 +2062,6 @@ impl Interp<'_, '_> {
                     if let Flow::Throw = self.check_interrupt() {
                         return Err(Thrown);
                     }
-                    let args = self.call_args(&site)?;
                     return builtins::call(self, b, callee, Value::UNDEFINED, &args, callee)
                         .map(Called::Native);
                 }
@@ -2006,15 +2073,13 @@ impl Interp<'_, '_> {
             _ => return Err(self.error(ErrorKind::NotAConstructor)),
         };
         let top = self.frame_end();
-        if !self.fits(top, t, self.call_argc(&site)) {
+        let argc = u32::try_from(args.len()).unwrap_or(u32::MAX);
+        if !self.fits(top, t, argc) {
             return Err(self.error(ErrorKind::StackOverflow));
         }
         if let Flow::Throw = self.check_interrupt() {
             return Err(Thrown);
         }
-        // The arguments before `dst` is written: bytecode the compiler
-        // didn't make may put `dst` among them (review of 1.10b).
-        let args = self.call_args(&site)?;
         let this = self.create_from_constructor(callee)?;
         self.set(site.dst, this);
         let info = u64::from(site.dst.0) | CONSTRUCT;
@@ -2056,16 +2121,6 @@ impl Interp<'_, '_> {
         match made {
             Ok(o) => Ok(Value::object(HeapRef(o))),
             Err(_) => Err(self.out_of_memory()),
-        }
-    }
-
-    /// How many arguments `site` passes.
-    #[inline]
-    fn call_argc(&self, site: &CallSite) -> u32 {
-        if site.spread {
-            self.spread_argc(site)
-        } else {
-            site.argc.0
         }
     }
 
@@ -2120,30 +2175,14 @@ impl Interp<'_, '_> {
             Some(v) => std::slice::from_ref(v),
             None => &[],
         };
-        let Some(t) = self.template_of(p.callee) else {
+        let info = dst.map_or(DISCARD, |d| u64::from(d.0));
+        match self.template_of(p.callee) {
+            Some(t) => self.enter(t, p.callee, p.this, args, false, info, pc),
             // Only functions are stored as getters and setters, so
             // NotCallable can't happen yet; Object.defineProperty (1.13)
-            // checks too.
-            return self.call_host(p.callee, p.this, args);
-        };
-        let top = self.frame_end();
-        if !self.fits(top, t, args.len() as u32) {
-            return Err(self.error(ErrorKind::StackOverflow));
+            // checks too. A bound function getter unwraps like a call.
+            None => self.call_other(p.callee, p.this, args.to_vec(), false, info, pc),
         }
-        if let Flow::Throw = self.check_interrupt() {
-            return Err(Thrown);
-        }
-        let info = dst.map_or(DISCARD, |d| u64::from(d.0));
-        self.push_frame(
-            top,
-            p.callee,
-            p.this,
-            args,
-            u64::from(self.fp),
-            pc as u64,
-            info,
-        )?;
-        Ok(Called::Frame)
     }
 
     /// Writes a frame at `fp` for closure `callee` and makes it
@@ -2346,6 +2385,11 @@ impl OpCtx for Interp<'_, '_> {
         if function_word(nogc, target).is_none() {
             return Err(self.error(ErrorKind::BadInstanceOf));
         }
+        // OrdinaryHasInstance step 2: a bound function delegates to its
+        // target (task 1.13b; with no Symbol.hasInstance, InstanceofOperator
+        // on the target is OrdinaryHasInstance again).
+        let target = builtins::bound_target(self, target);
+        let nogc = self.s.nogc();
         let Some(o) = cell_of::<Object>(nogc, v, CellKind::Object) else {
             return Ok(Value::from_bool(false));
         };

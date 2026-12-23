@@ -165,14 +165,6 @@ impl Interp<'_, '_> {
         }
     }
 
-    /// How many arguments spread call `site` passes.
-    #[cold]
-    pub(crate) fn spread_argc(&self, site: &CallSite) -> u32 {
-        let nogc = self.s.nogc();
-        cell_of::<Object>(nogc, self.reg(site.args), CellKind::Object)
-            .map_or(0, |a| elements::length(nogc, a))
-    }
-
     /// The arguments of spread call `site`: its array's elements.
     #[cold]
     pub(crate) fn spread_args(&mut self, site: &CallSite) -> Result<Vec<Value>, Thrown> {

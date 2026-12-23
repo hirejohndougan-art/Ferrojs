@@ -176,8 +176,9 @@ impl Trace for Tracer {
                 for i in 0..inline {
                     value_at(object::INLINE + 8 * i, edges);
                 }
-                if header & object::CLOSURE != 0 {
-                    // The closure's environment (D-057).
+                if header & (object::CLOSURE | object::BOUND) != 0 {
+                    // The closure's environment (D-057), or the bound
+                    // function's target, this and arguments (D-091).
                     edges.push(cage.read_u32(cell + end + 4));
                 }
             }

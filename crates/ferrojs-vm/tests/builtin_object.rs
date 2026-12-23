@@ -172,25 +172,20 @@ fn object_builtins_match_node() {
 
 #[test]
 fn unfinished_builtins_fail_cleanly() {
-    // Function.prototype's members and Array.prototype's callback
-    // methods come later (1.13b, 1.13g): reaching for one fails cleanly instead of finding
-    // Object.prototype's or `undefined`.
+    // Function.prototype's `arguments` and `caller` and Array.prototype's
+    // other methods come later: reaching for one fails cleanly instead of
+    // finding Object.prototype's or `undefined`.
     for src in [
         "var a = Object.keys({ x: 1 }); var result = a.toLocaleString();",
-        "var result = (function () {}).toLocaleString();",
-        "var result = String(function () {});",
         "var result = (function () {}).constructor;",
         "var o = {}; var result = o.__proto__;",
         "var result = Object.getOwnPropertyDescriptor(String, 'prototype');",
         "var result = Object.hasOwn(String, 'fromCharCode');",
-        "var result = Object.hasOwn(Object.getPrototypeOf(function () {}), 'call');",
         "var result = Object.prototype.hasOwnProperty('__proto__');",
         "var result = Object.getOwnPropertyNames(Object.getPrototypeOf(Object.keys({})));",
         "var result = Object.getOwnPropertyNames(Object.prototype);",
         "var result = typeof Object.fromEntries;",
         "var result = 'groupBy' in Object;",
-        "var o = Object.create(function () {}); var result = typeof o.call;",
-        "var o = Object.create(function () {}); var result = String(o);",
         "var result = typeof Object.create(Object).fromEntries;",
         "var result = 'raw' in Object.create(String);",
         "var src = {}; Object.defineProperty(src, '__proto__', { value: {}, enumerable: true }); var result = Object.assign({}, src);",
@@ -226,8 +221,14 @@ fn unfinished_builtins_fail_cleanly() {
 }
 
 /// Lookups that failed cleanly until task 1.13f added the members.
-fn done_cases() -> [&'static str; 5] {
+fn done_cases() -> [&'static str; 10] {
     [
+        // 1.13b's.
+        "var result = (function () {}).toLocaleString();",
+        "var result = String(function () {});",
+        "var result = Object.hasOwn(Object.getPrototypeOf(function () {}), 'call');",
+        "var o = Object.create(function () {}); var result = typeof o.call;",
+        "var o = Object.create(function () {}); try { String(o); } catch (e) { var result = e.name; }",
         "var a = Object.keys({ x: 1 }); var result = a.toString();",
         "var a = Object.keys({ x: 1 }); var result = typeof a.push;",
         "var a = Object.keys({ x: 1 }); var result = 'push' in a;",

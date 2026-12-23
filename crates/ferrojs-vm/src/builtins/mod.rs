@@ -14,12 +14,15 @@
 
 mod array;
 mod error;
+mod function;
 mod objects;
 mod props;
 mod string;
 mod unfinished;
 
 pub(crate) use unfinished::{unfinished_name, unfinished_own};
+
+pub(crate) use function::{bound_target, unwrap_call, unwrap_construct};
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_core::gc::{Global, Scope};
@@ -48,6 +51,10 @@ pub(crate) enum Builtin {
     UriError,
     ErrorToString,
     String,
+    FunctionApply,
+    FunctionBind,
+    FunctionCall,
+    FunctionToString,
     Object,
     ObjectAssign,
     ObjectCreate,
@@ -95,7 +102,7 @@ pub(crate) enum Builtin {
     ArrayProtoUnshift,
 }
 
-const BUILTINS: [Builtin; 54] = [
+const BUILTINS: [Builtin; 58] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -105,6 +112,10 @@ const BUILTINS: [Builtin; 54] = [
     Builtin::UriError,
     Builtin::ErrorToString,
     Builtin::String,
+    Builtin::FunctionApply,
+    Builtin::FunctionBind,
+    Builtin::FunctionCall,
+    Builtin::FunctionToString,
     Builtin::Object,
     Builtin::ObjectAssign,
     Builtin::ObjectCreate,
@@ -177,6 +188,31 @@ impl Builtin {
                 | Builtin::Object
                 | Builtin::Array
         )
+    }
+
+    /// The initial value of its `name` property.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Builtin::ErrorToString | Builtin::FunctionToString => "toString",
+            Builtin::String => "String",
+            Builtin::Object => "Object",
+            Builtin::Array => "Array",
+            Builtin::FunctionApply => "apply",
+            Builtin::FunctionBind => "bind",
+            Builtin::FunctionCall => "call",
+            _ => {
+                if let Some(ty) = self.error_type() {
+                    return ty.name();
+                }
+                Self::OBJECT_FUNCTIONS
+                    .iter()
+                    .chain(Self::OBJECT_PROTOTYPE_FUNCTIONS.iter())
+                    .chain(Self::ARRAY_FUNCTIONS.iter())
+                    .chain(Self::ARRAY_PROTOTYPE_FUNCTIONS.iter())
+                    .find(|(b, _, _)| *b == self)
+                    .map_or("", |(_, name, _)| name)
+            }
+        }
     }
 
     /// The error type of an error constructor.
@@ -365,6 +401,11 @@ pub(crate) fn call(
     let result = match b {
         Builtin::ErrorToString => error::to_string(it, this),
         Builtin::String => string::call(it, args, new_target),
+        Builtin::FunctionBind => function::bind(it, this, args),
+        Builtin::FunctionToString => function::to_string(it, this),
+        // The interpreter's call path applies `call` and `apply` before it
+        // calls anything (`function::unwrap_call`), so they never get here.
+        Builtin::FunctionApply | Builtin::FunctionCall => it.fail(),
         _ if b.error_type().is_some() => {
             let ty = b.error_type().expect("an error constructor");
             error::construct(it, ty, args, new_target)
@@ -531,7 +572,8 @@ pub(crate) fn make_intrinsics(
             prototype,
         });
     }
-    Ok(())
+    // Function.prototype's methods (§20.2.3; task 1.13b).
+    function::install(s, tables, intr)
 }
 
 /// Installs the built-in globals on the new global object `global`: the
