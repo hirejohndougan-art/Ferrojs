@@ -127,9 +127,36 @@ const SYMBOL_CASES: &[&[&str]] = &[
     &["var d = Object.getOwnPropertyDescriptor(Symbol, 'iterator'); var result = '' + d.writable + d.enumerable + d.configurable + Symbol.length + Symbol.for.length;"],
     &["var o = { a: 1 }; o[Symbol('k')] = 2; var result = Object.keys(o).length + ',' + Object.values(o).length + ',' + Object.getOwnPropertyNames(o).length;"],
     &["var result = '' + Symbol(undefined).description + Symbol(null).description + Symbol(1.5).description;"],
+    // Review round 1.
+    &["var k = { toString: function () { return Symbol('fresh' + 1); } }; var o = {}; var imp = {}; function churn() { for (var i = 0; i < 30; i++) imp['p' + i] = Symbol('impostor' + i); return 7; } Object.defineProperty(o, k, { get value() { return churn(); }, enumerable: true }); var s = Object.getOwnPropertySymbols(o); var result = s.length + ',' + s[0].description + ',' + o[s[0]];"],
+    &["var src = {}; for (var i = 0; i < 64; i++) src['x' + i] = i; for (var i = 0; i < 64; i++) delete src['x' + i]; var victim = Symbol('victim'); var imp = {}; Object.defineProperty(src, 'a', { enumerable: true, get: function () { delete src[victim]; for (var i = 0; i < 30; i++) imp[i] = Symbol('impostor' + i); return 1; } }); src[victim] = 1; var t = Object.assign({}, src); var syms = Object.getOwnPropertySymbols(t); var result = syms.length + ',' + (syms[0] ? syms[0].description : '') + ',' + t.a;"],
+    &["var result; try { `${Symbol()}`; } catch (e) { result = e.name; }"],
+    &["var d = Object.getOwnPropertyDescriptor(Symbol.prototype, 'description'); var o = { g: d.get }; var result; try { o.g(); } catch (e) { result = e.name; }"],
 ];
 
 #[test]
 fn symbols_match_node() {
     match_node(SYMBOL_CASES);
+}
+
+#[test]
+fn unfinished_symbol_members_fail_cleanly() {
+    // Function.prototype[@@hasInstance] (1.13b) and
+    // Array.prototype[@@iterator] (1.13f) don't exist yet.
+    for src in [
+        "var result = typeof (function () {})[Symbol.hasInstance];",
+        "var result = Symbol.hasInstance in Object.getPrototypeOf(function () {});",
+        "var result = Object.getPrototypeOf(function () {}).hasOwnProperty(Symbol.hasInstance);",
+        "var result = Object.getOwnPropertySymbols(Object.getPrototypeOf(function () {}));",
+        "var result = typeof Object.keys({})[Symbol.iterator];",
+        "var result = Symbol.iterator in Object.keys({});",
+        "var result = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Object.keys({})), Symbol.unscopables);",
+    ] {
+        let f = compile_script_source(src).unwrap();
+        assert_eq!(
+            vm(false).run_script(&f).unwrap(),
+            Outcome::Threw(Value::UNDEFINED, None),
+            "{src}"
+        );
+    }
 }

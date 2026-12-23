@@ -297,6 +297,7 @@ fn symbol_for(it: &mut Interp<'_, '_>, key: Value) -> Completion {
     let v = new_symbol_value(it, desc)?;
     let cell = symbol::of_value(it.s.nogc(), v).expect("a new symbol");
     let g = it.s.nogc().global(cell);
+    it.tables.registered_symbols.insert(cell.offset());
     it.tables.symbol_registry.insert(units, g);
     // Step 6. Return newSymbol.
     Ok(v)
@@ -311,11 +312,7 @@ fn key_for(it: &mut Interp<'_, '_>, sym: Value) -> Completion {
     };
     // Step 2. KeyForSymbol(sym) (§20.4.5.1): the registry's key, or
     // undefined. A registered symbol's description is its key.
-    let registered = it
-        .tables
-        .symbol_registry
-        .values()
-        .any(|g| g.get(nogc).offset() == cell.offset());
+    let registered = it.tables.registered_symbols.contains(&cell.offset());
     if registered {
         Ok(symbol::description(nogc, cell))
     } else {
@@ -323,15 +320,12 @@ fn key_for(it: &mut Interp<'_, '_>, sym: Value) -> Completion {
     }
 }
 
-/// ThisSymbolValue(`v`) (§20.4.3.4.1): a symbol is itself; a Symbol
-/// wrapper object (1.13d) fails cleanly; anything else is a TypeError.
+/// ThisSymbolValue(`v`) (§20.4.3.4.1): a symbol is itself; anything
+/// else is a TypeError (Symbol wrapper objects, which hold one, come
+/// with 1.13d and must be added here).
 fn this_symbol_value(it: &mut Interp<'_, '_>, v: Value) -> Completion {
     if symbol::of_value(it.s.nogc(), v).is_some() {
         return Ok(v);
-    }
-    if props::object_of(it, v).is_some() {
-        // A Symbol wrapper object would hold one: wrappers come with 1.13d.
-        return it.fail();
     }
     type_error(it, "not a symbol")
 }

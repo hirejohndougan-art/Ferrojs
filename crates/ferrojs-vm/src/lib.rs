@@ -268,6 +268,9 @@ pub struct Tables {
     /// The GlobalSymbolRegistry of `Symbol.for` (task 1.13c): key to
     /// symbol, live as long as the engine.
     pub(crate) symbol_registry: HashMap<Vec<u16>, Global<symbol::Symbol>>,
+    /// The registry's symbols by cell offset (they never move or die),
+    /// for `Symbol.keyFor`.
+    pub(crate) registered_symbols: std::collections::HashSet<u32>,
 }
 
 impl Tables {

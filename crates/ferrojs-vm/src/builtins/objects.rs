@@ -67,6 +67,7 @@ pub(super) fn call(
         Builtin::ObjectGetOwnPropertySymbols => {
             // GetOwnPropertyKeys(O, symbol) (§20.1.2.11.1).
             let obj = to_object(it, arg(0))?;
+            props::check_reflection(it, obj, None)?;
             let keys: Vec<PropKey> = own_property_keys(it, obj)
                 .into_iter()
                 .filter(|k| !k.is_string())
@@ -208,6 +209,7 @@ fn assign(it: &mut Interp<'_, '_>, target: Value, sources: &[Value]) -> Completi
         let from = to_object(it, source)?;
         // Step 3a.ii. Let keys be ? from.[[OwnPropertyKeys]]().
         let keys = own_property_keys(it, from);
+        props::keep_keys(it, &keys)?;
         // Step 3a.iii. For each element nextKey of keys.
         for key in keys {
             // Step 3a.iii.1. Let desc be ? from.[[GetOwnProperty]](nextKey).
@@ -268,6 +270,7 @@ fn define_properties(it: &mut Interp<'_, '_>, o: Value, properties: Value) -> Co
     };
     // Step 2. Let keys be ? props.[[OwnPropertyKeys]]().
     let keys = own_property_keys(it, props_obj);
+    props::keep_keys(it, &keys)?;
     // Step 3. Let descriptors be a new empty List.
     let mut descriptors: Vec<(PropKey, PropDesc)> = Vec::new();
     // Step 4. For each element nextKey of keys.
@@ -303,6 +306,7 @@ fn define_property(it: &mut Interp<'_, '_>, o: Value, p: Value, attributes: Valu
     }
     // Step 2. Let key be ? ToPropertyKey(P).
     let key = to_property_key(it, p)?;
+    props::keep_keys(it, &[key])?;
     // Step 3. Let desc be ? ToPropertyDescriptor(Attributes).
     let desc = to_property_descriptor(it, attributes)?;
     // Step 4. Perform ? DefinePropertyOrThrow(O, key, desc).

@@ -71,6 +71,19 @@ pub(crate) enum Hint {
     Number,
 }
 
+/// Makes the symbol keys among `keys` reachable until the running
+/// built-in returns (a key list held across script calls: a symbol
+/// deleted from a dictionary-mode object is referenced only here).
+pub(crate) fn keep_keys(it: &mut Interp<'_, '_>, keys: &[PropKey]) -> Result<(), Thrown> {
+    for &k in keys {
+        if let PropKey::Symbol(_) = k {
+            let v = key_value(it, k)?;
+            keep(it, v)?;
+        }
+    }
+    Ok(())
+}
+
 /// Makes `v` reachable until the running built-in returns.
 pub(crate) fn keep(it: &mut Interp<'_, '_>, v: Value) -> Result<(), Thrown> {
     if crate::value_ref(v.to_bits()).is_some() {
@@ -201,12 +214,23 @@ pub(crate) fn check_reflection(
     o: Value,
     k: Option<&LookupKey>,
 ) -> Result<(), Thrown> {
+    let global = it.global_value();
+    if let Some(LookupKey {
+        key: Some(PropKey::Symbol(sym)),
+        ..
+    }) = k
+    {
+        let nogc = it.s.nogc();
+        if super::unfinished_own_symbol(nogc, it.intrinsics, global, o, *sym) {
+            return it.fail();
+        }
+        return Ok(());
+    }
     let units = match k {
         Some(LookupKey { name: None, .. }) => return Ok(()),
         Some(LookupKey { name: Some(u), .. }) => Some(u.as_slice()),
         None => None,
     };
-    let global = it.global_value();
     if super::unfinished_own(it.s.nogc(), it.tables, it.intrinsics, global, o, units) {
         return it.fail();
     }
@@ -349,8 +373,13 @@ pub(crate) fn get(it: &mut Interp<'_, '_>, o: Value, k: PropKey, receiver: Value
 /// Whether named key `k` on `base` is a built-in property that doesn't
 /// exist yet ([`super::unfinished_name`]).
 fn unfinished(it: &Interp<'_, '_>, base: Value, k: PropKey) -> bool {
-    let PropKey::Name(a) = k else {
-        return false;
+    let a = match k {
+        PropKey::Name(a) => a,
+        PropKey::Symbol(sym) => {
+            let g = it.global_value();
+            return super::unfinished_symbol(it.s.nogc(), it.intrinsics, g, base, sym);
+        }
+        PropKey::Index(_) => return false,
     };
     let nogc = it.s.nogc();
     let Some(key) = nogc.handle::<JsString>(a) else {

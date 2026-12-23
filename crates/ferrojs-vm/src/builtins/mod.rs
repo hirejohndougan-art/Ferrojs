@@ -20,7 +20,9 @@ mod symbol;
 mod unfinished;
 
 pub(crate) use symbol::{SymbolIntrinsics, WellKnown};
-pub(crate) use unfinished::{unfinished_name, unfinished_own};
+pub(crate) use unfinished::{
+    unfinished_name, unfinished_own, unfinished_own_symbol, unfinished_symbol,
+};
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_core::gc::{Global, Scope};

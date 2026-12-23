@@ -319,11 +319,86 @@ pub(crate) fn unfinished_own(
     };
     match units {
         Some(u) => class(u) & list != 0 && lacks(nogc, tables, obj, u),
-        None => ALL.iter().any(|&(n, bits)| {
-            let u: Vec<u16> = n.encode_utf16().collect();
-            bits & list != 0 && lacks(nogc, tables, obj, &u)
-        }),
+        None => {
+            ALL.iter().any(|&(n, bits)| {
+                let u: Vec<u16> = n.encode_utf16().collect();
+                bits & list != 0 && lacks(nogc, tables, obj, &u)
+            }) || unfinished_symbols(nogc, intr)
+                .any(|(sym, bits)| bits & list != 0 && lacks_symbol(nogc, obj, sym))
+        }
     }
+}
+
+/// The well-known-symbol keys built-ins will have, with their lists:
+/// `Function.prototype[@@hasInstance]` (1.13b),
+/// `Array.prototype[@@iterator]` and `[@@unscopables]` (1.13f).
+fn unfinished_symbols<'a>(
+    nogc: NoGc<'a>,
+    intr: &'a Intrinsics,
+) -> impl Iterator<Item = (u32, u8)> + 'a {
+    use super::WellKnown;
+    let table = [
+        (WellKnown::HasInstance, FUNCTION),
+        (WellKnown::Iterator, ARRAY),
+        (WellKnown::Unscopables, ARRAY),
+    ];
+    table.into_iter().filter_map(move |(w, bits)| {
+        let sym = intr.symbols.as_ref()?;
+        Some((sym.well_known[w as usize].get(nogc).offset(), bits))
+    })
+}
+
+/// Whether `holder` lacks own property symbol `sym` (a cell offset).
+fn lacks_symbol(nogc: NoGc<'_>, holder: Gc<'_, Object>, sym: u32) -> bool {
+    match nogc.handle::<crate::JsString>(sym) {
+        Some(k) => object::get_own(nogc, holder, k).is_none(),
+        None => true,
+    }
+}
+
+/// The lists that name symbol `sym` (a cell offset).
+fn symbol_class(nogc: NoGc<'_>, intr: &Intrinsics, sym: u32) -> u8 {
+    unfinished_symbols(nogc, intr)
+        .filter(|&(s, _)| s == sym)
+        .fold(0, |acc, (_, bits)| acc | bits)
+}
+
+/// [`unfinished_own`] for symbol key `sym` (a cell offset).
+pub(crate) fn unfinished_own_symbol(
+    nogc: NoGc<'_>,
+    intr: &Intrinsics,
+    global: Value,
+    o: Value,
+    sym: u32,
+) -> bool {
+    let list = holder_list(nogc, intr, global, o);
+    if list == 0 || symbol_class(nogc, intr, sym) & list == 0 {
+        return false;
+    }
+    cell_of::<Object>(nogc, o, CellKind::Object).is_some_and(|obj| lacks_symbol(nogc, obj, sym))
+}
+
+/// [`unfinished_name`] for symbol key `sym` (a cell offset).
+pub(crate) fn unfinished_symbol(
+    nogc: NoGc<'_>,
+    intr: &Intrinsics,
+    global: Value,
+    base: Value,
+    sym: u32,
+) -> bool {
+    let bits = symbol_class(nogc, intr, sym);
+    if bits == 0 {
+        return false;
+    }
+    let mut cur = cell_of::<Object>(nogc, base, CellKind::Object);
+    while let Some(o) = cur {
+        let list = holder_list(nogc, intr, global, Value::object(HeapRef(o.offset())));
+        if list & bits != 0 && lacks_symbol(nogc, o, sym) {
+            return true;
+        }
+        cur = object::prototype(nogc, o);
+    }
+    false
 }
 
 /// Whether looking up named property `units` on object `base` would

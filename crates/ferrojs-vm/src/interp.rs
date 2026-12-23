@@ -2535,6 +2535,10 @@ impl OpCtx for Interp<'_, '_> {
     fn rt_to_string(&mut self, v: Value) -> Completion {
         match self.text(v) {
             Some(units) => self.make_string(&units),
+            // ToString of a symbol is a TypeError (task 1.13c).
+            None if crate::symbol::of_value(self.s.nogc(), v).is_some() => {
+                Err(self.throw_error(ErrorType::Type, "cannot convert a symbol to a string"))
+            }
             None => self.fail(),
         }
     }
@@ -2587,6 +2591,17 @@ impl OpCtx for Interp<'_, '_> {
                 });
                 match found {
                     Some(PropertyValue::Data(v)) => Ok(v),
+                    // A well-known-symbol method the built-ins will have.
+                    None if builtins::unfinished_symbol(
+                        nogc,
+                        self.intrinsics,
+                        self.global_value(),
+                        obj,
+                        *sym,
+                    ) =>
+                    {
+                        Ok(self.fail()?)
+                    }
                     None => Ok(Value::UNDEFINED),
                     Some(PropertyValue::Accessor { get, .. }) if get.is_undefined() => {
                         Ok(Value::UNDEFINED)
@@ -2829,6 +2844,13 @@ impl OpCtx for Interp<'_, '_> {
             unreachable!("checked above")
         };
         let has = self.has(o, &key);
+        if !has
+            && matches!(&key, Key::Symbol(sym)
+                if builtins::unfinished_symbol(
+                    self.s.nogc(), self.intrinsics, self.global_value(), obj, *sym))
+        {
+            return self.fail();
+        }
         if !has
             && matches!(&key, Key::Name(u)
                 if builtins::unfinished_name(
