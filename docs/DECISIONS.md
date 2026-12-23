@@ -1783,3 +1783,58 @@ planning document and gets logged here as each is implemented.
   the end, wasting Actions minutes on the private repo, D-026); a
   `timeout-minutes` or retry for the macOS job (runner capacity is
   GitHub's side; re-running is enough).
+
+## D-095 Arguments objects: mapped parameters live in the object; lexical `this` in an environment slot
+- **Status:** Accepted (autopilot, 2026-12-22; lane D, held for John)
+- **Choice:** (task 1.12d) a function whose code (or a nested arrow)
+  uses an unresolved `arguments`, or that has a `var arguments`, makes
+  its arguments object as its first instruction, before anything writes
+  a parameter register: `CreateUnmappedArguments` for strict functions
+  and non-simple parameter lists, `CreateMappedArguments` for sloppy
+  functions with simple parameter lists. Both are ordinary objects with
+  prototype `Object.prototype`: a dense store of exactly argc elements,
+  `length` (writable, configurable), and `callee`, the function for a
+  mapped object, a %ThrowTypeError% accessor pair otherwise (a new
+  built-in; length 0 and name "" non-configurable, not extensible).
+  Mapping runs the other way round from the spec's exotic object: a
+  mapped parameter has no storage of its own while it is mapped, its
+  value is the element, and the function reads and writes it with
+  `LoadMappedParam` / `StoreMappedParam` through the object. The object
+  has header flag `ARGS_MAP` (bit 12) and, like a function, an internal
+  word after its inline slots holding the *parameter map* (a dense
+  elements cell of P slots, traced): a hole while parameter i is mapped,
+  the parameter's value once it isn't. Parameters past argc start
+  unmapped (`undefined`). Only removing an element ends a mapping, so
+  `elements::delete` is the only object-model path that looks at the
+  map: it copies the element's last value into the slot first. Element
+  reads, writes, `in`, enumeration and `length` need no special case and
+  cost nothing extra on objects that aren't arguments objects. The
+  compiler finds `arguments` uses and arrows' `this` with one AST walk
+  (oxc leaves `arguments` unresolved and `this` is no reference); a use
+  from an arrow (or a closure using a mapped parameter) puts the object
+  in an environment slot of the function's scope after its symbol
+  slots, and likewise `this`, which the function binds once in its
+  prologue for its arrows. `this` at the top level of a script and in
+  arrows outside every function is the global object
+  (`LoadGlobalThis`).
+- **Why:** the spec's exotic \[\[Get\]\], \[\[Set\]\], \[\[GetOwnProperty\]\],
+  \[\[DefineOwnProperty\]\] and \[\[Delete\]\] would put a check on every
+  element access of every object, or a new object kind through every
+  path of the object model; with the value in the element the aliasing
+  is exact and only `delete` (and, later, defining an element as an
+  accessor or non-writable) can break it. Parameters of functions that
+  don't use `arguments` are untouched (registers, as before).
+- **Rejected:** keeping parameters in registers and syncing at every
+  element write (needs a hook in every keyed write path); boxing mapped
+  parameters in environment cells referenced from the object (the
+  object model would still need exotic reads and writes); always
+  unmapped objects (wrong for sloppy code, which Test262's harness and
+  much web code is).
+- **Not supported yet:** repeated parameter names with `arguments`
+  (only the last of a name is mapped: needs per-index mapping), assigning
+  to `arguments` in a function with mapped parameters (the mapped
+  parameters are read through the binding's register), `Symbol.iterator`
+  on arguments objects (1.13c). **For 1.13a:** defining an element of a
+  mapped arguments object with an accessor or `writable: false`
+  descriptor must apply the value and then call `arguments::unmap`
+  (§10.4.4.2 steps 5-8); freezing and sealing likewise.
