@@ -126,6 +126,20 @@ fn arrays() -> (Vm, u32) {
     )
 }
 
+/// A function: 1,000 iterations of an array pattern (the iterator
+/// protocol), an object pattern with a default and a swap (task 1.12c).
+#[cfg(target_os = "linux")]
+fn destructuring() -> (Vm, u32) {
+    loaded(
+        &compile_function_source(
+            "function f(n) { 'use strict'; let s = 0, p = 1, q = 2; \
+             for (let i = 0; i < n; i++) { const [a, b] = [i, 1]; const { x, y = 2 } = { x: a }; \
+             [p, q] = [q, p]; s += a + b + x + y + p; } return s; }",
+        )
+        .expect("compiles"),
+    )
+}
+
 // loop_with_calls: 1,000 iterations, each with a call and a return.
 #[cfg(target_os = "linux")]
 #[library_benchmark]
@@ -135,6 +149,7 @@ fn arrays() -> (Vm, u32) {
 #[bench::accessors(setup = accessors)]
 #[bench::arguments(setup = arguments)]
 #[bench::arrays(setup = arrays)]
+#[bench::destructuring(setup = destructuring)]
 fn run(setup: (Vm, u32)) -> Outcome {
     work(black_box(setup))
 }

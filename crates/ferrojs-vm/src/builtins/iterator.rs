@@ -35,6 +35,8 @@ pub(crate) struct IteratorIntrinsics {
     pub(crate) array_values: Global<Object>,
     /// %ArrayIteratorPrototype%.next.
     pub(crate) array_iterator_next: Global<Object>,
+    /// The `next` atom.
+    pub(crate) next_atom: Global<crate::JsString>,
 }
 
 /// The kinds of array iterator (the header's kind bits).
@@ -130,10 +132,17 @@ pub(crate) fn make_intrinsics(
         Key::Symbol(iterator),
         |n| method(n, &values),
     )?;
+    let next_atom = {
+        let a = crate::string::atom(s, tables, "next")
+            .map_err(|_| ())?
+            .bind(s.nogc());
+        s.nogc().global(a)
+    };
     Ok(IteratorIntrinsics {
         array_iterator_prototype,
         array_values: values,
         array_iterator_next: next,
+        next_atom,
     })
 }
 
@@ -244,18 +253,23 @@ fn array_iterator_next(it: &mut Interp<'_, '_>, this: Value) -> Completion {
     let Some(array) = array else {
         return create_iter_result(it, Value::UNDEFINED, true);
     };
-    // The iterator and the array stay reachable through the caller's
-    // `this` and the iterator's internal word; a throw completes the
-    // closure.
-    match array_iterator_step(it, array, index, kind) {
+    // GeneratorValidate: a generator that is running (a getter the
+    // closure called calls `next` again) is a TypeError.
+    if index == RUNNING {
+        return type_error(it, "the array iterator is already running");
+    }
+    // The array is kept here: a re-entrant call can't clear the
+    // iterator's word while running, but script code could otherwise
+    // still leave the array reachable from nowhere else.
+    props::keep(it, array)?;
+    set_index(it, this, RUNNING);
+    let step = array_iterator_step(it, array, index, kind);
+    match step {
         Ok(Some(result)) => {
-            let nogc = it.s.nogc();
-            let o = cell_of::<Object>(nogc, this, CellKind::Object).expect("an array iterator");
-            let word = object::internal_word(nogc, o);
             // The index can't pass the largest array length (2^32 - 1),
             // which an array-like may exceed: then the closure fails.
-            match index.checked_add(1) {
-                Some(next) => nogc.write_u32(o, word + 4, next),
+            match index.checked_add(1).filter(|&n| n != RUNNING) {
+                Some(next) => set_index(it, this, next),
                 None => {
                     finish(it, this);
                     return it.fail();
@@ -273,6 +287,17 @@ fn array_iterator_next(it: &mut Interp<'_, '_>, this: Value) -> Completion {
             Err(t)
         }
     }
+}
+
+/// The next-index value of an array iterator whose closure is running.
+const RUNNING: u32 = u32::MAX;
+
+/// Sets array iterator `iter`'s next index.
+fn set_index(it: &Interp<'_, '_>, iter: Value, index: u32) {
+    let nogc = it.s.nogc();
+    let o = cell_of::<Object>(nogc, iter, CellKind::Object).expect("an array iterator");
+    let word = object::internal_word(nogc, o);
+    nogc.write_u32(o, word + 4, index);
 }
 
 /// One turn of the closure of CreateArrayIterator (§23.1.5.1 step 2.b):
@@ -441,8 +466,21 @@ impl Interp<'_, '_> {
         iterator: Value,
         next: Value,
     ) -> Result<Option<Value>, Thrown> {
+        self.iterator_step(iterator, next, true)
+    }
+
+    /// IteratorStep (§7.4.9) of the record (`iterator`, `next`), reading
+    /// the result's `value` (IteratorStepValue) only if `read_value`:
+    /// `None` when the iterator is done, else the value (`undefined`
+    /// when not read). Both must be reachable.
+    pub(crate) fn iterator_step(
+        &mut self,
+        iterator: Value,
+        next: Value,
+        read_value: bool,
+    ) -> Result<Option<Value>, Thrown> {
         let mark = self.temps_mark();
-        let r = self.iterator_step_value_inner(iterator, next);
+        let r = self.iterator_step_value_inner(iterator, next, read_value);
         self.pop_temps(mark);
         r
     }
@@ -451,6 +489,7 @@ impl Interp<'_, '_> {
         &mut self,
         iterator: Value,
         next: Value,
+        read_value: bool,
     ) -> Result<Option<Value>, Thrown> {
         // IteratorStep step 1 / IteratorNext step 1-2. Let result be
         // ? Call(iteratorRecord.[[NextMethod]], iteratorRecord.[[Iterator]]).
@@ -468,6 +507,9 @@ impl Interp<'_, '_> {
         let done = props::get(self, result, k, result)?;
         if props::to_boolean(self, done) {
             return Ok(None);
+        }
+        if !read_value {
+            return Ok(Some(Value::UNDEFINED));
         }
         // IteratorValue: ? Get(iterResult, "value").
         let k = PropKey::Name(props::atom(self, "value")?);
@@ -576,9 +618,6 @@ impl Interp<'_, '_> {
         }
         let aip = iters.array_iterator_prototype.get(nogc);
         let next = Value::object(HeapRef(iters.array_iterator_next.get(nogc).offset()));
-        let Some(next_key) = self.find_atom(&"next".encode_utf16().collect::<Vec<_>>()) else {
-            return false;
-        };
-        data(aip, next_key) == Some(next)
+        data(aip, iters.next_atom.get(nogc)) == Some(next)
     }
 }

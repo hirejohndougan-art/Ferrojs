@@ -221,10 +221,8 @@ impl Gen<'_> {
         self.asm.bind(start);
         for e in elements {
             let Some(e) = e else {
-                // An elision: one step, its value unused.
-                let t = self.temp()?;
-                self.asm.iterator_step(t, iter, next, done);
-                self.free(t);
+                // An elision: IteratorStep, the value not read.
+                self.asm.iterator_skip(iter, next, done);
                 continue;
             };
             // The target's reference first, then the step, then the
@@ -410,10 +408,11 @@ impl Gen<'_> {
             .expect("a computed key is an expression");
         let k = self.temp()?;
         self.expr_to(e, k)?;
+        // ToPropertyKey now (§13.2.5.4), before an assignment target's
+        // reference is evaluated; the get and a rest property use the
+        // converted key.
+        self.asm.to_property_key(k, k);
         if let Some(x) = excluded {
-            // Converted once: the rest property compares keys, and the
-            // get uses the same key.
-            self.asm.to_property_key(k, k);
             self.asm.array_push(x, k);
         }
         Ok(PropKey::Keyed(Operand { reg: k, temp: true }))

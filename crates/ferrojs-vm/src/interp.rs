@@ -2670,8 +2670,13 @@ impl OpCtx for Interp<'_, '_> {
     fn rt_get_iterator(&mut self, v: Value) -> Result<(Value, Value), Thrown> {
         self.get_iterator(v)
     }
-    fn rt_iterator_step(&mut self, iter: Value, next: Value) -> Result<Option<Value>, Thrown> {
-        self.iterator_step_value(iter, next)
+    fn rt_iterator_step(
+        &mut self,
+        iter: Value,
+        next: Value,
+        read_value: bool,
+    ) -> Result<Option<Value>, Thrown> {
+        self.iterator_step(iter, next, read_value)
     }
     fn rt_iterator_rest(&mut self, iter: Value, next: Value, finished: bool) -> Completion {
         self.iterator_rest(iter, next, finished)

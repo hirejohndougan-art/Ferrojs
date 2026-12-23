@@ -458,8 +458,14 @@ pub trait OpCtx {
 
     /// GetIterator(`v`, sync): the iterator and its `next` method.
     fn rt_get_iterator(&mut self, v: Value) -> Result<(Value, Value), Thrown>;
-    /// IteratorStepValue of (`iter`, `next`): `None` when it is done.
-    fn rt_iterator_step(&mut self, iter: Value, next: Value) -> Result<Option<Value>, Thrown>;
+    /// IteratorStep of (`iter`, `next`): `None` when it is done, else
+    /// the result's value if `read_value` (IteratorStepValue).
+    fn rt_iterator_step(
+        &mut self,
+        iter: Value,
+        next: Value,
+        read_value: bool,
+    ) -> Result<Option<Value>, Thrown>;
     /// A new array of what (`iter`, `next`) still gives; empty if
     /// `finished`.
     fn rt_iterator_rest(&mut self, iter: Value, next: Value, finished: bool) -> Completion;

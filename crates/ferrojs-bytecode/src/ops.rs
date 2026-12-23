@@ -1082,7 +1082,7 @@ define_ops! {
             }
             let (i, n) = (cx.reg(iter), cx.reg(next));
             cx.set(done, Value::TRUE);
-            match cx.rt_iterator_step(i, n) {
+            match cx.rt_iterator_step(i, n, true) {
                 Ok(Some(v)) => {
                     cx.set(done, Value::FALSE);
                     cx.set(dst, v);
@@ -1092,6 +1092,27 @@ define_ops! {
                     cx.set(dst, Value::UNDEFINED);
                     Flow::Next
                 }
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// An elision: unless `done` is true, IteratorStep of the record
+    /// (`iter`, `next`), whose result's `value` is not read; `done`
+    /// becomes true when the iterator is done or the step throws.
+    IteratorSkip(iterator_skip) { iter: Reg, next: Reg, done: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            if cx.reg(done) == Value::TRUE {
+                return Flow::Next;
+            }
+            let (i, n) = (cx.reg(iter), cx.reg(next));
+            cx.set(done, Value::TRUE);
+            match cx.rt_iterator_step(i, n, false) {
+                Ok(Some(_)) => {
+                    cx.set(done, Value::FALSE);
+                    Flow::Next
+                }
+                Ok(None) => Flow::Next,
                 Err(Thrown) => Flow::Throw,
             }
         }

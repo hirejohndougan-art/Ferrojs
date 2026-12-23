@@ -684,7 +684,12 @@ impl OpCtx for ToyCtx {
     fn rt_get_iterator(&mut self, _v: Value) -> Result<(Value, Value), Thrown> {
         self.fail()
     }
-    fn rt_iterator_step(&mut self, _iter: Value, _next: Value) -> Result<Option<Value>, Thrown> {
+    fn rt_iterator_step(
+        &mut self,
+        _iter: Value,
+        _next: Value,
+        _read_value: bool,
+    ) -> Result<Option<Value>, Thrown> {
         self.fail()
     }
     fn rt_iterator_rest(&mut self, _iter: Value, _next: Value, _finished: bool) -> Completion {
