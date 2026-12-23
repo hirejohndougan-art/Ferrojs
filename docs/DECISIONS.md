@@ -1934,3 +1934,64 @@ planning document and gets logged here as each is implemented.
   rooted across script calls, unfinished well-known-symbol members on
   every path, user `@@toPrimitive` / `@@hasInstance`, toStringTag up
   the chain); the round-3 fixes had no fourth review.
+
+## D-074 Primitive wrappers with a trailing value word; operators convert through the built-ins
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13d (lane A,
+  held for John's merge).
+- **Choice:** a Boolean, Number, String or Symbol object is an ordinary
+  object with header flag `WRAPPER` (bit 12) and its primitive in a
+  trailing word after the inline slots, like a function's internal word
+  (D-057), traced as a value. ToObject makes them (prototypes
+  `Boolean.prototype`, `Number.prototype`, `String.prototype`,
+  `Symbol.prototype`). A String object's indices live in a dense
+  elements store flagged `DENSE_FROZEN` (every element enumerable,
+  neither writable nor configurable; Latin-1 characters as shared
+  atoms), plus a non-writable `length`; a different element turns the
+  store sparse first. The interpreter's operators convert objects and
+  symbols through the built-ins (`interp/coerce.rs`: ToPrimitive with
+  `@@toPrimitive`, ToNumber, ToString, ToPropertyKey, IsLooselyEqual,
+  IsLessThan, in the spec's order), behind a kind check that keeps the
+  number and string fast paths as they were. Primitive bases read
+  their prototype (`(5).toFixed(2)`) and call inherited setters with
+  the primitive as `this`. Sloppy `this` is boxed once per call (the
+  frame's `this` slot is overwritten, closing D-059's gap). Sloppy
+  writes to a non-writable global are ignored (strict: TypeError), and
+  function declarations get `GlobalKind::Function` for
+  CanDeclareGlobalFunction and CreateGlobalFunctionBinding. New globals:
+  `Boolean`, `Number`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`,
+  `globalThis`, `NaN`, `Infinity`, `undefined`.
+- **Why:** one trailing word reuses the function-object layout and the
+  tracer; a frozen dense store keeps String objects' index reads O(1).
+- **Rejected:** wrapper data as a hidden property (visible to
+  reflection); a lazy String exotic \[\[GetOwnProperty\]\] (every
+  reflection path would need it; may come later for the cost below);
+  making every built-in conversion a separate interpreter op.
+- **Known gaps:** boxing a string copies all its indices (O(n) per
+  sloppy method call on a long string); a String object with an extra
+  index turns sparse (linear lookup, D-040); GlobalDeclarationInstantiation
+  still creates bindings one by one, so a failing check can leave earlier
+  ones; CanDeclareGlobal* ignore a non-extensible global object;
+  `parseInt` is approximate for radixes that aren't powers of two (as
+  the spec allows).
+- **Review:** three Critic rounds; all serious findings fixed (setters on
+  primitive prototypes, string indices past the length, global function
+  declarations, exact power-of-two `parseInt`, String object storage
+  and size limit, store rewrites on no-op defines and freeze); the
+  round-3 fixes had no fourth review.
+
+## D-075 Number formatting from the exact decimal expansion, rounded half up
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13d.
+- **Choice:** `toFixed`, `toExponential` and `toPrecision` take the
+  double's exact decimal digits from Rust's formatter and round half up
+  themselves (the spec's "pick the larger n"); only as many digits as
+  needed are formatted (`digits_for`: a shorter format can only change
+  the digits used through a carried run of 9s, which leaves too few
+  digits and falls back to the full 800-digit expansion). `toString`
+  with a radix other than 10 gives the exact integer part and fraction
+  digits until they tell the value from its neighbours (half an ulp),
+  rounding the last digit. `toExponential()` without digits uses the
+  shortest round-trip digits.
+- **Why:** correct by construction, no big-number code; the Critic
+  matched it against Node on about 330,000 outputs.
+- **Rejected:** Rust's own rounding (half to even); a hand-written
+  bignum Steele-White/Grisu (more code for the same results).

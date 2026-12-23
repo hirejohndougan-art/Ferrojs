@@ -2739,14 +2739,14 @@ impl OpCtx for Interp<'_, '_> {
             // primitive as the receiver (task 1.13d); a string keeps its
             // own indices and `length`.
             Kind::Bool(_) | Kind::Int32(_) | Kind::Double(_) | Kind::String(_) => {
-                let own = match self.base(obj) {
-                    Base::String(_, len) => match &key {
-                        Key::Index(i) => *i < len,
+                // (A string's indices are handled below, past its length
+                // too, without looking at the string twice.)
+                let own = obj.is_string()
+                    && match &key {
+                        Key::Index(_) => true,
                         Key::Name(units) => is_length(units),
                         Key::Symbol(_) => false,
-                    },
-                    _ => false,
-                };
+                    };
                 match (&self.intrinsics.primitives, own) {
                     (Some(p), false) => {
                         let proto = match obj.kind() {
@@ -2854,8 +2854,12 @@ impl OpCtx for Interp<'_, '_> {
             }
             (Base::String(s, len), Key::Index(i)) => {
                 if *i >= len {
-                    // Nothing on String.prototype has an index key.
-                    return Ok(Value::UNDEFINED);
+                    // Past the end: the prototype chain's element (task
+                    // 1.13d).
+                    return Ok(match &self.intrinsics.primitives {
+                        Some(p) => elements::get(nogc, p.string_prototype.get(nogc), *i),
+                        None => Value::UNDEFINED,
+                    });
                 }
                 let unit = string::unit_at(nogc, s, *i).expect("below the length");
                 Ok(self.make_string(&[unit])?)

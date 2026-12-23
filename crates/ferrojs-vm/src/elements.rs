@@ -311,8 +311,11 @@ pub fn set(
     let nogc = s.nogc();
     let obj = o.get(nogc);
     // Fast path: an existing element of a dense store (always plain).
+    let mut frozen = false;
     if let Some(e) = store(nogc, obj) {
-        if nogc.read_u64(e, 0) & (SPARSE | DENSE_FROZEN) == 0 && index < cap_of(nogc, e) {
+        let h = nogc.read_u64(e, 0);
+        frozen = h & (SPARSE | DENSE_FROZEN) == DENSE_FROZEN;
+        if h & (SPARSE | DENSE_FROZEN) == 0 && index < cap_of(nogc, e) {
             let at = DATA + 8 * index;
             if nogc.read_u64(e, at) != hole() {
                 let (bits, referent) = value.resolve(nogc);
@@ -356,21 +359,22 @@ pub fn set(
             }
         }
     }
-    put(s, o, index, value, None)
+    put(s, o, index, value, None, frozen)
 }
 
 /// Stores `value` at `index` (making room), with `attrs` if given (a
 /// sparse store's entry; `None` keeps an existing entry's attributes and
 /// makes a new one plain). Arrays grow their length past the index.
+/// `frozen`: the store is a [`DENSE_FROZEN`] one (the caller has read
+/// it).
 fn put(
     s: &mut Scope<'_>,
     o: Root<'_, Object>,
     index: u32,
     value: RootedValue<'_>,
     attrs: Option<Attrs>,
+    frozen: bool,
 ) -> Result<bool, AllocError> {
-    let nogc = s.nogc();
-    let frozen = store(nogc, o.get(nogc)).is_some_and(|e| dense_frozen(nogc, e));
     if frozen || attrs.is_some_and(|a| a != Attrs::DEFAULT) {
         to_sparse(s, o)?;
     }
@@ -453,7 +457,8 @@ pub fn define_property(
         let value = desc
             .value
             .unwrap_or(RootedValue::Primitive(Value::UNDEFINED));
-        return put(s, o, index, value, Some(attrs));
+        let frozen = store(nogc, obj).is_some_and(|e| dense_frozen(nogc, e));
+        return put(s, o, index, value, Some(attrs), frozen);
     };
     // Step 5: a non-configurable element.
     if !cur.contains(Attrs::CONFIGURABLE) {
@@ -482,9 +487,19 @@ pub fn define_property(
     let attrs = kept(desc.writable, Attrs::WRITABLE)
         .with(kept(desc.enumerable, Attrs::ENUMERABLE))
         .with(kept(desc.configurable, Attrs::CONFIGURABLE));
+    let nogc = s.nogc();
+    let same_value = desc.value.map_or(true, |v| {
+        let v = Value::from_bits_checked(v.resolve(nogc).0).expect("valid value");
+        object::same_value(nogc, v, old)
+    });
     match desc.value {
-        Some(v) => put(s, o, index, v, Some(attrs)),
-        None if attrs == cur => Ok(true),
+        // Nothing changes: no store rewrite (a String object's frozen
+        // dense store stays dense).
+        _ if attrs == cur && same_value => Ok(true),
+        Some(v) => {
+            let frozen = store(nogc, o.get(nogc)).is_some_and(|e| dense_frozen(nogc, e));
+            put(s, o, index, v, Some(attrs), frozen)
+        }
         None => put_attrs(s, o, index, attrs),
     }
 }
@@ -552,6 +567,10 @@ pub fn set_integrity(
 ) -> Result<(), AllocError> {
     let nogc = s.nogc();
     if keys(nogc, o.get(nogc)).is_empty() {
+        return Ok(());
+    }
+    // A frozen dense store is already as sealed and frozen as it gets.
+    if store(nogc, o.get(nogc)).is_some_and(|e| dense_frozen(nogc, e)) {
         return Ok(());
     }
     to_sparse(s, o)?;
