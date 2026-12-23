@@ -105,6 +105,12 @@ fn callback_methods_match_node() {
         &["var FP = Object.getPrototypeOf(function () {}); \
            var result = [1, 2, 3].map(FP.call, function (v) { 'use strict'; return this * 10 + v; }).join();"],
         &["var gt = function (p, x) { return x > p; }.bind(null, 1); var result = [0, 1, 2, 3].filter(gt).join();"],
+        // A callback reachable only through an `apply` list or a bound
+        // function it drops stays alive (review of 1.13g).
+        &["var arr = [1, 2, 3]; var list = [function (x) { list[0] = null; for (var j = 0; j < 50; j++) ({ a: [j] }); return { v: x * 2 }; }]; \
+           var r = arr.map.apply(arr, list); var result = r.map(function (o) { return o.v; }).join();"],
+        &["var arr = [1, 2, 3]; var cbs = { f: function (x) { cbs.f = null; for (var j = 0; j < 50; j++) ({ a: [j] }); return { v: x }; } }; \
+           var b = cbs.f.bind(null); cbs = null; var r = arr.map(b); var result = r.map(function (o) { return o.v; }).join();"],
         // Wrong callbacks and empty reductions.
         &["var result; try { [1].map(null); } catch (e) { result = e.name; }"],
         &["var result; try { [].reduce(function () {}); } catch (e) { result = e.name; }"],

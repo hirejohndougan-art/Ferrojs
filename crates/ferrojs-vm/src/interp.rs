@@ -1771,18 +1771,24 @@ impl Interp<'_, '_> {
         // `call`, `apply` and bound functions first, as in the call path
         // (task 1.13b). Nothing in between runs script code or allocates,
         // and the values it adds are reachable from `callee` and `args`.
+        let original = callee;
         let (callee, this, args) = builtins::unwrap_call(self, callee, this, args.to_vec())?;
         let args = &args[..];
         if self.template_of(callee).is_some() {
             return self.enter_frame(callee, this, args, false);
         }
+        let unwrapped = callee != original;
         // A built-in can call a built-in that calls back (a `toString`
         // that is `toLocaleString`): counted like a frame.
         if self.depth >= MAX_NATIVE_DEPTH {
             return Err(self.error(ErrorKind::StackOverflow));
         }
         self.depth += 1;
-        let called = self.call_host(callee, this, args);
+        let called = if unwrapped {
+            self.call_host_kept(callee, this, args)
+        } else {
+            self.call_host(callee, this, args)
+        };
         self.depth -= 1;
         match called? {
             Called::Native(v) => Ok(v),
@@ -1988,11 +1994,52 @@ impl Interp<'_, '_> {
         info: u64,
         pc: usize,
     ) -> Result<Called, Thrown> {
+        // Fast path: a callee that isn't a bound function, `call` or
+        // `apply` needs no unwrapping (one header read).
+        if let Some((flags, word)) = function_word(self.s.nogc(), callee) {
+            let plain = flags & object::BOUND == 0
+                && !(flags & object::HOST != 0
+                    && word & builtins::BUILTIN_TAG != 0
+                    && matches!(
+                        Builtin::from_index(word as u32),
+                        Some(Builtin::FunctionCall | Builtin::FunctionApply)
+                    ));
+            if plain {
+                return self.call_host(callee, this, &args);
+            }
+        }
+        let original = callee;
         let (callee, this, args) = builtins::unwrap_call(self, callee, this, args)?;
         match self.template_of(callee) {
             Some(t) => self.enter(t, callee, this, &args, tail, info, pc),
-            None => self.call_host(callee, this, &args),
+            None if callee == original => self.call_host(callee, this, &args),
+            None => self.call_host_kept(callee, this, &args),
         }
+    }
+
+    /// [`Self::call_host`] with the callee, `this` and the arguments kept
+    /// in temporaries while it runs: after `call`, `apply` or a bound
+    /// function they may be reachable only through an argument list or
+    /// a bound function that script code the callee runs can drop
+    /// (D-081).
+    fn call_host_kept(
+        &mut self,
+        callee: Value,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Called, Thrown> {
+        let mark = self.temps_mark();
+        for &v in [callee, this].iter().chain(args) {
+            if crate::value_ref(v.to_bits()).is_some() {
+                if let Err(e) = self.push_temp(v) {
+                    self.pop_temps(mark);
+                    return Err(e);
+                }
+            }
+        }
+        let r = self.call_host(callee, this, args);
+        self.pop_temps(mark);
+        r
     }
 
     /// Pushes the frame for closure `callee` (template `t`) called from the

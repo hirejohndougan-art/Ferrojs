@@ -9,11 +9,12 @@
 //!
 //! **Holes.** The methods that test HasProperty (all but the `find`
 //! family) would take a step for every index below `length`, up to
-//! 2^53 − 1 of them. Between two callbacks nothing runs script code
-//! (every object is ordinary and elements are data properties, D-071),
-//! so [`next_present`] jumps straight to the next index some object on
-//! the prototype chain has, which is what stepping one index at a time
-//! would find (D-081). The `find` family calls the predicate for every
+//! 2^53 − 1 of them. HasProperty runs no script code (every object is
+//! ordinary; there are no proxies yet), so before each step
+//! [`next_present`] jumps straight to the next index some object on the
+//! prototype chain has now, which is what stepping one index at a time
+//! would find (D-081). It is recomputed after every Get and callback,
+//! so getters and callbacks that add or delete elements are seen. The `find` family calls the predicate for every
 //! index, holes included, as the spec says.
 //!
 //! **Roots.** Values the loop needs after a call (the accumulator, the
@@ -233,7 +234,11 @@ fn map(it: &mut Interp<'_, '_>, this: Value, callback: Value, this_arg: Value) -
     // Steps 1-3.
     let (o, len) = begin(it, this, callback)?;
     // Step 4. Let A be ? ArraySpeciesCreate(O, len).
-    let cap = len.min(f64::from(1u32 << 16)) as u32;
+    // Room for what O's own dense store can hold, not for `len` holes.
+    let dense = props::object_of(it, o)
+        .and_then(|obj| elements::dense_capacity(it.s.nogc(), obj))
+        .unwrap_or(0);
+    let cap = len.min(f64::from(dense)) as u32;
     let (a, _) = species_create(it, o, len, cap)?;
     keep(it, a)?;
     // Step 5. Let k be 0.

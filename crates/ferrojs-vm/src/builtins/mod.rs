@@ -436,15 +436,6 @@ pub(crate) fn call(
 ) -> Completion {
     // Temporaries the built-in pushes (props::keep) end with it.
     let mark = it.temps_mark();
-    // The callee, `this` and the arguments stay reachable while the
-    // built-in runs: they may come from a bound function or an `apply`
-    // list that script code it calls can change (D-081).
-    for &v in [callee, this].iter().chain(args) {
-        if let Err(e) = props::keep(it, v) {
-            it.pop_temps(mark);
-            return Err(e);
-        }
-    }
     let result = match b {
         Builtin::ErrorToString => error::to_string(it, this),
         Builtin::String => string::call(it, args, new_target),

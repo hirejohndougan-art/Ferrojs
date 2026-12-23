@@ -63,6 +63,14 @@ const SPREAD: &str = "function f(n) { function g(...r) { return r.length; } cons
 const PUSH_POP: &str = "function f(n) { const a = []; for (let i = 0; i < n; i++) a.push(i); \
      const j = a.join().length; let s = 0; while (a.length) s += a.pop(); return s + j; }";
 
+/// The callback methods over a dense array (task 1.13g), then a sort of
+/// already ordered values (linear: ordered runs need no merging).
+#[cfg(target_os = "linux")]
+const CALLBACKS: &str = "function f(n) { const a = []; for (let i = 0; i < n; i++) a.push(i); \
+     const m = a.map(function (x) { return x * 2; }).filter(function (x) { return x % 3; }); \
+     let s = m.reduce(function (p, x) { return p + x; }, 0); a.forEach(function (x) { s += x; }); \
+     m.sort(function (x, y) { return x - y; }); return s + m.length; }";
+
 /// An object with many named properties added one by one.
 #[cfg(target_os = "linux")]
 const MANY_PROPS: &str = "function f(n) { const o = {}; \
@@ -153,6 +161,15 @@ fn live_set_2n() -> (Vm, u32, i32) {
 }
 
 #[cfg(target_os = "linux")]
+fn callbacks_n() -> (Vm, u32, i32) {
+    loaded(CALLBACKS, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn callbacks_2n() -> (Vm, u32, i32) {
+    loaded(CALLBACKS, 4_000)
+}
+
+#[cfg(target_os = "linux")]
 fn push_pop_n() -> (Vm, u32, i32) {
     loaded(PUSH_POP, 2_000)
 }
@@ -173,6 +190,8 @@ fn push_pop_2n() -> (Vm, u32, i32) {
 #[bench::array_grow_2n(setup = array_grow_2n)]
 #[bench::spread_n(setup = spread_n)]
 #[bench::spread_2n(setup = spread_2n)]
+#[bench::callbacks_n(setup = callbacks_n)]
+#[bench::callbacks_2n(setup = callbacks_2n)]
 #[bench::push_pop_n(setup = push_pop_n)]
 #[bench::push_pop_2n(setup = push_pop_2n)]
 #[bench::many_props_n(setup = many_props_n)]
