@@ -1608,6 +1608,51 @@ impl Interp<'_, '_> {
     }
 
     /// The global object's own property `key` (an atom offset).
+    /// The setter OrdinarySet would call for `key` on primitive `obj`
+    /// (a string, number or boolean): found on its prototype chain, not
+    /// shadowed by an own string index or `length`.
+    fn primitive_setter(&self, obj: Value, key: &Key) -> Option<Value> {
+        let nogc = self.s.nogc();
+        let p = self.intrinsics.primitives.as_ref()?;
+        let proto = match self.base(obj) {
+            Base::String(_, len) => {
+                let own = match key {
+                    Key::Index(i) => *i < len,
+                    Key::Name(units) => is_length(units),
+                    Key::Symbol(_) => false,
+                };
+                if own {
+                    return None;
+                }
+                &p.string_prototype
+            }
+            _ => match obj.kind() {
+                Kind::Bool(_) => &p.boolean_prototype,
+                _ => &p.number_prototype,
+            },
+        };
+        let k = match key {
+            Key::Index(i) => {
+                // Elements hold no accessors yet (D-071).
+                let _ = i;
+                return None;
+            }
+            Key::Name(units) => self.find_atom(units)?,
+            Key::Symbol(sym) => nogc.handle::<JsString>(*sym)?,
+        };
+        let mut cur = Some(proto.get(nogc));
+        while let Some(o) = cur {
+            match object::get_own(nogc, o, k) {
+                Some((PropertyValue::Accessor { set, .. }, _)) if !set.is_undefined() => {
+                    return Some(set)
+                }
+                Some(_) => return None,
+                None => cur = object::prototype(nogc, o),
+            }
+        }
+        None
+    }
+
     /// The global object as a value.
     pub(crate) fn global_value(&self) -> Value {
         Value::object(HeapRef(self.globals.object.get(self.s.nogc()).offset()))
@@ -2452,9 +2497,26 @@ impl OpCtx for Interp<'_, '_> {
         let (key, units) = self.name_key(name)?;
         let lexical = self.lexical(&units).is_some();
         match kind {
-            GlobalKind::Var => {
+            GlobalKind::Var | GlobalKind::Function => {
                 if lexical {
                     return Err(self.error(ErrorKind::GlobalRedeclaration));
+                }
+                // CanDeclareGlobalFunction (§9.1.1.4.16): a
+                // non-configurable property must be a writable, enumerable
+                // data property.
+                if kind == GlobalKind::Function {
+                    if let Some((pv, a)) = self.global_own(key) {
+                        let ok = a.contains(Attrs::CONFIGURABLE)
+                            || (matches!(pv, PropertyValue::Data(_))
+                                && a.contains(Attrs::WRITABLE)
+                                && a.contains(Attrs::ENUMERABLE));
+                        if !ok {
+                            return Err(self.throw_error(
+                                ErrorType::Type,
+                                "a global function declaration clashes with a fixed property",
+                            ));
+                        }
+                    }
                 }
                 // CreateGlobalVarBinding: an existing property (an
                 // implicit global, say) stays as it is.
@@ -2667,12 +2729,14 @@ impl OpCtx for Interp<'_, '_> {
             // primitive as the receiver (task 1.13d); a string keeps its
             // own indices and `length`.
             Kind::Bool(_) | Kind::Int32(_) | Kind::Double(_) | Kind::String(_) => {
-                let own = obj.is_string()
-                    && match &key {
-                        Key::Index(_) => true,
+                let own = match self.base(obj) {
+                    Base::String(_, len) => match &key {
+                        Key::Index(i) => *i < len,
                         Key::Name(units) => is_length(units),
                         Key::Symbol(_) => false,
-                    };
+                    },
+                    _ => false,
+                };
                 match (&self.intrinsics.primitives, own) {
                     (Some(p), false) => {
                         let proto = match obj.kind() {
@@ -2833,9 +2897,21 @@ impl OpCtx for Interp<'_, '_> {
                     return Err(Detour::Call);
                 }
             },
-            // The wrapper object is the receiver: OrdinarySet refuses (no
-            // setters on the prototypes yet).
-            Base::String(..) | Base::Primitive => false,
+            // OrdinarySet with a primitive receiver (task 1.13d): an own
+            // string index or `length` refuses, an inherited setter runs
+            // with the primitive as `this`, anything else refuses (the
+            // receiver isn't an object).
+            Base::String(..) | Base::Primitive => match self.primitive_setter(obj, &key) {
+                Some(f) => {
+                    self.pending = Some(PendingCall {
+                        callee: f,
+                        this: obj,
+                        arg: Some(v),
+                    });
+                    return Err(Detour::Call);
+                }
+                None => false,
+            },
             Base::Nullish | Base::Other => return Ok(self.fail()?),
         };
         if !ok && strict {

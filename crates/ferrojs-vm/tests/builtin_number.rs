@@ -130,9 +130,33 @@ const PRIMITIVE_CASES: &[&[&str]] = &[
     &["var parts = ''; var a = { valueOf: function () { parts += 'a'; return 1; } }; var b = { valueOf: function () { parts += 'b'; return 2; } }; var r = (a < b) + '' + (a > b) + (a + b); var result = r + parts;"],
     &["var big = ''; for (var i = 0; i < 50; i++) big += (i * 1.1).toFixed(3) + (i / 7).toPrecision(5) + (i * 13).toString(36); var result = big;"],
     &["var result = Object.prototype.toString.length + typeof Object(1) + Object(true).valueOf() + Object(5).toFixed(1) + Object.getOwnPropertyNames('hi').length;"],
+    // Review round 1.
+    &["Object.defineProperty(String.prototype, 'sx', { set: function (v) { String.prototype.got = typeof this + v; }, configurable: true }); 'a'.sx = 1; var result = String.prototype.got;"],
+    &["'use strict'; Object.defineProperty(Number.prototype, 'nx', { set: function (v) { Number.prototype.got = typeof this + v; }, configurable: true }); (5).nx = 2; var result = Number.prototype.got;"],
+    &["'use strict'; var result; try { 'abc'.length = 1; } catch (e) { result = e.name; }"],
+    &["String.prototype[5] = 'z'; Object.prototype[7] = 'q'; var result = 'abc'[5] + 'abc'[7] + 'abc'[1];"],
+    &["var s = ''; for (var i = 0; i < 2000; i++) s += 'x'; String.prototype.f = function () { return this.length + this[1999]; }; var r = 0; for (var j = 0; j < 50; j++) r = s.f(); var result = r;"],
+    &["var w = new String('abc'); w[5] = 'q'; w[1] = 'no'; var result = w[1] + w[5] + Object.keys(w).length + delete w[0] + Object.isFrozen(w) + Object.getOwnPropertyDescriptor(w, 2).writable;"],
+    &["var p = Object.create(new String('ab')); p[0] = 'x'; var result = p[0] + Object.hasOwn(p, 0);"],
 ];
 
 #[test]
 fn primitives_match_node() {
     match_node(PRIMITIVE_CASES);
+}
+
+#[test]
+fn function_declarations_over_fixed_globals_throw() {
+    let f = compile_script_source("function NaN() {}").unwrap();
+    let mut vm = vm(false);
+    let out = vm.run_script(&f).unwrap();
+    let Outcome::Threw(v, None) = out else {
+        panic!("{out:?}");
+    };
+    assert_eq!(
+        vm.error_summary(v).map(|(n, _)| n).as_deref(),
+        Some("TypeError")
+    );
+    let f = compile_script_source("var undefined = 1; var result = typeof undefined;").unwrap();
+    assert!(matches!(vm.run_script(&f).unwrap(), Outcome::Returned(_)));
 }

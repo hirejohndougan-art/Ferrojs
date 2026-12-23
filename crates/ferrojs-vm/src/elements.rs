@@ -53,6 +53,10 @@ const DENSE_LIMIT: u32 = 1 << 20;
 pub(crate) const SPARSE: u64 = 1 << 8;
 /// Header flag: the array's `length` is not writable.
 pub(crate) const LENGTH_READONLY: u64 = 1 << 9;
+/// Header flag of a dense store: every element is enumerable and
+/// neither writable nor configurable (a String object's indices, task
+/// 1.13d, D-074). A different element turns the store sparse first.
+pub(crate) const DENSE_FROZEN: u64 = 1 << 10;
 /// Header flags a new store keeps from the one it replaces.
 const KEPT_FLAGS: u64 = LENGTH_READONLY;
 const NOT_WRITABLE: u32 = 1;
@@ -188,10 +192,24 @@ pub fn get_own_property(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> Option
     let v = get_own(nogc, o, index)?;
     let e = store(nogc, o).expect("an element has a store");
     if !is_sparse(nogc, e) {
-        return Some((v, Attrs::DEFAULT));
+        return Some((v, dense_attrs(nogc, e)));
     }
     let i = sparse_find(nogc, e, index).expect("an element of a sparse store");
     Some((v, entry_attrs(nogc, e, i)))
+}
+
+/// The attributes of every element of dense store `e`.
+fn dense_attrs(nogc: NoGc<'_>, e: Gc<'_, Elements>) -> Attrs {
+    if nogc.read_u64(e, 0) & DENSE_FROZEN != 0 {
+        Attrs::ENUMERABLE
+    } else {
+        Attrs::DEFAULT
+    }
+}
+
+/// Whether `e` is a dense store with [`DENSE_FROZEN`].
+fn dense_frozen(nogc: NoGc<'_>, e: Gc<'_, Elements>) -> bool {
+    nogc.read_u64(e, 0) & (DENSE_FROZEN | SPARSE) == DENSE_FROZEN
 }
 
 /// Every own element with its value and attributes, ascending by
@@ -215,10 +233,11 @@ pub fn entries(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Vec<(u32, Value, Attrs)> {
         v.sort_unstable_by_key(|x| x.0);
         v
     } else {
+        let attrs = dense_attrs(nogc, e);
         (0..cap_of(nogc, e))
             .filter_map(|i| {
                 let bits = nogc.read_u64(e, DATA + 8 * i);
-                (bits != hole()).then(|| (i, value(bits), Attrs::DEFAULT))
+                (bits != hole()).then(|| (i, value(bits), attrs))
             })
             .collect()
     }
@@ -293,7 +312,7 @@ pub fn set(
     let obj = o.get(nogc);
     // Fast path: an existing element of a dense store (always plain).
     if let Some(e) = store(nogc, obj) {
-        if !is_sparse(nogc, e) && index < cap_of(nogc, e) {
+        if nogc.read_u64(e, 0) & (SPARSE | DENSE_FROZEN) == 0 && index < cap_of(nogc, e) {
             let at = DATA + 8 * index;
             if nogc.read_u64(e, at) != hole() {
                 let (bits, referent) = value.resolve(nogc);
@@ -311,8 +330,8 @@ pub fn set(
                 return Ok(false);
             }
             // OrdinarySetWithOwnDescriptor step 2: an inherited
-            // non-writable element decides. Only a sparse store can hold
-            // one, so dense and empty stores are passed over, and none
+            // non-writable element decides. Only a sparse or frozen dense
+            // store can hold one, so plain stores are passed over, and none
             // can exist before the first non-writable element is made.
             let mut proto = if NON_WRITABLE_MADE.load(Ordering::Relaxed) {
                 shape::prototype(nogc, sh)
@@ -320,7 +339,7 @@ pub fn set(
                 None
             };
             while let Some(p) = proto {
-                if store(nogc, p).is_some_and(|e| is_sparse(nogc, e)) {
+                if store(nogc, p).is_some_and(|e| is_sparse(nogc, e) || dense_frozen(nogc, e)) {
                     if let Some((_, attrs)) = get_own_property(nogc, p, index) {
                         if !attrs.contains(Attrs::WRITABLE) {
                             return Ok(false);
@@ -350,7 +369,9 @@ fn put(
     value: RootedValue<'_>,
     attrs: Option<Attrs>,
 ) -> Result<bool, AllocError> {
-    if attrs.is_some_and(|a| a != Attrs::DEFAULT) {
+    let nogc = s.nogc();
+    let frozen = store(nogc, o.get(nogc)).is_some_and(|e| dense_frozen(nogc, e));
+    if frozen || attrs.is_some_and(|a| a != Attrs::DEFAULT) {
         to_sparse(s, o)?;
     }
     make_room(s, o, index)?;
@@ -489,6 +510,7 @@ fn put_attrs(
 /// store made at once.
 pub fn init_string_elements(
     s: &mut Scope<'_>,
+    t: &mut Tables,
     o: Root<'_, Object>,
     units: &[u16],
 ) -> Result<(), AllocError> {
@@ -496,19 +518,27 @@ pub fn init_string_elements(
         return Ok(());
     }
     let n = u32::try_from(units.len()).map_err(|_| AllocError::BadSize(u64::MAX))?;
-    regrow(s, o, true, n)?;
+    if n > DENSE_LIMIT {
+        return Err(AllocError::BadSize(u64::from(n)));
+    }
+    // A dense store with every element frozen: O(1) reads.
+    let e = alloc_dense(s, n)?.bind(s.nogc());
+    let nogc = s.nogc();
+    let h = nogc.read_u64(e, 0);
+    nogc.write_u32(e, 0, (h | DENSE_FROZEN) as u32);
+    nogc.write_ref(o.get(nogc), object::ELEMENTS, Some(e));
     NON_WRITABLE_MADE.store(true, Ordering::Relaxed);
-    let not = NOT_WRITABLE | NOT_CONFIGURABLE;
     for (i, &u) in units.iter().enumerate() {
-        let c = crate::string::alloc_units(s, &[u])?.bind(s.nogc());
+        // One-unit Latin-1 strings are shared atoms; others are new.
+        let c = if u < 256 {
+            crate::string::atom_units(s, t, &[u])?.bind(s.nogc())
+        } else {
+            crate::string::alloc_units(s, &[u])?.bind(s.nogc())
+        };
         let nogc = s.nogc();
         let e = store(nogc, o.get(nogc)).expect("made above");
-        let at = DATA + ENTRY * i as u32;
-        nogc.write_u32(e, at, i as u32);
-        nogc.write_u32(e, at + 4, not);
         let v = Value::string(ferrojs_value::HeapRef(c.offset()));
-        nogc.write_value_bits(e, at + 8, v.to_bits(), Some(c.cast::<()>()));
-        nogc.write_u32(e, COUNT, i as u32 + 1);
+        nogc.write_value_bits(e, DATA + 8 * i as u32, v.to_bits(), Some(c.cast::<()>()));
     }
     Ok(())
 }
@@ -618,10 +648,11 @@ fn regrow(
                 })
                 .collect()
         } else {
+            let not = attr_word(dense_attrs(nogc, old));
             (0..cap_of(nogc, old))
                 .filter_map(|i| {
                     let bits = nogc.read_u64(old, DATA + 8 * i);
-                    (bits != hole()).then_some((i, bits, 0))
+                    (bits != hole()).then_some((i, bits, not))
                 })
                 .collect()
         };
@@ -678,6 +709,9 @@ pub fn delete(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> bool {
             nogc.write_u32(e, COUNT, last);
         }
     } else if index < cap_of(nogc, e) {
+        if dense_frozen(nogc, e) && nogc.read_u64(e, DATA + 8 * index) != hole() {
+            return false;
+        }
         nogc.write_u64(e, DATA + 8 * index, hole());
     }
     true

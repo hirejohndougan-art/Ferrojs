@@ -50,7 +50,7 @@ fn new_wrapper(
             .bind(n.nogc());
         let o = n.root(o);
         if let Some(units) = units {
-            elements::init_string_elements(n, o, units).map_err(|_| ())?;
+            elements::init_string_elements(n, tables, o, units).map_err(|_| ())?;
             let len = n.root(intr.length.get(n.nogc()));
             let l = Value::number(units.len() as f64);
             // length: not writable, enumerable or configurable.
@@ -690,12 +690,50 @@ fn parse_int(units: &[u16], r: i32) -> f64 {
         .collect();
     let magnitude = if r == 10 {
         digits.parse::<f64>().unwrap_or(f64::NAN)
+    } else if r.is_power_of_two() {
+        // Exact, rounded once (the spec allows approximation only for
+        // radixes that aren't powers of two).
+        power_of_two_value(&digits, r)
     } else {
         digits.chars().fold(0.0, |acc, c| {
             acc * f64::from(r) + f64::from(c.to_digit(r).unwrap_or(0))
         })
     };
     sign * magnitude
+}
+
+/// The value of `digits` in radix `r` (a power of two), rounded once to
+/// the nearest double (ties to even).
+fn power_of_two_value(digits: &str, r: u32) -> f64 {
+    let width = r.trailing_zeros();
+    let mut bits: Vec<bool> = Vec::with_capacity(digits.len() * width as usize);
+    for c in digits.chars() {
+        let d = c.to_digit(r).unwrap_or(0);
+        for b in (0..width).rev() {
+            bits.push(d >> b & 1 == 1);
+        }
+    }
+    let Some(first) = bits.iter().position(|&b| b) else {
+        return 0.0;
+    };
+    let bits = &bits[first..];
+    if bits.len() <= 53 {
+        return bits
+            .iter()
+            .fold(0.0, |acc, &b| acc * 2.0 + f64::from(u8::from(b)));
+    }
+    let mut mantissa: u64 = bits[..53].iter().fold(0, |acc, &b| acc << 1 | u64::from(b));
+    let round = bits[53];
+    let sticky = bits[54..].iter().any(|&b| b);
+    if round && (sticky || mantissa & 1 == 1) {
+        mantissa += 1;
+    }
+    let exp = (bits.len() - 53) as i32;
+    if exp > 1023 {
+        return f64::INFINITY;
+    }
+    // mantissa may be 2^53 after rounding: still exact as a double.
+    mantissa as f64 * 2f64.powi(exp)
 }
 
 #[cfg(test)]
@@ -743,5 +781,7 @@ mod tests {
         assert!(parse_int(&u("1"), 37).is_nan());
         assert!(parse_int(&u(""), 0).is_nan());
         assert!(parse_int(&u("-0"), 0).is_sign_negative());
+        let s = format!("1{}11", "0".repeat(52));
+        assert_eq!(parse_int(&u(&s), 2), 18014398509481988.0);
     }
 }
