@@ -194,6 +194,36 @@ pub fn get_own_property(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> Option
     Some((v, entry_attrs(nogc, e, i)))
 }
 
+/// Every own element with its value and attributes, ascending by
+/// index (one pass over the store, for callers that visit them all).
+pub fn entries(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Vec<(u32, Value, Attrs)> {
+    let Some(e) = store(nogc, o) else {
+        return Vec::new();
+    };
+    let value = |bits| Value::from_bits_checked(bits).expect("elements hold valid values");
+    if is_sparse(nogc, e) {
+        let mut v: Vec<(u32, Value, Attrs)> = (0..nogc.read_u32(e, COUNT))
+            .map(|i| {
+                let at = DATA + ENTRY * i;
+                (
+                    nogc.read_u32(e, at),
+                    value(nogc.read_u64(e, at + 8)),
+                    entry_attrs(nogc, e, i),
+                )
+            })
+            .collect();
+        v.sort_unstable_by_key(|x| x.0);
+        v
+    } else {
+        (0..cap_of(nogc, e))
+            .filter_map(|i| {
+                let bits = nogc.read_u64(e, DATA + 8 * i);
+                (bits != hole()).then(|| (i, value(bits), Attrs::DEFAULT))
+            })
+            .collect()
+    }
+}
+
 /// Whether array `o`'s `length` is writable (always for non-arrays'
 /// stores).
 pub fn length_writable(nogc: NoGc<'_>, o: Gc<'_, Object>) -> bool {
@@ -642,16 +672,44 @@ pub fn set_length(s: &mut Scope<'_>, o: Root<'_, Object>, len: u32) -> Result<bo
     if !length_writable(nogc, obj) {
         return Ok(false);
     }
-    let mut new_len = len;
-    let mut ok = true;
-    for i in keys(nogc, obj).into_iter().rev().filter(|&i| i >= len) {
-        if !delete(nogc, obj, i) {
-            new_len = i + 1;
-            ok = false;
-            break;
+    // Step 17: delete from the end down, stopping above the highest
+    // non-configurable element at or past the new length. Found first,
+    // then everything above it goes in one pass.
+    let entries = entries(nogc, obj);
+    let stop = entries
+        .iter()
+        .rev()
+        .take_while(|x| x.0 >= len)
+        .find(|x| !x.2.contains(Attrs::CONFIGURABLE))
+        .map(|x| x.0);
+    let new_len = stop.map_or(len, |i| i + 1);
+    let e = store(nogc, obj).expect("arrays have a store");
+    if is_sparse(nogc, e) {
+        // Keep the entries below the new length, compacted in place.
+        let count = nogc.read_u32(e, COUNT);
+        let mut kept = 0;
+        for i in 0..count {
+            let at = DATA + ENTRY * i;
+            if nogc.read_u32(e, at) < new_len {
+                if kept != i {
+                    let to = DATA + ENTRY * kept;
+                    nogc.write_u32(e, to, nogc.read_u32(e, at));
+                    nogc.write_u32(e, to + 4, nogc.read_u32(e, at + 4));
+                    let bits = nogc.read_u64(e, at + 8);
+                    nogc.write_value_bits(e, to + 8, bits, None::<Gc<'_, ()>>);
+                }
+                kept += 1;
+            }
+        }
+        for i in kept..count {
+            nogc.write_u64(e, DATA + ENTRY * i + 8, Value::UNDEFINED.to_bits());
+        }
+        nogc.write_u32(e, COUNT, kept);
+    } else {
+        for i in new_len..cap_of(nogc, e) {
+            nogc.write_u64(e, DATA + 8 * i, hole());
         }
     }
-    let e = store(nogc, obj).expect("arrays have a store");
     nogc.write_u32(e, LENGTH, new_len);
-    Ok(ok)
+    Ok(stop.is_none())
 }

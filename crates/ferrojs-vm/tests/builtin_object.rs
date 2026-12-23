@@ -151,9 +151,52 @@ const OBJECT_CASES: &[&[&str]] = &[
     &["var get = 0; var o = { get toString() { get++; return function () { return 'via getter'; }; } }; var result = String(o) + get;"],
     &["var big = {}; for (var i = 0; i < 300; i++) big['k' + i] = i; var k = Object.keys(big); var v = Object.values(big); var result = k.length + k[299] + v[150];"],
     &["var ks = ''; var o = {}; for (var i = 0; i < 40; i++) { Object.defineProperty(o, i * 3, { value: i, enumerable: i % 2 === 0, writable: true, configurable: true }); } var k = Object.keys(o); var result = k.length + ',' + k[19] + ',' + o[117];"],
+    // Review findings (round 1).
+    &["Object.defineProperty(Object.prototype, 0, { value: 'P', configurable: true }); var k = Object.keys({ a: 1, b: 2 }); var o = { 0: 5 }; var result = k[0] + Object.hasOwn(k, 0) + Object.entries({ x: 1 }).length + o[0];"],
+    &["Object.defineProperty(Object.prototype, 1, { value: 'P', configurable: true }); var o = {}; o[1] = 2; var result = o[1] + Object.hasOwn(o, 1);"],
+    &["var result; try { Object.setPrototypeOf(Object.prototype, Object.create(null)); } catch (e) { result = e.name; } result += Object.setPrototypeOf(Object.prototype, null) === Object.prototype;"],
+    &["var a = Object.keys({ x: 1 }); var result; try { Object.defineProperty(a, 'length', { value: -1, configurable: true }); } catch (e) { result = e.name; }"],
+    &["var a = Object.keys({ a: 1, b: 2, c: 3, d: 4, e: 5 }); Object.defineProperty(a, 2, { value: 'nc', configurable: false }); Object.defineProperty(a, 'length', { value: 1 }); var result = a.length + a[0] + a[1] + a[2] + a[3];"],
+    &["var a = Object.keys({ a: 1, b: 2, c: 3 }); Object.freeze(a); var o = {}; for (var i = 0; i < 50; i++) o[i * 7] = i; Object.defineProperty(o, 3, { value: 'x', enumerable: false }); var result = Object.keys(o).length + ',' + Object.values(o)[49] + ',' + Object.isFrozen(a) + Object.isSealed(Object.seal(o)) + Object.isFrozen(o);"],
+    &["var n = 0; for (var i = 0; i < 2000; i++) { if (Object.hasOwn({ k1: 1 }, 'unseen-key-' + i)) n++; } var result = n + ({ k5: 1 }).hasOwnProperty('k' + 5) + ({}).propertyIsEnumerable('zz' + 1);"],
 ];
 
 #[test]
 fn object_builtins_match_node() {
     match_node(OBJECT_CASES);
+}
+
+#[test]
+fn unfinished_builtins_fail_cleanly() {
+    // Array.prototype's and Function.prototype's members come later
+    // (1.13b, 1.13f): reaching for one fails cleanly instead of finding
+    // Object.prototype's or `undefined`.
+    for src in [
+        "var a = Object.keys({ x: 1 }); var result = a.toString();",
+        "var a = Object.keys({ x: 1 }); var result = a.toLocaleString();",
+        "var a = Object.keys({ x: 1 }); var result = typeof a.push;",
+        "var a = Object.keys({ x: 1 }); var result = 'push' in a;",
+        "var a = Object.keys({ x: 1 }); var result = a.constructor;",
+        "var result = String(Object.keys({ x: 1 }));",
+        "var result = (function () {}).toLocaleString();",
+        "var result = String(function () {});",
+        "var result = (function () {}).constructor;",
+        "var o = {}; var result = o.__proto__;",
+    ] {
+        let f = compile_script_source(src).unwrap();
+        assert_eq!(
+            vm(false).run_script(&f).unwrap(),
+            Outcome::Threw(Value::UNDEFINED, None),
+            "{src}"
+        );
+    }
+    // Own properties still win.
+    let f = compile_script_source(
+        "var a = Object.keys({ x: 1 }); a.toString = function () { return 'own'; }; var result = String(a);",
+    )
+    .unwrap();
+    let mut vm = vm(false);
+    assert!(matches!(vm.run_script(&f).unwrap(), Outcome::Returned(_)));
+    let v = vm.global("result").unwrap();
+    assert_eq!(show(&vm, v), "s:6f,77,6e");
 }

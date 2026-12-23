@@ -47,9 +47,9 @@ pub(super) fn call(
             // Step 1. Let obj be ? ToObject(O). Step 2. Let key be
             // ? ToPropertyKey(P).
             let obj = to_object(it, arg(0))?;
-            let key = to_property_key(it, arg(1))?;
+            let key = props::to_lookup_key(it, arg(1))?;
             // Steps 3-4.
-            let desc = get_own_property(it, obj, key);
+            let desc = key.and_then(|key| get_own_property(it, obj, key));
             from_property_descriptor(it, desc)
         }
         Builtin::ObjectGetOwnPropertyDescriptors => descriptors(it, arg(0)),
@@ -67,8 +67,10 @@ pub(super) fn call(
         Builtin::ObjectHasOwn => {
             // Steps 1-3.
             let obj = to_object(it, arg(0))?;
-            let key = to_property_key(it, arg(1))?;
-            Ok(Value::from_bool(get_own_property(it, obj, key).is_some()))
+            let key = props::to_lookup_key(it, arg(1))?;
+            Ok(Value::from_bool(key.is_some_and(|key| {
+                get_own_property(it, obj, key).is_some()
+            })))
         }
         Builtin::ObjectIs => Ok(Value::from_bool(props::same_value(it, arg(0), arg(1)))),
         Builtin::ObjectIsExtensible => {
@@ -93,18 +95,21 @@ pub(super) fn call(
         Builtin::ObjectProtoHasOwnProperty => {
             // Step 1. Let P be ? ToPropertyKey(V). Step 2. Let O be
             // ? ToObject(this value). Step 3. HasOwnProperty(O, P).
-            let key = to_property_key(it, arg(0))?;
+            let key = props::to_lookup_key(it, arg(0))?;
             let o = to_object(it, this)?;
-            Ok(Value::from_bool(get_own_property(it, o, key).is_some()))
+            Ok(Value::from_bool(
+                key.is_some_and(|key| get_own_property(it, o, key).is_some()),
+            ))
         }
         Builtin::ObjectProtoIsPrototypeOf => is_prototype_of(it, this, arg(0)),
         Builtin::ObjectProtoPropertyIsEnumerable => {
             // Steps 1-2.
-            let key = to_property_key(it, arg(0))?;
+            let key = props::to_lookup_key(it, arg(0))?;
             let o = to_object(it, this)?;
             // Steps 3-4.
-            let enumerable =
-                get_own_property(it, o, key).is_some_and(|(_, a)| a.contains(Attrs::ENUMERABLE));
+            let enumerable = key
+                .and_then(|key| get_own_property(it, o, key))
+                .is_some_and(|(_, a)| a.contains(Attrs::ENUMERABLE));
             Ok(Value::from_bool(enumerable))
         }
         Builtin::ObjectProtoToLocaleString => {
@@ -295,13 +300,39 @@ enum Collect {
 fn enumerable_own(it: &mut Interp<'_, '_>, o: Value, kind: Collect) -> Completion {
     // Step 1. Let obj be ? ToObject(O).
     let obj = to_object(it, o)?;
-    // EnumerableOwnProperties step 1. Let ownKeys be
-    // ? O.[[OwnPropertyKeys]]().
-    let keys = own_property_keys(it, obj);
     // Step 2. Let results be a new empty List.
     let mut results: Vec<Value> = Vec::new();
+    // Steps 1 and 3 for the elements first, in one pass over the store:
+    // they are data properties, and nothing below runs script code until
+    // the named keys, so they can't change meanwhile.
+    let nogc = it.s.nogc();
+    let elems = crate::interp::cell_of::<Object>(nogc, obj, CellKind::Object)
+        .map(|o| elements::entries(nogc, o))
+        .unwrap_or_default();
+    for (i, v, attrs) in elems {
+        if !attrs.contains(Attrs::ENUMERABLE) {
+            continue;
+        }
+        let k = key_value(it, PropKey::Index(i))?;
+        keep(it, k)?;
+        results.push(match kind {
+            Collect::Keys => k,
+            Collect::Values => v,
+            Collect::Entries => {
+                let entry = create_array(it, &[k, v])?;
+                keep(it, entry)?;
+                entry
+            }
+        });
+    }
+    // EnumerableOwnProperties step 1. Let ownKeys be
+    // ? O.[[OwnPropertyKeys]]() (the named ones; no script has run).
+    let keys = own_property_keys(it, obj);
     // Step 3. For each element key of ownKeys (all strings yet).
     for key in keys {
+        if matches!(key, PropKey::Index(_)) {
+            continue;
+        }
         // Step 3a.i. Let desc be ? O.[[GetOwnProperty]](key).
         let enumerable =
             get_own_property(it, obj, key).is_some_and(|(_, a)| a.contains(Attrs::ENUMERABLE));
@@ -445,9 +476,20 @@ fn test_integrity(it: &mut Interp<'_, '_>, o: Value, frozen: bool) -> Completion
     if props::is_extensible(it, o) {
         return Ok(Value::FALSE);
     }
+    // Steps 4-5 for the elements, in one pass over the store.
+    let nogc = it.s.nogc();
+    let obj = crate::interp::cell_of::<Object>(nogc, o, CellKind::Object).expect("an object");
+    for (_, _, attrs) in elements::entries(nogc, obj) {
+        if attrs.contains(Attrs::CONFIGURABLE) || (frozen && attrs.contains(Attrs::WRITABLE)) {
+            return Ok(Value::FALSE);
+        }
+    }
     // Step 4. Let keys be ? O.[[OwnPropertyKeys]]().
-    // Step 5. For each element k of keys.
+    // Step 5. For each element k of keys (the named ones).
     for key in own_property_keys(it, o) {
+        if matches!(key, PropKey::Index(_)) {
+            continue;
+        }
         // Step 5a. Let currentDesc be ? O.[[GetOwnProperty]](k).
         if let Some((pv, attrs)) = get_own_property(it, o, key) {
             // Step 5b.i. If currentDesc.[[Configurable]] is true, return

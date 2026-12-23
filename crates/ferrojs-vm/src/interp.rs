@@ -1453,6 +1453,11 @@ impl Interp<'_, '_> {
                 return Ok(None);
             };
             match key {
+                // CreateDataProperty ignores inherited elements (1.13a).
+                Key::Index(i) if define => {
+                    elements::define_property(n, obj, i, Descriptor::data(v, Attrs::DEFAULT))
+                        .map(|ok| Some(SetResult::Done(ok)))
+                }
                 Key::Index(i) => elements::set(n, obj, i, v).map(|ok| Some(SetResult::Done(ok))),
                 Key::Name(units) => {
                     if is_length(&units) && elements::is_array(n.nogc(), obj.get(n.nogc())) {
@@ -2482,16 +2487,25 @@ impl OpCtx for Interp<'_, '_> {
                 if is_length(units) && elements::is_array(nogc, o) {
                     return Ok(Value::number(f64::from(elements::length(nogc, o))));
                 }
+                let op = self.intrinsics.object_prototype.get(nogc).offset();
                 let found = self.find_atom(units).and_then(|k| {
                     let mut cur = Some(o.cast::<Object>());
                     while let Some(obj) = cur {
                         if let Some((v, _)) = object::get_own(nogc, obj, k) {
-                            return Some(v);
+                            return Some((v, obj.offset() == op));
                         }
                         cur = object::prototype(nogc, obj);
                     }
                     None
                 });
+                // What the built-ins will have (1.13): found nowhere, or
+                // on Object.prototype, which they would shadow.
+                if !matches!(found, Some((_, false)))
+                    && builtins::unfinished_name(nogc, self.tables, self.intrinsics, obj, units)
+                {
+                    return Ok(self.fail()?);
+                }
+                let found = found.map(|(v, _)| v);
                 match found {
                     Some(PropertyValue::Data(v)) => Ok(v),
                     Some(PropertyValue::Accessor { get, .. }) if get.is_undefined() => {
@@ -2507,9 +2521,6 @@ impl OpCtx for Interp<'_, '_> {
                         });
                         Err(Detour::Call)
                     }
-                    // Inherited from Object.prototype or Function.prototype
-                    // once their methods exist (1.13).
-                    None if missing_builtin(nogc, obj, units) => Ok(self.fail()?),
                     None => Ok(Value::UNDEFINED),
                 }
             }
@@ -2672,7 +2683,10 @@ impl OpCtx for Interp<'_, '_> {
             unreachable!("checked above")
         };
         let has = self.has(o, &key);
-        if !has && matches!(&key, Key::Name(u) if missing_builtin(self.s.nogc(), obj, u)) {
+        if !has
+            && matches!(&key, Key::Name(u)
+                if builtins::unfinished_name(self.s.nogc(), self.tables, self.intrinsics, obj, u))
+        {
             // Inherited from Object.prototype or Function.prototype once
             // their methods exist (1.13).
             return self.fail();
@@ -2680,33 +2694,6 @@ impl OpCtx for Interp<'_, '_> {
         Ok(Value::from_bool(has))
     }
 }
-
-/// Names of `Function.prototype`'s properties that don't exist yet
-/// (1.13); a function missing one of them must fail cleanly, not read
-/// `undefined`.
-const FUNCTION_PROTOTYPE_NAMES: [&str; 6] =
-    ["apply", "arguments", "bind", "call", "caller", "toString"];
-
-/// Whether a missing named property `units` of `base` would be found on
-/// a built-in prototype once the built-ins exist (1.13): looking it up
-/// must fail cleanly instead of answering `undefined` or `false`.
-fn missing_builtin(nogc: NoGc<'_>, base: Value, units: &[u16]) -> bool {
-    let is = |names: &[&str]| {
-        names
-            .iter()
-            .any(|n| n.encode_utf16().eq(units.iter().copied()))
-    };
-    // Object.prototype has its methods since 1.13a; the Annex B ones
-    // (`__proto__`, `__defineGetter__`, ...) are still missing.
-    (number::is_object_prototype_name(units) && units.starts_with(&[u16::from(b'_'); 2]))
-        || (function_word(nogc, base).is_some() && is(&FUNCTION_PROTOTYPE_NAMES))
-        // The `String` constructor's own properties come with 1.13e.
-        || (builtin_of(nogc, base) == Some(Builtin::String) && is(&STRING_CONSTRUCTOR_NAMES))
-}
-
-/// The own properties the `String` constructor will have (1.13e): read
-/// before then, they fail cleanly instead of answering `undefined`.
-const STRING_CONSTRUCTOR_NAMES: [&str; 4] = ["fromCharCode", "fromCodePoint", "prototype", "raw"];
 
 /// Whether `units` spell `length`.
 fn is_length(units: &[u16]) -> bool {

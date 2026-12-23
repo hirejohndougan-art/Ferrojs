@@ -16,6 +16,9 @@ mod error;
 mod objects;
 mod props;
 mod string;
+mod unfinished;
+
+pub(crate) use unfinished::unfinished_name;
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_core::gc::{Global, Scope};

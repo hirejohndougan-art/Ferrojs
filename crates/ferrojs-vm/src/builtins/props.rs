@@ -65,7 +65,7 @@ pub(crate) enum Hint {
 
 /// Makes `v` reachable until the running built-in returns.
 pub(crate) fn keep(it: &mut Interp<'_, '_>, v: Value) -> Result<(), Thrown> {
-    if matches!(v.kind(), Kind::Object(_) | Kind::String(_)) {
+    if crate::value_ref(v.to_bits()).is_some() {
         it.push_temp(v)?;
     }
     Ok(())
@@ -141,6 +141,23 @@ pub(crate) fn to_property_key(it: &mut Interp<'_, '_>, v: Value) -> Result<PropK
     key_of_units(it, &units)
 }
 
+/// ToPropertyKey(`v`) for a key that is only looked up: `None` if it is
+/// a string no atom exists for, which no object has as a property (so
+/// lookups don't intern every key they see).
+pub(crate) fn to_lookup_key(it: &mut Interp<'_, '_>, v: Value) -> Result<Option<PropKey>, Thrown> {
+    if let Some(i) = v.as_int32() {
+        if let Ok(i) = u32::try_from(i) {
+            return Ok(Some(PropKey::Index(i)));
+        }
+    }
+    let key = to_primitive(it, v, Hint::String)?;
+    let units = to_string(it, key)?;
+    Ok(match number::array_index_of_units(&units) {
+        Some(i) => Some(PropKey::Index(i)),
+        None => it.find_atom(&units).map(|a| PropKey::Name(a.offset())),
+    })
+}
+
 /// ToPrimitive(`v`, `hint`) (§7.1.1) without `@@toPrimitive`, which
 /// comes with symbols (1.13c, 1.13d).
 pub(crate) fn to_primitive(it: &mut Interp<'_, '_>, v: Value, hint: Hint) -> Completion {
@@ -164,13 +181,6 @@ fn ordinary_to_primitive(it: &mut Interp<'_, '_>, o: Value, hint: Hint) -> Compl
     };
     // Step 3. For each name.
     for name in names {
-        // Array.prototype's and Function.prototype's own `toString`
-        // come with 1.13f and 1.13b: until then arrays and functions
-        // would find Object.prototype's, a wrong answer, so they fail
-        // cleanly instead.
-        if name == to_string && missing_builtin_method(it, o, name) {
-            return it.fail();
-        }
         // Step 3a. Let method be ? Get(O, name).
         let method = get(it, o, PropKey::Name(name), o)?;
         // Step 3b. If IsCallable(method), let result be ? Call(method,
@@ -185,28 +195,6 @@ fn ordinary_to_primitive(it: &mut Interp<'_, '_>, o: Value, hint: Hint) -> Compl
     }
     // Step 4. Throw a TypeError.
     type_error(it, "cannot convert an object to a primitive value")
-}
-
-/// Whether `o` inherits from `Array.prototype` or `Function.prototype`
-/// and that has no own property `name` yet (their methods come with
-/// 1.13f and 1.13b): Object.prototype's would be the wrong answer.
-fn missing_builtin_method(it: &Interp<'_, '_>, o: Value, name: u32) -> bool {
-    let nogc = it.s.nogc();
-    let intr = it.intrinsics;
-    for proto in [&intr.array_prototype, &intr.function_prototype] {
-        let p = Value::object(HeapRef(proto.get(nogc).offset()));
-        if get_own_property(it, p, PropKey::Name(name)).is_some() {
-            continue;
-        }
-        let mut cur = o;
-        while !cur.is_null() {
-            if cur == p {
-                return true;
-            }
-            cur = prototype_value(it, cur);
-        }
-    }
-    false
 }
 
 /// ToString(`v`) (§7.1.17) as code units.
@@ -261,8 +249,16 @@ pub(crate) fn prototype_value(it: &Interp<'_, '_>, o: Value) -> Value {
 /// \[\[Get\]\] (OrdinaryGet, §10.1.8.1) of object `o` with `receiver`
 /// as `this` for a getter.
 pub(crate) fn get(it: &mut Interp<'_, '_>, o: Value, k: PropKey, receiver: Value) -> Completion {
+    let op = Value::object(HeapRef(
+        it.intrinsics.object_prototype.get(it.s.nogc()).offset(),
+    ));
     let mut cur = o;
     loop {
+        // A property the built-ins will have (1.13) is missing, or
+        // Object.prototype's would be found instead: fail cleanly.
+        if cur == op && unfinished(it, o, k) {
+            return it.fail();
+        }
         // Step 1. Let desc be ? O.[[GetOwnProperty]](P).
         match get_own_property(it, cur, k) {
             // Step 2. If desc is undefined, the parent's [[Get]], or
@@ -270,6 +266,9 @@ pub(crate) fn get(it: &mut Interp<'_, '_>, o: Value, k: PropKey, receiver: Value
             None => {
                 cur = prototype_value(it, cur);
                 if cur.is_null() {
+                    if unfinished(it, o, k) {
+                        return it.fail();
+                    }
                     return Ok(Value::UNDEFINED);
                 }
             }
@@ -285,6 +284,20 @@ pub(crate) fn get(it: &mut Interp<'_, '_>, o: Value, k: PropKey, receiver: Value
             }
         }
     }
+}
+
+/// Whether named key `k` on `base` is a built-in property that doesn't
+/// exist yet ([`super::unfinished_name`]).
+fn unfinished(it: &Interp<'_, '_>, base: Value, k: PropKey) -> bool {
+    let PropKey::Name(a) = k else {
+        return false;
+    };
+    let nogc = it.s.nogc();
+    let Some(key) = nogc.handle::<JsString>(a) else {
+        return false;
+    };
+    let units = crate::string::units(nogc, key);
+    super::unfinished_name(nogc, it.tables, it.intrinsics, base, &units)
 }
 
 /// HasProperty (OrdinaryHasProperty, §10.1.7.1).
@@ -467,15 +480,11 @@ pub(crate) fn define_own_property(
 /// ArraySetLength §10.4.2.4). The new length must be a number value
 /// (ToNumber on objects and strings comes with 1.13d).
 fn define_array_length(it: &mut Interp<'_, '_>, a: Value, desc: &PropDesc) -> Result<bool, Thrown> {
-    // `length` is a non-configurable, non-enumerable data property: the
-    // generic validation (§10.1.6.3 step 5) for what's asked.
-    if desc.configurable == Some(true) || desc.enumerable == Some(true) || desc.is_accessor() {
-        return Ok(false);
-    }
     let nogc = it.s.nogc();
     let obj = cell_of::<Object>(nogc, a, CellKind::Object).expect("an array");
     let writable = elements::length_writable(nogc, obj);
     let old = elements::length(nogc, obj);
+    // Steps 3-5 come before any validation (their RangeError wins).
     let new_len = match desc.value {
         // ArraySetLength step 1: no [[Value]], OrdinaryDefineOwnProperty.
         None => old,
@@ -492,6 +501,12 @@ fn define_array_length(it: &mut Interp<'_, '_>, a: Value, desc: &PropDesc) -> Re
             len
         }
     };
+    // `length` is a non-configurable, non-enumerable data property: the
+    // generic validation (§10.1.6.3 step 5) for what's asked (steps 1
+    // and 11 go through OrdinaryDefineOwnProperty).
+    if desc.configurable == Some(true) || desc.enumerable == Some(true) || desc.is_accessor() {
+        return Ok(false);
+    }
     // Step 12-13 (and §10.1.6.3 step 5 for no [[Value]]): a non-writable
     // length can't become writable or change.
     if !writable && (desc.writable == Some(true) || new_len != old) {
@@ -552,6 +567,11 @@ pub(crate) fn set_prototype_of(
         return Ok(true);
     }
     let nogc = it.s.nogc();
+    // Object.prototype is an immutable prototype exotic object
+    // (§10.4.7.1 SetImmutablePrototype): only its current value succeeds.
+    if o == Value::object(HeapRef(it.intrinsics.object_prototype.get(nogc).offset())) {
+        return Ok(false);
+    }
     let obj = cell_of::<Object>(nogc, o, CellKind::Object).expect("an object");
     // Steps 3-4. If O is not extensible, return false.
     if !object::is_extensible(nogc, obj) {
@@ -626,7 +646,8 @@ pub(crate) fn create_array(it: &mut Interp<'_, '_>, values: &[Value]) -> Complet
                 };
                 let i =
                     u32::try_from(i).map_err(|_| ferrojs_core::AllocError::BadSize(u64::MAX))?;
-                elements::set(n, a, i, v)?;
+                // CreateDataPropertyOrThrow: inherited elements don't matter.
+                elements::define_property(n, a, i, Descriptor::data(v, Attrs::DEFAULT))?;
             }
             Ok(Some(a.get(n.nogc()).offset()))
         });
