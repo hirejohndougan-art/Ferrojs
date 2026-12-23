@@ -860,9 +860,10 @@ fn pop(it: &mut Interp<'_, '_>, this: Value) -> Completion {
 fn push(it: &mut Interp<'_, '_>, this: Value, items: &[Value]) -> Completion {
     // Step 1. Let O be ? ToObject(this value).
     let o = to_object(it, this)?;
-    // Fast path: an array with room for every item in its dense store,
-    // where nothing can refuse the new elements.
-    if let Some(obj) = object_of(it, o) {
+    // Fast path: an array with room in its dense store, where nothing
+    // can refuse the new elements (with no items, `length` is still set,
+    // which a frozen array refuses).
+    if let Some(obj) = object_of(it, o).filter(|_| !items.is_empty()) {
         let nogc = it.s.nogc();
         if elements::is_array(nogc, obj) && !elements::non_writable_made() {
             let mut done = 0;
