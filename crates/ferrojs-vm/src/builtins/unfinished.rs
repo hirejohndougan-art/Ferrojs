@@ -8,7 +8,7 @@ use ferrojs_core::{Gc, NoGc};
 use ferrojs_value::{HeapRef, Value};
 
 use super::Builtin;
-use crate::interp::{builtin_of, cell_of, function_word, Intrinsics};
+use crate::interp::{builtin_of, cell_of, Intrinsics};
 use crate::{object, CellKind, Object, Tables};
 
 /// `Array.prototype`'s properties (1.13f, 1.13g).
@@ -21,6 +21,8 @@ const STRING: u8 = 4;
 const OBJECT: u8 = 8;
 /// `Object.prototype`'s Annex B members.
 const ANNEX_B: u8 = 16;
+/// The global object's standard properties (built-ins to come).
+const GLOBAL: u8 = 32;
 
 /// Which unfinished lists name `units` (a bit per list; 0 for most keys,
 /// decided without allocating).
@@ -95,6 +97,61 @@ fn class(units: &[u16]) -> u8 {
         "unshift" => ARRAY,
         "values" => ARRAY,
         "with" => ARRAY,
+        "AggregateError" => GLOBAL,
+        "Array" => GLOBAL,
+        "ArrayBuffer" => GLOBAL,
+        "AsyncDisposableStack" => GLOBAL,
+        "Atomics" => GLOBAL,
+        "BigInt" => GLOBAL,
+        "BigInt64Array" => GLOBAL,
+        "BigUint64Array" => GLOBAL,
+        "Boolean" => GLOBAL,
+        "DataView" => GLOBAL,
+        "Date" => GLOBAL,
+        "DisposableStack" => GLOBAL,
+        "FinalizationRegistry" => GLOBAL,
+        "Float16Array" => GLOBAL,
+        "Float32Array" => GLOBAL,
+        "Float64Array" => GLOBAL,
+        "Function" => GLOBAL,
+        "Infinity" => GLOBAL,
+        "Int16Array" => GLOBAL,
+        "Int32Array" => GLOBAL,
+        "Int8Array" => GLOBAL,
+        "Iterator" => GLOBAL,
+        "JSON" => GLOBAL,
+        "Map" => GLOBAL,
+        "Math" => GLOBAL,
+        "NaN" => GLOBAL,
+        "Number" => GLOBAL,
+        "Promise" => GLOBAL,
+        "Proxy" => GLOBAL,
+        "Reflect" => GLOBAL,
+        "RegExp" => GLOBAL,
+        "Set" => GLOBAL,
+        "SharedArrayBuffer" => GLOBAL,
+        "SuppressedError" => GLOBAL,
+        "Symbol" => GLOBAL,
+        "Uint16Array" => GLOBAL,
+        "Uint32Array" => GLOBAL,
+        "Uint8Array" => GLOBAL,
+        "Uint8ClampedArray" => GLOBAL,
+        "WeakMap" => GLOBAL,
+        "WeakRef" => GLOBAL,
+        "WeakSet" => GLOBAL,
+        "decodeURI" => GLOBAL,
+        "decodeURIComponent" => GLOBAL,
+        "encodeURI" => GLOBAL,
+        "encodeURIComponent" => GLOBAL,
+        "escape" => GLOBAL,
+        "eval" => GLOBAL,
+        "globalThis" => GLOBAL,
+        "isFinite" => GLOBAL,
+        "isNaN" => GLOBAL,
+        "parseFloat" => GLOBAL,
+        "parseInt" => GLOBAL,
+        "undefined" => GLOBAL,
+        "unescape" => GLOBAL,
         _ => 0,
     }
 }
@@ -157,6 +214,61 @@ const ALL: &[(&str, u8)] = &[
     ("unshift", ARRAY),
     ("values", ARRAY),
     ("with", ARRAY),
+    ("AggregateError", GLOBAL),
+    ("Array", GLOBAL),
+    ("ArrayBuffer", GLOBAL),
+    ("AsyncDisposableStack", GLOBAL),
+    ("Atomics", GLOBAL),
+    ("BigInt", GLOBAL),
+    ("BigInt64Array", GLOBAL),
+    ("BigUint64Array", GLOBAL),
+    ("Boolean", GLOBAL),
+    ("DataView", GLOBAL),
+    ("Date", GLOBAL),
+    ("DisposableStack", GLOBAL),
+    ("FinalizationRegistry", GLOBAL),
+    ("Float16Array", GLOBAL),
+    ("Float32Array", GLOBAL),
+    ("Float64Array", GLOBAL),
+    ("Function", GLOBAL),
+    ("Infinity", GLOBAL),
+    ("Int16Array", GLOBAL),
+    ("Int32Array", GLOBAL),
+    ("Int8Array", GLOBAL),
+    ("Iterator", GLOBAL),
+    ("JSON", GLOBAL),
+    ("Map", GLOBAL),
+    ("Math", GLOBAL),
+    ("NaN", GLOBAL),
+    ("Number", GLOBAL),
+    ("Promise", GLOBAL),
+    ("Proxy", GLOBAL),
+    ("Reflect", GLOBAL),
+    ("RegExp", GLOBAL),
+    ("Set", GLOBAL),
+    ("SharedArrayBuffer", GLOBAL),
+    ("SuppressedError", GLOBAL),
+    ("Symbol", GLOBAL),
+    ("Uint16Array", GLOBAL),
+    ("Uint32Array", GLOBAL),
+    ("Uint8Array", GLOBAL),
+    ("Uint8ClampedArray", GLOBAL),
+    ("WeakMap", GLOBAL),
+    ("WeakRef", GLOBAL),
+    ("WeakSet", GLOBAL),
+    ("decodeURI", GLOBAL),
+    ("decodeURIComponent", GLOBAL),
+    ("encodeURI", GLOBAL),
+    ("encodeURIComponent", GLOBAL),
+    ("escape", GLOBAL),
+    ("eval", GLOBAL),
+    ("globalThis", GLOBAL),
+    ("isFinite", GLOBAL),
+    ("isNaN", GLOBAL),
+    ("parseFloat", GLOBAL),
+    ("parseInt", GLOBAL),
+    ("undefined", GLOBAL),
+    ("unescape", GLOBAL),
 ];
 
 /// Whether `holder` lacks own property `units` (no atom means none).
@@ -168,8 +280,8 @@ fn lacks(nogc: NoGc<'_>, tables: &Tables, holder: Gc<'_, Object>, units: &[u16])
 }
 
 /// The list whose properties object `o` will hold, if it is one of the
-/// unfinished built-in objects.
-fn holder_list(nogc: NoGc<'_>, intr: &Intrinsics, o: Value) -> u8 {
+/// unfinished built-in objects (`global` is the global object).
+fn holder_list(nogc: NoGc<'_>, intr: &Intrinsics, global: Value, o: Value) -> u8 {
     let is =
         |g: &ferrojs_core::gc::Global<Object>| o == Value::object(HeapRef(g.get(nogc).offset()));
     if is(&intr.array_prototype) {
@@ -178,6 +290,8 @@ fn holder_list(nogc: NoGc<'_>, intr: &Intrinsics, o: Value) -> u8 {
         FUNCTION
     } else if is(&intr.object_prototype) {
         ANNEX_B
+    } else if o == global {
+        GLOBAL
     } else {
         match builtin_of(nogc, o) {
             Some(Builtin::String) => STRING,
@@ -194,10 +308,11 @@ pub(crate) fn unfinished_own(
     nogc: NoGc<'_>,
     tables: &Tables,
     intr: &Intrinsics,
+    global: Value,
     o: Value,
     units: Option<&[u16]>,
 ) -> bool {
-    let list = holder_list(nogc, intr, o);
+    let list = holder_list(nogc, intr, global, o);
     if list == 0 {
         return false;
     }
@@ -215,12 +330,15 @@ pub(crate) fn unfinished_own(
 
 /// Whether looking up named property `units` on object `base` would
 /// find, once the built-ins are complete, a property that doesn't exist
-/// yet. Called when the lookup found nothing or reached
-/// `Object.prototype`, which those properties would shadow.
+/// yet: one of the unfinished built-in objects on `base`'s prototype
+/// chain (itself included) lacks it. Called when the lookup found
+/// nothing or reached `Object.prototype`, which those properties would
+/// shadow. `global` is the global object.
 pub(crate) fn unfinished_name(
     nogc: NoGc<'_>,
     tables: &Tables,
     intr: &Intrinsics,
+    global: Value,
     base: Value,
     units: &[u16],
 ) -> bool {
@@ -231,28 +349,10 @@ pub(crate) fn unfinished_name(
     if bits & ANNEX_B != 0 {
         return true;
     }
-    let builtin = builtin_of(nogc, base);
-    if (bits & STRING != 0 && builtin == Some(Builtin::String))
-        || (bits & OBJECT != 0 && builtin == Some(Builtin::Object))
-    {
-        return true;
-    }
-    if bits & FUNCTION != 0
-        && function_word(nogc, base).is_some()
-        && lacks(nogc, tables, intr.function_prototype.get(nogc), units)
-    {
-        return true;
-    }
-    if bits & ARRAY == 0 {
-        return false;
-    }
-    let ap = intr.array_prototype.get(nogc);
-    if !lacks(nogc, tables, ap, units) {
-        return false;
-    }
     let mut cur = cell_of::<Object>(nogc, base, CellKind::Object);
     while let Some(o) = cur {
-        if o.offset() == ap.offset() {
+        let list = holder_list(nogc, intr, global, Value::object(HeapRef(o.offset())));
+        if list & bits != 0 && lacks(nogc, tables, o, units) {
             return true;
         }
         cur = object::prototype(nogc, o);
