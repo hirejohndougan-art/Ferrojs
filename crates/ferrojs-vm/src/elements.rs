@@ -176,6 +176,12 @@ fn entry_attrs(nogc: NoGc<'_>, e: Gc<'_, Elements>, i: u32) -> Attrs {
 /// looking (a hint that only ever turns on, D-071).
 static NON_WRITABLE_MADE: AtomicBool = AtomicBool::new(false);
 
+/// Whether a non-writable element may exist anywhere ([`NON_WRITABLE_MADE`]):
+/// until one does, no prototype can refuse a new element.
+pub(crate) fn non_writable_made() -> bool {
+    NON_WRITABLE_MADE.load(Ordering::Relaxed)
+}
+
 /// The attribute word for `attrs` (a data property's).
 fn attr_word(attrs: Attrs) -> u32 {
     if !attrs.contains(Attrs::WRITABLE) {

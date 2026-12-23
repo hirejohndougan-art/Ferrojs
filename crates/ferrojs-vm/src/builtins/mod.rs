@@ -12,6 +12,7 @@
 //! methods) through [`Interp::call_value`] (task 1.13a, D-070); the
 //! abstract operations they share are in [`props`].
 
+mod array;
 mod error;
 mod objects;
 mod props;
@@ -74,9 +75,27 @@ pub(crate) enum Builtin {
     ObjectProtoToLocaleString,
     ObjectProtoToString,
     ObjectProtoValueOf,
+    Array,
+    ArrayIsArray,
+    ArrayOf,
+    ArrayProtoAt,
+    ArrayProtoConcat,
+    ArrayProtoFill,
+    ArrayProtoIncludes,
+    ArrayProtoIndexOf,
+    ArrayProtoJoin,
+    ArrayProtoLastIndexOf,
+    ArrayProtoPop,
+    ArrayProtoPush,
+    ArrayProtoReverse,
+    ArrayProtoShift,
+    ArrayProtoSlice,
+    ArrayProtoSplice,
+    ArrayProtoToString,
+    ArrayProtoUnshift,
 }
 
-const BUILTINS: [Builtin; 36] = [
+const BUILTINS: [Builtin; 54] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -113,6 +132,24 @@ const BUILTINS: [Builtin; 36] = [
     Builtin::ObjectProtoToLocaleString,
     Builtin::ObjectProtoToString,
     Builtin::ObjectProtoValueOf,
+    Builtin::Array,
+    Builtin::ArrayIsArray,
+    Builtin::ArrayOf,
+    Builtin::ArrayProtoAt,
+    Builtin::ArrayProtoConcat,
+    Builtin::ArrayProtoFill,
+    Builtin::ArrayProtoIncludes,
+    Builtin::ArrayProtoIndexOf,
+    Builtin::ArrayProtoJoin,
+    Builtin::ArrayProtoLastIndexOf,
+    Builtin::ArrayProtoPop,
+    Builtin::ArrayProtoPush,
+    Builtin::ArrayProtoReverse,
+    Builtin::ArrayProtoShift,
+    Builtin::ArrayProtoSlice,
+    Builtin::ArrayProtoSplice,
+    Builtin::ArrayProtoToString,
+    Builtin::ArrayProtoUnshift,
 ];
 
 impl Builtin {
@@ -138,6 +175,7 @@ impl Builtin {
                 | Builtin::UriError
                 | Builtin::String
                 | Builtin::Object
+                | Builtin::Array
         )
     }
 
@@ -192,6 +230,36 @@ impl Builtin {
         (Builtin::ObjectProtoToString, "toString", 0),
         (Builtin::ObjectProtoValueOf, "valueOf", 0),
     ];
+
+    /// The built-ins installed as `Array`'s own functions (§23.1.2).
+    const ARRAY_FUNCTIONS: [(Builtin, &'static str, u32); 2] = [
+        (Builtin::ArrayIsArray, "isArray", 1),
+        (Builtin::ArrayOf, "of", 0),
+    ];
+
+    /// `Array.prototype`'s methods so far (§23.1.3; the rest are 1.13g).
+    const ARRAY_PROTOTYPE_FUNCTIONS: [(Builtin, &'static str, u32); 15] = [
+        (Builtin::ArrayProtoAt, "at", 1),
+        (Builtin::ArrayProtoConcat, "concat", 1),
+        (Builtin::ArrayProtoFill, "fill", 1),
+        (Builtin::ArrayProtoIncludes, "includes", 1),
+        (Builtin::ArrayProtoIndexOf, "indexOf", 1),
+        (Builtin::ArrayProtoJoin, "join", 1),
+        (Builtin::ArrayProtoLastIndexOf, "lastIndexOf", 1),
+        (Builtin::ArrayProtoPop, "pop", 0),
+        (Builtin::ArrayProtoPush, "push", 1),
+        (Builtin::ArrayProtoReverse, "reverse", 0),
+        (Builtin::ArrayProtoShift, "shift", 0),
+        (Builtin::ArrayProtoSlice, "slice", 2),
+        (Builtin::ArrayProtoSplice, "splice", 2),
+        (Builtin::ArrayProtoToString, "toString", 0),
+        (Builtin::ArrayProtoUnshift, "unshift", 1),
+    ];
+
+    /// Whether it is `Array` or one of its functions (module [`array`]).
+    fn is_array_builtin(self) -> bool {
+        (Builtin::Array as u32..=Builtin::ArrayProtoUnshift as u32).contains(&(self as u32))
+    }
 }
 
 /// The error types (ECMA-262 §20.5): `Error` and the NativeErrors.
@@ -301,6 +369,7 @@ pub(crate) fn call(
             let ty = b.error_type().expect("an error constructor");
             error::construct(it, ty, args, new_target)
         }
+        _ if b.is_array_builtin() => array::call(it, b, callee, this, args, new_target),
         _ => objects::call(it, b, callee, this, args, new_target),
     };
     it.pop_temps(mark);
@@ -387,6 +456,24 @@ pub(crate) fn make_intrinsics(
         let fv = value_of(&f, s);
         define_value(s, tables, &intr.object_prototype, name, fv, METHOD)?;
     }
+    // %Array% (§23.1.1) and Array.prototype's methods (§23.1.3); the
+    // global `Array` is read back from Array.prototype.constructor.
+    let array = new_builtin(s, tables, intr, Builtin::Array, "Array", 1, None)?;
+    let (av, apv) = (value_of(&array, s), value_of(&intr.array_prototype, s));
+    // Array.prototype: not writable, enumerable or configurable
+    // (§23.1.2.4).
+    define_value(s, tables, &array, "prototype", apv, Attrs(0))?;
+    define_value(s, tables, &intr.array_prototype, "constructor", av, METHOD)?;
+    for (b, name, length) in Builtin::ARRAY_FUNCTIONS {
+        let f = new_builtin(s, tables, intr, b, name, length, None)?;
+        let fv = value_of(&f, s);
+        define_value(s, tables, &array, name, fv, METHOD)?;
+    }
+    for (b, name, length) in Builtin::ARRAY_PROTOTYPE_FUNCTIONS {
+        let f = new_builtin(s, tables, intr, b, name, length, None)?;
+        let fv = value_of(&f, s);
+        define_value(s, tables, &intr.array_prototype, name, fv, METHOD)?;
+    }
     for ty in ERROR_TYPES {
         // %Error.prototype% inherits from Object.prototype, the
         // NativeError prototypes from %Error.prototype%; %Error% is a
@@ -436,7 +523,7 @@ pub(crate) fn make_intrinsics(
 }
 
 /// Installs the built-in globals on the new global object `global`: the
-/// error constructors and `String`.
+/// error constructors, `String`, `Object` and `Array`.
 pub(crate) fn install_globals(
     s: &mut Scope<'_>,
     tables: &mut Tables,
@@ -460,7 +547,17 @@ pub(crate) fn install_globals(
             _ => return Err(()),
         }
     };
-    define_value(s, tables, global, "Object", object, METHOD)
+    define_value(s, tables, global, "Object", object, METHOD)?;
+    // `Array`: Array.prototype.constructor, likewise.
+    let array = {
+        let nogc = s.nogc();
+        let key = intr.constructor.get(nogc);
+        match object::get_own(nogc, intr.array_prototype.get(nogc), key) {
+            Some((PropertyValue::Data(v), _)) => v,
+            _ => return Err(()),
+        }
+    };
+    define_value(s, tables, global, "Array", array, METHOD)
 }
 
 /// A new error object (with \[\[ErrorData\]\]) whose prototype is the

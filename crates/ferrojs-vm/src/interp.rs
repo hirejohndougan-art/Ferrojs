@@ -1735,6 +1735,42 @@ impl Interp<'_, '_> {
         }
     }
 
+    /// IsConstructor(`v`) (ECMA-262 §7.2.4): an ordinary function made
+    /// as a constructor, or a built-in constructor.
+    pub(crate) fn is_constructor(&self, v: Value) -> bool {
+        match self.template_of(v) {
+            Some(t) => self.templates[t as usize].constructor,
+            None => builtin_of(self.s.nogc(), v).is_some_and(|b| b.is_constructor()),
+        }
+    }
+
+    /// Construct(`callee`, `args`) from a built-in (§7.3.15), with
+    /// `new.target` = `callee` (task 1.13f): `callee` must be a
+    /// constructor ([`Interp::is_constructor`]). Like
+    /// [`Interp::call_value`], values needed afterwards must be kept
+    /// reachable.
+    pub(crate) fn construct_value(&mut self, callee: Value, args: &[Value]) -> Completion {
+        if let Some(t) = self.template_of(callee) {
+            if !self.templates[t as usize].constructor {
+                return Err(self.error(ErrorKind::NotAConstructor));
+            }
+            return self.enter_frame(callee, Value::UNDEFINED, args, true);
+        }
+        let Some(b) = builtin_of(self.s.nogc(), callee).filter(|b| b.is_constructor()) else {
+            return Err(self.error(ErrorKind::NotAConstructor));
+        };
+        if self.depth >= MAX_NATIVE_DEPTH {
+            return Err(self.error(ErrorKind::StackOverflow));
+        }
+        if let Flow::Throw = self.check_interrupt() {
+            return Err(Thrown);
+        }
+        self.depth += 1;
+        let r = builtins::call(self, b, callee, Value::UNDEFINED, args, callee);
+        self.depth -= 1;
+        r
+    }
+
     /// Runs closure `callee` in a new entry frame at the top of the frame
     /// stack; `construct` makes a new object from it for `this` first.
     fn enter_frame(
