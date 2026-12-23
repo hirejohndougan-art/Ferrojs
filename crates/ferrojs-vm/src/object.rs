@@ -671,6 +671,21 @@ pub fn prevent_extensions(s: &mut Scope<'_>, o: Root<'_, Object>) -> Result<(), 
     Ok(())
 }
 
+/// Replaces the object's prototype (the last step of
+/// OrdinarySetPrototypeOf, ECMA-262 §10.1.2.1; the caller checks
+/// extensibility and cycles). Moves the object to dictionary mode, whose
+/// shape is its own (task 1.13a, D-071).
+pub fn set_prototype(
+    s: &mut Scope<'_>,
+    o: Root<'_, Object>,
+    proto: Option<Root<'_, Object>>,
+) -> Result<(), AllocError> {
+    let sh = to_own_dictionary(s, o)?;
+    let nogc = s.nogc();
+    nogc.write_ref(sh.get(nogc), shape::PROTO, proto.map(|p| p.get(nogc)));
+    Ok(())
+}
+
 /// \[\[IsExtensible\]\].
 pub fn is_extensible(nogc: NoGc<'_>, o: Gc<'_, Object>) -> bool {
     shape::is_extensible(nogc, shape(nogc, o))

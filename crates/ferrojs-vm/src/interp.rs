@@ -89,6 +89,11 @@ pub const DEFAULT_STACK_SLOTS: u32 = 1 << 20;
 pub const HEADER: u32 = 8;
 /// Slots kept free above the deepest frame.
 const RESERVE: u32 = 64;
+
+/// How many built-in calls into script code may run one inside the
+/// other (each nests the interpreter on the Rust stack); deeper is a
+/// `RangeError`, like a full frame stack.
+const MAX_NATIVE_DEPTH: u32 = 400;
 /// The largest environment one `PushEnv` may make (verified bytecode can
 /// ask for 2^32 slots).
 pub const MAX_ENV_SLOTS: u32 = 1 << 16;
@@ -235,6 +240,9 @@ pub(crate) struct Intrinsics {
     /// `Function.prototype`: a host function that returns `undefined`,
     /// prototype `Object.prototype`.
     pub(crate) function_prototype: Global<Object>,
+    /// `Array.prototype`: an array, prototype `Object.prototype` (task
+    /// 1.12b; its methods come with 1.13f).
+    pub(crate) array_prototype: Global<Object>,
     pub(crate) length: Global<JsString>,
     pub(crate) name: Global<JsString>,
     pub(crate) prototype: Global<JsString>,
@@ -401,6 +409,7 @@ impl Vm {
                 interrupt: interrupt.as_ref(),
                 fp: 0,
                 tmpl: t,
+                depth: 0,
                 last_error: None,
                 terminating: false,
                 oom: false,
@@ -697,9 +706,17 @@ fn make_intrinsics(
         define_fixed(n, f, nm, e)?;
         Ok(n.nogc().global(f.get(n.nogc())))
     })?;
+    let ap = s.scope(|n| -> Result<Global<Object>, ()> {
+        let proto = n.root(object_prototype.get(n.nogc()));
+        let a = elements::new_array(n, tables, Some(proto))
+            .map_err(oom)?
+            .bind(n.nogc());
+        Ok(n.nogc().global(a))
+    })?;
     let mut intrinsics = Intrinsics {
         object_prototype,
         function_prototype: fp,
+        array_prototype: ap,
         length,
         name,
         prototype,
@@ -984,6 +1001,9 @@ pub(crate) struct Interp<'r, 's> {
     interrupt: &'r std::sync::atomic::AtomicBool,
     fp: u32,
     tmpl: u32,
+    /// How many built-in calls into script code ([`Interp::call_value`])
+    /// are running, one inside the other.
+    depth: u32,
     last_error: Option<ErrorKind>,
     terminating: bool,
     oom: bool,
@@ -1080,7 +1100,8 @@ impl Interp<'_, '_> {
             if let Flow::Throw = self.check_interrupt() {
                 return Err(Thrown);
             }
-            return builtins::call(self, b, this, args, Value::UNDEFINED).map(Called::Native);
+            return builtins::call(self, b, callee, this, args, Value::UNDEFINED)
+                .map(Called::Native);
         }
         Err(self.error(ErrorKind::NotCallable))
     }
@@ -1199,7 +1220,7 @@ impl Interp<'_, '_> {
     }
 
     /// The code units of string value `v`.
-    fn units(&self, v: Value) -> Option<Vec<u16>> {
+    pub(crate) fn units(&self, v: Value) -> Option<Vec<u16>> {
         units_of(self.s.nogc(), v)
     }
 
@@ -1588,6 +1609,15 @@ impl Interp<'_, '_> {
             Ok(()) => {}
             Err(Thrown) => return self.uncaught(),
         }
+        match self.run_loop() {
+            Ok(v) => Outcome::Returned(v),
+            Err(Thrown) => self.uncaught(),
+        }
+    }
+
+    /// Runs the current frame, an entry frame (no caller), until it
+    /// returns (`Ok`) or throws out of it (`Err`, the exception pending).
+    fn run_loop(&mut self) -> Completion {
         let mut pc = 0usize;
         // The running function's code; replaced whenever the frame changes.
         let mut code = self.code();
@@ -1643,7 +1673,7 @@ impl Interp<'_, '_> {
                 Flow::Return(v) => {
                     let caller = self.slot(CALLER_FP);
                     if caller == NO_CALLER {
-                        return Outcome::Returned(v);
+                        return Ok(v);
                     }
                     let call_pc = self.slot(CALL_PC) as usize;
                     let info = self.slot(RETURN_INFO);
@@ -1667,14 +1697,109 @@ impl Interp<'_, '_> {
                         pc = target;
                         code = self.code();
                     }
-                    None => return self.uncaught(),
+                    None => return Err(Thrown),
                 },
                 Flow::Call | Flow::Accessor => unreachable!("handled above"),
             }
         }
     }
 
-    fn uncaught(&mut self) -> Outcome {
+    /// Calls `callee` with `this` and `args` from a built-in (task 1.14,
+    /// D-111): a closure runs in a new entry frame above everything on
+    /// the frame stack (temporaries included) until it returns or
+    /// throws; a built-in or host function runs directly. Anything else
+    /// is a `TypeError`. Values the caller needs afterwards must be kept
+    /// reachable (in temporaries, [`Interp::push_temp`]): the callee can
+    /// allocate.
+    pub(crate) fn call_value(&mut self, callee: Value, this: Value, args: &[Value]) -> Completion {
+        if self.template_of(callee).is_some() {
+            return self.enter_frame(callee, this, args, false);
+        }
+        // A built-in can call a built-in that calls back (a `toString`
+        // that is `toLocaleString`): counted like a frame.
+        if self.depth >= MAX_NATIVE_DEPTH {
+            return Err(self.error(ErrorKind::StackOverflow));
+        }
+        self.depth += 1;
+        let called = self.call_host(callee, this, args);
+        self.depth -= 1;
+        match called? {
+            Called::Native(v) => Ok(v),
+            Called::Frame => unreachable!("host calls run without a frame"),
+        }
+    }
+
+    /// Runs closure `callee` in a new entry frame at the top of the frame
+    /// stack; `construct` makes a new object from it for `this` first.
+    fn enter_frame(
+        &mut self,
+        callee: Value,
+        this: Value,
+        args: &[Value],
+        construct: bool,
+    ) -> Completion {
+        let t = self.template_of(callee).expect("a closure");
+        let (fp, tmpl, top) = (self.fp, self.tmpl, self.stack.top.get());
+        if self.depth >= MAX_NATIVE_DEPTH || !self.fits(top, t, args.len() as u32) {
+            return Err(self.error(ErrorKind::StackOverflow));
+        }
+        if let Flow::Throw = self.check_interrupt() {
+            return Err(Thrown);
+        }
+        let this = if construct {
+            // Kept in a temporary while the frame is written.
+            let o = self.create_from_constructor(callee)?;
+            self.push_temp(o)?;
+            o
+        } else {
+            this
+        };
+        let frame = self.stack.top.get();
+        self.depth += 1;
+        let result = match self.push_frame(frame, callee, this, args, NO_CALLER, 0, 0) {
+            Ok(()) => {
+                if construct {
+                    self.stack.put(self.fp + NEW_TARGET, callee.to_bits());
+                }
+                self.run_loop()
+            }
+            Err(Thrown) => Err(Thrown),
+        };
+        self.depth -= 1;
+        self.fp = fp;
+        self.tmpl = tmpl;
+        self.stack.top.set(top);
+        match result {
+            // A constructor's non-object result: the new object.
+            Ok(v) if construct && !matches!(v.kind(), Kind::Object(_)) => Ok(this),
+            r => r,
+        }
+    }
+
+    /// Pushes `v` on the frame stack above everything else, where the
+    /// collector sees it, until [`Interp::pop_temps`]; its index.
+    pub(crate) fn push_temp(&mut self, v: Value) -> Result<u32, Thrown> {
+        let top = self.stack.top.get();
+        if u64::from(top) + u64::from(RESERVE) >= u64::from(self.stack.capacity()) {
+            return Err(self.error(ErrorKind::StackOverflow));
+        }
+        self.stack.put(top, v.to_bits());
+        self.stack.top.set(top + 1);
+        Ok(top)
+    }
+
+    /// The frame stack's top, to give to [`Interp::pop_temps`].
+    pub(crate) fn temps_mark(&self) -> u32 {
+        self.stack.top.get()
+    }
+
+    /// Drops the temporaries pushed since `mark`.
+    pub(crate) fn pop_temps(&mut self, mark: u32) {
+        debug_assert!(mark <= self.stack.top.get());
+        self.stack.top.set(mark);
+    }
+
+    pub(crate) fn uncaught(&mut self) -> Outcome {
         if self.oom {
             Outcome::OutOfMemory
         } else if self.terminating {
@@ -1790,7 +1915,7 @@ impl Interp<'_, '_> {
                     let args: Vec<Value> = (0..site.argc.0)
                         .map(|i| self.reg(Reg(site.args.0 + i)))
                         .collect();
-                    return builtins::call(self, b, Value::UNDEFINED, &args, callee)
+                    return builtins::call(self, b, callee, Value::UNDEFINED, &args, callee)
                         .map(Called::Native);
                 }
                 // Host functions, non-constructor built-ins and
@@ -2571,7 +2696,9 @@ fn missing_builtin(nogc: NoGc<'_>, base: Value, units: &[u16]) -> bool {
             .iter()
             .any(|n| n.encode_utf16().eq(units.iter().copied()))
     };
-    number::is_object_prototype_name(units)
+    // Object.prototype has its methods since 1.13a; the Annex B ones
+    // (`__proto__`, `__defineGetter__`, ...) are still missing.
+    (number::is_object_prototype_name(units) && units.starts_with(&[u16::from(b'_'); 2]))
         || (function_word(nogc, base).is_some() && is(&FUNCTION_PROTOTYPE_NAMES))
         // The `String` constructor's own properties come with 1.13e.
         || (builtin_of(nogc, base) == Some(Builtin::String) && is(&STRING_CONSTRUCTOR_NAMES))
