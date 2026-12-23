@@ -518,35 +518,68 @@ fn compile_fn(
         .iter()
         .position(|p| p.initializer.is_some())
         .unwrap_or(params.items.len()) as u32;
-    let mut param_syms = Vec::new();
-    for p in &params.items {
-        let BindingPattern::BindingIdentifier(id) = &p.pattern else {
-            return unsupported("destructuring parameters", p.span);
-        };
-        param_syms.push(symbol_of(id));
-    }
+    // A destructuring parameter (task 1.12c, D-126) has no symbol of its
+    // own: its argument register stays unnamed and its pattern is bound
+    // from it at entry.
+    let param_syms: Vec<Option<SymbolId>> = params
+        .items
+        .iter()
+        .map(|p| match &p.pattern {
+            BindingPattern::BindingIdentifier(id) => Some(symbol_of(id)),
+            _ => None,
+        })
+        .collect();
     // A rest parameter (task 1.12b, D-080) is an ordinary local after the
     // declared parameters, filled at entry; `params` and `length` don't
     // count it.
-    let rest = match &params.rest {
-        None => None,
-        Some(r) => match &r.rest.argument {
-            BindingPattern::BindingIdentifier(id) => Some((symbol_of(id), r.span)),
-            _ => return unsupported("destructuring parameters", r.span),
-        },
-    };
+    let rest = params.rest.as_ref().map(|r| (&r.rest.argument, r.span));
+    let has_patterns = param_syms.iter().any(Option::is_none)
+        || rest.is_some_and(|(p, _)| !matches!(p, BindingPattern::BindingIdentifier(_)));
+    // Every name the parameters bind, with its parameter's span.
+    let mut names: Vec<(SymbolId, oxc_span::Span)> = Vec::new();
+    for p in &params.items {
+        names.extend(
+            bound_identifiers(&p.pattern)
+                .iter()
+                .map(|id| (symbol_of(id), p.span)),
+        );
+    }
+    if let Some((p, span)) = rest {
+        names.extend(bound_identifiers(p).iter().map(|id| (symbol_of(id), span)));
+    }
     // With default values (D-046), parameters are initialized one by one,
     // left to right: a parameter an initializer may reach before its turn
     // (its own initializer or an earlier one, closures included) gets its
     // own binding with the TDZ marker; the others stay in their argument
-    // registers.
+    // registers. With destructuring parameters, every name the parameters
+    // bind is initialized in turn and starts in its TDZ.
     let has_defaults = length < count;
     let mut tdz = HashSet::new();
-    if has_defaults {
+    if has_patterns {
+        let mut closures = ClosureFinder { found: false };
+        closures.visit_formal_parameters(params);
+        if closures.found
+            && names
+                .iter()
+                .any(|&(sym, _)| !scoping.symbol_redeclarations(sym).is_empty())
+        {
+            // FunctionDeclarationInstantiation step 28: the body's `var`
+            // copy of a parameter a closure in the parameters sees.
+            return unsupported(
+                "a parameter redeclared in the body of a function with destructuring parameters and closures in them",
+                f.span,
+            );
+        }
+        tdz.extend(names.iter().map(|&(sym, _)| sym));
+        an.param_tdz.borrow_mut().extend(tdz.iter().copied());
+    } else if has_defaults {
         // The rest parameter comes last: every initializer runs before it
         // is bound.
-        let mut bound = param_syms.clone();
-        bound.extend(rest.map(|(sym, _)| sym));
+        let mut bound: Vec<SymbolId> = param_syms.iter().map(|s| s.expect("no patterns")).collect();
+        bound.extend(rest.map(|(p, _)| match p {
+            BindingPattern::BindingIdentifier(id) => symbol_of(id),
+            _ => unreachable!("no patterns"),
+        }));
         let span_of = |j: usize| match params.items.get(j) {
             Some(p) => p.span,
             None => rest.expect("past the declared parameters").1,
@@ -580,8 +613,8 @@ fn compile_fn(
         }
         an.param_tdz.borrow_mut().extend(tdz.iter().copied());
     }
-    for (i, &sym) in param_syms.iter().enumerate() {
-        if !tdz.contains(&sym) {
+    for (i, sym) in param_syms.iter().enumerate() {
+        if let Some(sym) = sym.filter(|sym| !tdz.contains(sym)) {
             g.locals.insert(sym, Reg(i as u32));
         }
     }
@@ -634,8 +667,10 @@ fn compile_fn(
             g.free(t);
         }
     }
-    if !has_defaults {
-        for (i, &sym) in param_syms.iter().enumerate() {
+    let one_by_one = has_defaults || has_patterns;
+    if !one_by_one {
+        for (i, sym) in param_syms.iter().enumerate() {
+            let sym = sym.expect("no patterns");
             if an.captured.contains(&sym) && !an.synth.mapped_params.contains_key(&sym) {
                 let slot = EnvSlot {
                     depth: 0,
@@ -651,13 +686,16 @@ fn compile_fn(
         g.init_binding(own, f.scope, t);
         g.free(t);
     }
-    if has_defaults {
-        g.init_params(&params.items, &param_syms, rest, &tdz)?;
+    if one_by_one {
+        g.init_params(&params.items, &param_syms, &names, &tdz)?;
     }
-    if let Some((sym, _)) = rest {
+    if let Some((p, _)) = rest {
         let t = g.temp()?;
         g.asm.create_rest(t);
-        g.init_binding(sym, f.scope, t);
+        match p {
+            BindingPattern::BindingIdentifier(id) => g.init_binding(symbol_of(id), f.scope, t),
+            _ => g.bind_pattern(p, t, BindKind::Init)?,
+        }
         g.free(t);
     }
     match f.body {
@@ -1043,15 +1081,14 @@ impl<'s> Gen<'s> {
     fn init_params(
         &mut self,
         items: &[FormalParameter<'_>],
-        syms: &[SymbolId],
-        rest: Option<(SymbolId, oxc_span::Span)>,
+        syms: &[Option<SymbolId>],
+        names: &[(SymbolId, oxc_span::Span)],
         tdz: &HashSet<SymbolId>,
     ) -> CResult<()> {
         if !tdz.is_empty() {
             let t = self.temp()?;
             self.asm.load_uninitialized(t);
-            let declared = items.iter().zip(syms).map(|(p, &sym)| (sym, p.span));
-            for (sym, span) in declared.chain(rest) {
+            for &(sym, span) in names {
                 if tdz.contains(&sym) {
                     match self.locate(sym, self.scope, span)? {
                         Loc::Reg(r) => self.asm.mov(r, t),
@@ -1064,10 +1101,11 @@ impl<'s> Gen<'s> {
             }
             self.free(t);
         }
-        for (i, (p, &sym)) in items.iter().zip(syms).enumerate() {
+        for (i, (p, sym)) in items.iter().zip(syms).enumerate() {
             // The argument register. Nothing reads it while the initializer
             // runs: a parameter its own initializer uses is in `tdz`, with
-            // its binding elsewhere.
+            // its binding elsewhere, and a destructuring parameter's
+            // register has no name.
             let arg = Reg(i as u32);
             if let Some(init) = &p.initializer {
                 let skip = self.asm.new_label();
@@ -1079,8 +1117,13 @@ impl<'s> Gen<'s> {
                 self.expr_to(init, arg)?;
                 self.asm.bind(skip);
             }
-            if tdz.contains(&sym) || self.an.captured.contains(&sym) {
-                self.init_binding(sym, self.scope, arg);
+            match *sym {
+                Some(sym) => {
+                    if tdz.contains(&sym) || self.an.captured.contains(&sym) {
+                        self.init_binding(sym, self.scope, arg);
+                    }
+                }
+                None => self.bind_pattern(&p.pattern, arg, BindKind::Init)?,
             }
         }
         Ok(())
@@ -3451,6 +3494,21 @@ impl<'a> Visit<'a> for ParamRefs<'_, '_> {
         self.closures += 1;
         walk::walk_arrow_function_expression(self, it);
         self.closures -= 1;
+    }
+}
+
+/// Whether a function or arrow appears (destructuring parameters).
+struct ClosureFinder {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for ClosureFinder {
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {
+        self.found = true;
+    }
+
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {
+        self.found = true;
     }
 }
 
