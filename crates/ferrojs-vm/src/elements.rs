@@ -108,6 +108,49 @@ fn alloc_dense(s: &mut Scope<'_>, cap: u32) -> Result<Unbound<Elements>, AllocEr
     Ok(e.unbind())
 }
 
+/// A dense store of `cap` holes (a mapped arguments object's parameter
+/// map, task 1.12d).
+pub(crate) fn new_holes(s: &mut Scope<'_>, cap: u32) -> Result<Unbound<Elements>, AllocError> {
+    alloc_dense(s, cap)
+}
+
+/// Slot `i` of dense store `e`, as raw bits (a hole is the uninitialized
+/// marker); `None` past its capacity or for a sparse store.
+pub(crate) fn dense_bits(nogc: NoGc<'_>, e: Gc<'_, Elements>, i: u32) -> Option<u64> {
+    (!is_sparse(nogc, e) && i < cap_of(nogc, e)).then(|| nogc.read_u64(e, DATA + 8 * i))
+}
+
+/// Writes `v` into slot `i` of dense store `e` (which must have it).
+pub(crate) fn write_dense(nogc: NoGc<'_>, e: Gc<'_, Elements>, i: u32, v: Value) {
+    debug_assert!(dense_bits(nogc, e, i).is_some(), "slot out of range");
+    let bits = v.to_bits();
+    let referent = crate::value_ref(bits).and_then(|r| nogc.handle::<()>(r));
+    nogc.write_value_bits(e, DATA + 8 * i, bits, referent);
+}
+
+/// Overwrites the own element at `index` of `o` in place if it exists:
+/// no allocation. Returns whether it did.
+pub(crate) fn overwrite_own(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32, v: Value) -> bool {
+    let Some(e) = store(nogc, o) else {
+        return false;
+    };
+    let bits = v.to_bits();
+    let referent = crate::value_ref(bits).and_then(|r| nogc.handle::<()>(r));
+    let at = if is_sparse(nogc, e) {
+        match sparse_find(nogc, e, index) {
+            Some(i) => DATA + ENTRY * i + 8,
+            None => return false,
+        }
+    } else {
+        if index >= cap_of(nogc, e) || nogc.read_u64(e, DATA + 8 * index) == hole() {
+            return false;
+        }
+        DATA + 8 * index
+    };
+    nogc.write_value_bits(e, at, bits, referent);
+    true
+}
+
 /// The own element at `index`, if present.
 pub fn get_own(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> Option<Value> {
     let e = store(nogc, o)?;
@@ -295,6 +338,11 @@ fn regrow(
 /// \[\[Delete\]\] for an index: removes the element (elements are
 /// configurable). Doesn't change an array's length.
 pub fn delete(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> bool {
+    if nogc.read_u64(o, 0) & object::ARGS_MAP != 0 {
+        // A mapped arguments object stops aliasing the parameter (task
+        // 1.12d, D-095).
+        crate::arguments::unmap(nogc, o, index);
+    }
     let Some(e) = store(nogc, o) else {
         return true;
     };

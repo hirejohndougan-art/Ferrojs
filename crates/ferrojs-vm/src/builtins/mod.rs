@@ -49,9 +49,11 @@ pub(crate) enum Builtin {
     UriError,
     ErrorToString,
     String,
+    /// %ThrowTypeError% (§10.2.4.1), task 1.12d.
+    ThrowTypeError,
 }
 
-const BUILTINS: [Builtin; 9] = [
+const BUILTINS: [Builtin; 10] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -61,6 +63,7 @@ const BUILTINS: [Builtin; 9] = [
     Builtin::UriError,
     Builtin::ErrorToString,
     Builtin::String,
+    Builtin::ThrowTypeError,
 ];
 
 impl Builtin {
@@ -75,7 +78,7 @@ impl Builtin {
     /// Whether `new` may call it (ECMA-262 §10.3: built-in functions that
     /// aren't constructors have no \[\[Construct\]\]).
     pub(crate) fn is_constructor(self) -> bool {
-        !matches!(self, Builtin::ErrorToString)
+        !matches!(self, Builtin::ErrorToString | Builtin::ThrowTypeError)
     }
 
     /// The error type of an error constructor.
@@ -159,6 +162,10 @@ pub(crate) fn describe(k: ErrorKind) -> (ErrorType, &'static str) {
             ErrorType::Type,
             "the right side of 'instanceof' is not callable or has no object prototype",
         ),
+        ErrorKind::RestrictedProperty => (
+            ErrorType::Type,
+            "'callee' can't be used on this arguments object",
+        ),
     }
 }
 
@@ -182,6 +189,8 @@ pub(crate) fn call(
     match b {
         Builtin::ErrorToString => error::to_string(it, this),
         Builtin::String => string::call(it, args, new_target),
+        // %ThrowTypeError% (§10.2.4.1): step 1.
+        Builtin::ThrowTypeError => Err(it.error(ErrorKind::RestrictedProperty)),
         _ => {
             let ty = b.error_type().expect("the rest are error constructors");
             error::construct(it, ty, args, new_target)
@@ -296,7 +305,30 @@ pub(crate) fn make_intrinsics(
             prototype,
         });
     }
+    intr.throw_type_error = Some(make_throw_type_error(s, tables, intr)?);
     Ok(())
+}
+
+/// %ThrowTypeError% (§10.2.4.1): a built-in that throws a `TypeError`,
+/// with `length` 0 and `name` "" (neither writable, enumerable nor
+/// configurable), not extensible. Task 1.12d.
+fn make_throw_type_error(
+    s: &mut Scope<'_>,
+    tables: &mut Tables,
+    intr: &Intrinsics,
+) -> Result<Global<Object>, ()> {
+    let f = new_builtin(s, tables, intr, Builtin::ThrowTypeError, "", 0, None)?;
+    define_value(s, tables, &f, "length", Value::from_i32(0), Attrs(0))?;
+    let empty = crate::string::atom(s, tables, "")
+        .map_err(|_| ())?
+        .bind(s.nogc());
+    let empty = Value::string(HeapRef(empty.offset()));
+    define_value(s, tables, &f, "name", empty, Attrs(0))?;
+    s.scope(|n| {
+        let o = n.root(f.get(n.nogc()));
+        object::prevent_extensions(n, o).map_err(|_| ())
+    })?;
+    Ok(f)
 }
 
 /// Installs the built-in globals on the new global object `global`: the

@@ -177,6 +177,9 @@ pub enum ErrorKind {
     /// `TypeError`: the right side of `instanceof` isn't callable, or its
     /// `prototype` isn't an object.
     BadInstanceOf,
+    /// `TypeError`: %ThrowTypeError% ran: a strict or unmapped arguments
+    /// object's `callee` was read or written (task 1.12d).
+    RestrictedProperty,
 }
 
 /// What a global declaration creates (GlobalDeclarationInstantiation).
@@ -300,6 +303,16 @@ pub trait OpCtx {
     fn new_target(&self) -> Value;
     /// `this` in a sloppy function (see `LoadThisSloppy`).
     fn rt_sloppy_this(&mut self) -> Completion;
+    /// The global object (see `LoadGlobalThis`).
+    fn global_this(&self) -> Value;
+    /// A new arguments object for the running function, mapped or not
+    /// (see `CreateMappedArguments`).
+    fn rt_create_arguments(&mut self, mapped: bool) -> Completion;
+    /// Reads parameter `index` through mapped arguments object `args`.
+    fn rt_load_mapped_param(&mut self, args: Value, index: Count) -> Completion;
+    /// Writes parameter `index` through mapped arguments object `args`.
+    fn rt_store_mapped_param(&mut self, args: Value, index: Count, v: Value)
+        -> Result<(), Thrown>;
     /// `a instanceof b`.
     fn rt_instance_of(&mut self, a: Value, b: Value) -> Completion;
     /// Reads the global name `name` (a string constant): a global lexical

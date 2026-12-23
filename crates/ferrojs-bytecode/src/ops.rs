@@ -660,6 +660,62 @@ define_ops! {
             cx.complete(dst, c)
         }
 
+    // The arguments object and top-level `this` (task 1.12d, D-095).
+
+    /// `dst = ` the global object: `this` at a script's top level and in
+    /// arrow functions outside every other function.
+    LoadGlobalThis(load_global_this) { dst: Reg }
+        flags()
+        handler(cx) {
+            let v = cx.global_this();
+            cx.set(dst, v);
+            Flow::Next
+        }
+
+    /// `dst = ` a new unmapped arguments object of the running function
+    /// (CreateUnmappedArgumentsObject): strict functions and functions
+    /// with non-simple parameter lists.
+    CreateUnmappedArguments(create_unmapped_arguments) { dst: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let c = cx.rt_create_arguments(false);
+            cx.complete(dst, c)
+        }
+
+    /// `dst = ` a new mapped arguments object of the running function
+    /// (CreateMappedArgumentsObject): sloppy functions with simple,
+    /// distinct parameters. Its first min(argc, parameter count) elements
+    /// alias the parameters, which the function then reads and writes
+    /// with `LoadMappedParam` and `StoreMappedParam`.
+    CreateMappedArguments(create_mapped_arguments) { dst: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let c = cx.rt_create_arguments(true);
+            cx.complete(dst, c)
+        }
+
+    /// `dst = ` parameter `index` of a function whose mapped arguments
+    /// object is in `args`.
+    LoadMappedParam(load_mapped_param) { dst: Reg, args: Reg, index: Count }
+        flags(may_throw)
+        handler(cx) {
+            let a = cx.reg(args);
+            let c = cx.rt_load_mapped_param(a, index);
+            cx.complete(dst, c)
+        }
+
+    /// Parameter `index` ` = src`, for a function whose mapped arguments
+    /// object is in `args`.
+    StoreMappedParam(store_mapped_param) { args: Reg, index: Count, src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (a, v) = (cx.reg(args), cx.reg(src));
+            match cx.rt_store_mapped_param(a, index, v) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
     /// `dst = ` the global name `constants[name]`.
     LoadName(load_name) { dst: Reg, name: Const }
         flags(may_throw, may_gc)

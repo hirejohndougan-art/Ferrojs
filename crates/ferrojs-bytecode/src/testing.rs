@@ -468,6 +468,20 @@ impl OpCtx for ToyCtx {
             _ => self.fail(),
         }
     }
+    fn global_this(&self) -> Value {
+        // No global object in the toy.
+        Value::UNDEFINED
+    }
+    fn rt_create_arguments(&mut self, _: bool) -> Completion {
+        // No arguments objects in the toy: refuse cleanly.
+        self.fail()
+    }
+    fn rt_load_mapped_param(&mut self, _: Value, _: Count) -> Completion {
+        self.fail()
+    }
+    fn rt_store_mapped_param(&mut self, _: Value, _: Count, _: Value) -> Result<(), Thrown> {
+        self.fail()
+    }
     fn rt_instance_of(&mut self, _: Value, _: Value) -> Completion {
         // Toy functions have no `prototype`: refuse cleanly.
         self.fail()

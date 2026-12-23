@@ -42,6 +42,7 @@ use ferrojs_core::heap::HeapOptions;
 use ferrojs_core::{Cage, CageError, Gc, Heap, NoGc, Trace};
 use ferrojs_value::{Kind, Value};
 
+mod arguments;
 pub(crate) mod builtins;
 pub mod elements;
 pub mod host;
@@ -166,7 +167,7 @@ impl Trace for Tracer {
                 edges.push(cage.read_u32(cell + object::ELEMENTS));
                 edges.push(cage.read_u32(cell + object::SLOTS));
                 let inline = object::inline_count(header);
-                let function = header & (object::CLOSURE | object::HOST) != 0;
+                let function = header & (object::CLOSURE | object::HOST | object::ARGS_MAP) != 0;
                 let end = object::INLINE + 8 * inline;
                 assert!(
                     end + if function { 8 } else { 0 } <= size,
@@ -178,6 +179,10 @@ impl Trace for Tracer {
                 if header & object::CLOSURE != 0 {
                     // The closure's environment (D-057).
                     edges.push(cage.read_u32(cell + end + 4));
+                }
+                if header & object::ARGS_MAP != 0 {
+                    // A mapped arguments object's parameter map (D-095).
+                    edges.push(cage.read_u32(cell + end));
                 }
             }
             CellKind::Dict => {

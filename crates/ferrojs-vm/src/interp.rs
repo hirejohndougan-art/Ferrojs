@@ -245,6 +245,8 @@ pub(crate) struct Intrinsics {
     /// The constructor and prototype of each error type, by
     /// [`ErrorType`] (task 1.10c).
     pub(crate) errors: Vec<ErrorIntrinsics>,
+    /// %ThrowTypeError% (task 1.12d); made with the error intrinsics.
+    pub(crate) throw_type_error: Option<Global<Object>>,
 }
 
 /// One error type's intrinsics: `%NativeError%` and
@@ -708,6 +710,7 @@ fn make_intrinsics(
         cause,
         to_string,
         errors: Vec::new(),
+        throw_type_error: None,
     };
     builtins::make_intrinsics(s, tables, &mut intrinsics)?;
     // Only once everything exists: a failed attempt leaves no dead entry.
@@ -1021,6 +1024,25 @@ impl Interp<'_, '_> {
     /// The running function's code.
     fn code(&self) -> Rc<[u8]> {
         self.template().code.clone()
+    }
+
+    /// The running function's callee, the arguments it was passed and
+    /// its parameter count (for its arguments object, task 1.12d): right
+    /// only before it writes a parameter register.
+    pub(crate) fn frame_arguments(&self) -> (Value, Vec<Value>, u32) {
+        let t = self.template();
+        let argc = self.slot(ARGC) as u32;
+        let value = |slot| Value::from_bits_checked(self.slot(slot)).unwrap_or(Value::UNDEFINED);
+        let args = (0..argc)
+            .map(|i| {
+                if i < t.params {
+                    value(HEADER + i)
+                } else {
+                    value(HEADER + t.limits.registers + (i - t.params))
+                }
+            })
+            .collect();
+        (value(CALLEE), args, t.params)
     }
 
     /// The end of the current frame: registers, then extra arguments.
@@ -2097,6 +2119,18 @@ impl OpCtx for Interp<'_, '_> {
             // ToObject of a primitive needs the wrapper objects (1.13).
             _ => self.fail(),
         }
+    }
+    fn global_this(&self) -> Value {
+        Value::object(HeapRef(self.globals.object.get(self.s.nogc()).offset()))
+    }
+    fn rt_create_arguments(&mut self, mapped: bool) -> Completion {
+        self.create_arguments(mapped)
+    }
+    fn rt_load_mapped_param(&mut self, args: Value, index: Count) -> Completion {
+        self.load_mapped_param(args, index.0)
+    }
+    fn rt_store_mapped_param(&mut self, args: Value, index: Count, v: Value) -> Result<(), Thrown> {
+        self.store_mapped_param(args, index.0, v)
     }
     fn rt_instance_of(&mut self, v: Value, target: Value) -> Completion {
         // InstanceofOperator: no Symbol.hasInstance yet, so every function

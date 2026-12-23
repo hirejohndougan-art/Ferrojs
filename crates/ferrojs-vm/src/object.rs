@@ -13,11 +13,14 @@
 //!
 //! Header flags: bit 8 marks an array (`elements::ARRAY`), bit 9 a
 //! closure ([`CLOSURE`]), bit 10 a host function ([`HOST`]), bit 11 an
-//! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c). Functions are
+//! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c), bit 12 a
+//! mapped arguments object ([`ARGS_MAP`], task 1.12d). Functions are
 //! ordinary objects with one extra 8-byte internal word after the inline
 //! slots (task 1.10a, D-057): a closure's holds its template index (low
 //! half) and its environment cell (high half, 0 for none, traced); a host
-//! function's holds its index in the host function table.
+//! function's holds its index in the host function table. A mapped
+//! arguments object has the same internal word; its low half refers to
+//! the parameter map, an elements cell (`crate::arguments`).
 //!
 //! A property's slot index comes from the shape; slots below N are
 //! inline, the rest live in the out-of-line `Slots` cell (header: kind |
@@ -172,6 +175,10 @@ pub const HOST: u64 = 1 << 10;
 /// Header flag of an object with an \[\[ErrorData\]\] internal slot (made
 /// by the `Error` constructors or thrown by the engine; task 1.10c).
 pub const ERROR_DATA: u64 = 1 << 11;
+/// Header flag of a mapped arguments object (task 1.12d, D-095): it has
+/// an internal word after its inline slots, like a function, whose low
+/// half is its parameter map (traced).
+pub const ARGS_MAP: u64 = 1 << 12;
 
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
@@ -211,7 +218,8 @@ pub fn new_object(
 }
 
 /// Allocates a function object of class `class` ([`CLOSURE`] or
-/// [`HOST`]) with prototype `proto` and `inline` inline slots, its
+/// [`HOST`]), or a mapped arguments object ([`ARGS_MAP`]), with prototype
+/// `proto` and `inline` inline slots, its
 /// internal word zero. The caller fills the internal word
 /// ([`internal_word`]) before the next allocation.
 pub fn new_function_object(
@@ -221,7 +229,7 @@ pub fn new_function_object(
     inline: u32,
     class: u64,
 ) -> Result<Unbound<Object>, AllocError> {
-    debug_assert!(class == CLOSURE || class == HOST);
+    debug_assert!(class == CLOSURE || class == HOST || class == ARGS_MAP);
     let inline = inline.min(MAX_INLINE);
     let root = shape::root_shape(s, t, Some(proto), inline)?.bind(s.nogc());
     let root = s.root(root);
@@ -242,10 +250,14 @@ pub fn new_function_object(
     Ok(o.unbind())
 }
 
-/// Offset of function object `o`'s internal word.
+/// Offset of function object `o`'s internal word (or a mapped arguments
+/// object's).
 pub fn internal_word(nogc: NoGc<'_>, o: Gc<'_, Object>) -> u32 {
     let h = header(nogc, o);
-    debug_assert!(h & (CLOSURE | HOST) != 0, "not a function object");
+    debug_assert!(
+        h & (CLOSURE | HOST | ARGS_MAP) != 0,
+        "not a function or mapped arguments object"
+    );
     INLINE + 8 * inline_count(h)
 }
 
