@@ -164,7 +164,7 @@ fn check_string(text: &str) {
     let canonical =
         !text.is_empty() && to_js_string(got) == text && got.fract() == 0.0 && got >= 0.0;
     let want_index =
-        (canonical && got <= f64::from(MAX_ARRAY_INDEX) && text != "-0").then(|| got as u32);
+        (canonical && got <= f64::from(MAX_ARRAY_INDEX) && text != "-0").then_some(got as u32);
     assert_eq!(
         array_index_of_units(&units),
         want_index,
