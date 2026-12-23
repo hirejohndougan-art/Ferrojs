@@ -211,7 +211,7 @@ fn compile_whole_script(parsed: &Parsed<'_>) -> CResult<CompiledFunction> {
     let scoping = parsed.semantic.scoping();
     let mut an = Analysis::new(scoping, scope, Some(scope));
     an.call_targets = parsed.call_targets.clone();
-    an.find_synthetic(|v| v.visit_program(&parsed.program));
+    an.find_synthetic(|v| v.visit_program(parsed.program));
     let mut g = Gen::new(&an, scope);
     g.claim_locals(0);
     let body = &parsed.program.body;
