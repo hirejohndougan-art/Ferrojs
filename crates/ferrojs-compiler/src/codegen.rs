@@ -43,6 +43,7 @@ use oxc_ast_visit::{walk, Visit};
 use oxc_semantic::{ScopeFlags, ScopeId, Scoping, SymbolFlags, SymbolId};
 use oxc_span::GetSpan;
 
+use crate::synthetic::{FnSynth, Synthetic};
 use crate::{parse, Allocator, Goal, Parsed, SyntaxError};
 
 /// One compiled function: its bytecode and what the frame and the
@@ -168,6 +169,7 @@ pub fn compile_function<'a>(parsed: &Parsed<'a>, func: &Function<'a>) -> CResult
         let f = FnLike::function(func)?;
         let mut an = Analysis::new(scoping, f.scope, global_scope(parsed));
         an.call_targets = parsed.call_targets.clone();
+        an.find_synthetic(|v| v.visit_function(func, ScopeFlags::Function));
         compile_fn(&an, &f, None)
     };
     compile().map_err(|e| original_offsets(parsed, e))
@@ -209,6 +211,7 @@ fn compile_whole_script(parsed: &Parsed<'_>) -> CResult<CompiledFunction> {
     let scoping = parsed.semantic.scoping();
     let mut an = Analysis::new(scoping, scope, Some(scope));
     an.call_targets = parsed.call_targets.clone();
+    an.find_synthetic(|v| v.visit_program(&parsed.program));
     let mut g = Gen::new(&an, scope);
     g.claim_locals(0);
     let body = &parsed.program.body;
@@ -286,6 +289,8 @@ struct Analysis<'s> {
     /// initialized (D-046): every use checks the TDZ marker. Filled in by
     /// each function before its nested functions are compiled.
     param_tdz: RefCell<HashSet<SymbolId>>,
+    /// `arguments` and lexical `this` (task 1.12d, D-095).
+    synth: Synthetic,
 }
 
 impl<'s> Analysis<'s> {
@@ -322,7 +327,27 @@ impl<'s> Analysis<'s> {
             global,
             call_targets: Vec::new(),
             param_tdz: RefCell::new(HashSet::new()),
+            synth: Synthetic::default(),
         }
+    }
+
+    /// Finds the functions' arguments objects and lexical `this` with an
+    /// AST walk (`visit` starts it).
+    fn find_synthetic(&mut self, visit: impl FnOnce(&mut crate::synthetic::Finder<'_>)) {
+        let slots = |s: ScopeId| self.env_slots.get(&s).map_or(0, |v| v.len() as u32);
+        let synth = Synthetic::find(self.scoping, visit, &self.captured, slots);
+        self.synth = synth;
+    }
+
+    /// The implicit bindings of non-arrow function `scope`.
+    fn fn_synth(&self, scope: ScopeId) -> Option<&FnSynth> {
+        self.synth.fns.get(&scope)
+    }
+
+    /// Slots of `scope`'s environment: captured symbols, then implicit
+    /// bindings.
+    fn env_len(&self, scope: ScopeId) -> usize {
+        self.env_slots.get(&scope).map_or(0, Vec::len) + self.synth.extra_slots(scope) as usize
     }
 
     /// Is `scope` the root function's scope or inside it?
@@ -339,7 +364,7 @@ impl<'s> Analysis<'s> {
     }
 
     fn has_env(&self, scope: ScopeId) -> bool {
-        self.env_slots.contains_key(&scope)
+        self.env_slots.contains_key(&scope) || self.synth.extra_slots(scope) > 0
     }
 }
 
@@ -471,6 +496,14 @@ fn compile_fn(
     // enclosing function's: later.
     g.this_ok = !f.arrow;
     g.strict_this = scoping.scope_flags(f.scope).is_strict_mode();
+    if f.arrow {
+        g.lexical_this = enclosing_function(scoping, f.scope);
+    }
+    let synth = if f.arrow {
+        None
+    } else {
+        an.fn_synth(f.scope).cloned()
+    };
 
     // Parameters first, in order: r0..rP. A repeated name (sloppy mode)
     // binds the last parameter with that name.
@@ -542,13 +575,57 @@ fn compile_fn(
     }
     g.find_early_references(f.body);
 
+    // The arguments object comes first (task 1.12d, D-095): it copies the
+    // arguments from the parameter registers before anything writes them.
+    if !f.arrow {
+        let named = scoping
+            .iter_bindings_in(f.scope)
+            .find(|&b| scoping.symbol_ident(b).as_str() == "arguments");
+        if let Some(sym) = named {
+            if !param_syms.contains(&sym)
+                && !scoping.symbol_flags(sym).intersects(SymbolFlags::Function)
+                && scoping.symbol_flags(sym).is_function_scoped_declaration()
+            {
+                return unsupported("a `var` named arguments", f.span);
+            }
+        }
+    }
+    if let Some(info) = synth.as_ref().filter(|i| i.uses_args) {
+        if info.mapped && info.duplicate_params {
+            return unsupported("the arguments object with repeated parameter names", f.span);
+        }
+        let r = g.temp()?;
+        g.args_reg = Some(r);
+        if info.mapped {
+            g.asm.create_mapped_arguments(r);
+        } else {
+            g.asm.create_unmapped_arguments(r);
+        }
+    }
+
     // Entry: the function's environment, captured parameters copied in
     // (the last one wins for repeated names), the TDZ marker in lexical
     // bindings, the function's own name, then hoisted declarations.
     let fn_scope_pushed = g.enter_scope(f.scope)?;
+    if let Some(info) = &synth {
+        if let (Some(slot), Some(r)) = (info.args_slot, g.args_reg) {
+            g.asm.store_env(EnvSlot { depth: 0, slot }, r);
+        }
+        if let Some(slot) = info.this_slot {
+            // Arrows use this function's `this`, bound once here.
+            let t = g.temp()?;
+            if g.strict_this {
+                g.asm.load_this(t);
+            } else {
+                g.asm.load_this_sloppy(t);
+            }
+            g.asm.store_env(EnvSlot { depth: 0, slot }, t);
+            g.free(t);
+        }
+    }
     if !has_defaults {
         for (i, &sym) in param_syms.iter().enumerate() {
-            if an.captured.contains(&sym) {
+            if an.captured.contains(&sym) && !an.synth.mapped_params.contains_key(&sym) {
                 let slot = EnvSlot {
                     depth: 0,
                     slot: an.slot_of[&sym],
@@ -590,6 +667,20 @@ fn compile_fn(
     )?;
     compiled.constructor = f.constructor;
     Ok(compiled)
+}
+
+/// The nearest non-arrow function around `scope` (`None` at the top
+/// level): whose `this` an arrow function in `scope` uses.
+fn enclosing_function(scoping: &Scoping, scope: ScopeId) -> Option<ScopeId> {
+    let mut s = scoping.scope_parent_id(scope);
+    while let Some(scope) = s {
+        let flags = scoping.scope_flags(scope);
+        if flags.contains(ScopeFlags::Function) && !flags.contains(ScopeFlags::Arrow) {
+            return Some(scope);
+        }
+        s = scoping.scope_parent_id(scope);
+    }
+    None
 }
 
 fn symbol_of(id: &BindingIdentifier<'_>) -> SymbolId {
@@ -636,6 +727,12 @@ const K_JUMPS: i32 = 3;
 enum Loc {
     Reg(Reg),
     Env(EnvSlot),
+    /// Parameter `index` of the function with scope `func`, whose
+    /// arguments object is mapped (task 1.12d, D-095).
+    Mapped {
+        func: ScopeId,
+        index: u32,
+    },
     /// A global, by name (D-042): a script's top-level binding, or an
     /// undeclared name. `lexical` for a top-level `let`/`const`.
     Global {
@@ -670,7 +767,9 @@ impl Target {
     /// A plain register store with no checks.
     fn simple_reg(&self) -> Option<Reg> {
         match self.loc {
-            Loc::Reg(r) if !self.tdz && self.mode == WriteMode::Normal => Some(r),
+            Loc::Reg(r) if !self.tdz && self.mode == WriteMode::Normal && self.sym.is_some() => {
+                Some(r)
+            }
             _ => None,
         }
     }
@@ -720,13 +819,20 @@ struct Gen<'s> {
     /// Whether any scope of this function has an environment (then `try`
     /// saves and restores the current one).
     uses_envs: bool,
+    /// The register holding this function's arguments object, if it has
+    /// one (task 1.12d).
+    args_reg: Option<Reg>,
+    /// Arrows: the non-arrow function whose `this` they use (`None` at
+    /// the top level: the global object).
+    lexical_this: Option<ScopeId>,
 }
 
 const MAX_OPERAND: u32 = i32::MAX as u32;
 
 impl<'s> Gen<'s> {
     fn new(an: &'s Analysis<'s>, scope: ScopeId) -> Gen<'s> {
-        let uses_envs = an.env_slots.keys().any(|&s| owner(an.scoping, s) == scope);
+        let uses_envs = an.env_slots.keys().any(|&s| owner(an.scoping, s) == scope)
+            || an.synth.extra_slots(scope) > 0;
         Gen {
             an,
             scoping: an.scoping,
@@ -754,6 +860,8 @@ impl<'s> Gen<'s> {
             strict_this: true,
             no_tail: 0,
             uses_envs,
+            args_reg: None,
+            lexical_this: None,
         }
     }
 
@@ -828,11 +936,12 @@ impl<'s> Gen<'s> {
     /// Enters `scope`'s environment if it has one: pushes it and puts the
     /// TDZ marker in its lexical bindings. Returns whether it pushed.
     fn enter_scope(&mut self, scope: ScopeId) -> CResult<bool> {
-        let Some(slots) = self.an.env_slots.get(&scope) else {
+        if !self.an.has_env(scope) {
             return Ok(false);
-        };
-        let n = u32::try_from(slots.len())
+        }
+        let n = u32::try_from(self.an.env_len(scope))
             .map_err(|_| CompileError::TooLarge("environment slots".into()))?;
+        let slots: &[SymbolId] = self.an.env_slots.get(&scope).map_or(&[], Vec::as_slice);
         self.asm.push_env(Count(n));
         self.scope_stack.push(scope);
         let lexical: Vec<u32> = slots
@@ -928,7 +1037,9 @@ impl<'s> Gen<'s> {
                     match self.locate(*sym, self.scope, p.span)? {
                         Loc::Reg(r) => self.asm.mov(r, t),
                         Loc::Env(slot) => self.asm.store_env(slot, t),
-                        Loc::Global { .. } => unreachable!("parameters are not globals"),
+                        Loc::Global { .. } | Loc::Mapped { .. } => {
+                            unreachable!("parameters with defaults are registers or slots")
+                        }
                     }
                 }
             }
@@ -1105,6 +1216,9 @@ impl<'s> Gen<'s> {
 
     /// Where `sym` lives, seen from code in scope `from`.
     fn locate(&mut self, sym: SymbolId, from: ScopeId, span: oxc_span::Span) -> CResult<Loc> {
+        if let Some(&(func, index)) = self.an.synth.mapped_params.get(&sym) {
+            return Ok(Loc::Mapped { func, index });
+        }
         if Some(self.scoping.symbol_scope_id(sym)) == self.an.global {
             let name = self.scoping.symbol_ident(sym).as_str().to_owned();
             let lexical = is_lexical(self.scoping.symbol_flags(sym));
@@ -1120,6 +1234,19 @@ impl<'s> Gen<'s> {
             };
         }
         let home = self.scoping.symbol_scope_id(sym);
+        let slot = self.an.slot_of[&sym];
+        Ok(Loc::Env(self.env_slot_in(home, slot, from, span)?))
+    }
+
+    /// Slot `slot` of scope `home`'s environment, seen from code in scope
+    /// `from`.
+    fn env_slot_in(
+        &self,
+        home: ScopeId,
+        slot: u32,
+        from: ScopeId,
+        span: oxc_span::Span,
+    ) -> CResult<EnvSlot> {
         if !self.an.in_root(home) {
             return unsupported("a binding outside the compiled function", span);
         }
@@ -1150,10 +1277,111 @@ impl<'s> Gen<'s> {
         if in_this_function && !self.scope_stack.contains(&home) {
             return unsupported("a scope this compiler doesn't enter", span);
         }
-        Ok(Loc::Env(EnvSlot {
-            depth,
-            slot: self.an.slot_of[&sym],
-        }))
+        Ok(EnvSlot { depth, slot })
+    }
+
+    /// The innermost scope of this function whose environment is entered
+    /// (where code being compiled now runs, as far as environment depths
+    /// go).
+    fn current_scope(&self) -> ScopeId {
+        self.scope_stack.last().copied().unwrap_or(self.scope)
+    }
+
+    /// The non-arrow function whose `arguments` the reference `id` means,
+    /// if it is an unresolved `arguments` inside one.
+    fn arguments_owner(&self, id: &IdentifierReference<'_>) -> Option<ScopeId> {
+        if id.name != "arguments" || self.resolve(id).is_some() {
+            return None;
+        }
+        let mut s = Some(self.reference_scope(id));
+        while let Some(scope) = s {
+            let flags = self.scoping.scope_flags(scope);
+            if flags.contains(ScopeFlags::Function) && !flags.contains(ScopeFlags::Arrow) {
+                return Some(scope);
+            }
+            s = self.scoping.scope_parent_id(scope);
+        }
+        None
+    }
+
+    /// Where the arguments object of function `func` is, seen from scope
+    /// `from`: its register in `func` itself, else its environment slot.
+    fn arguments_loc(&self, func: ScopeId, from: ScopeId, span: oxc_span::Span) -> CResult<Loc> {
+        let Some(info) = self.an.fn_synth(func).filter(|i| i.uses_args) else {
+            return unsupported("the arguments object of an outer function", span);
+        };
+        if func == self.scope {
+            if let (Some(r), None) = (self.args_reg, info.args_slot) {
+                return Ok(Loc::Reg(r));
+            }
+        }
+        match info.args_slot {
+            Some(slot) => Ok(Loc::Env(self.env_slot_in(func, slot, from, span)?)),
+            None => unsupported("the arguments object of an outer function", span),
+        }
+    }
+
+    /// The binding `arguments` refers to at `id`, if it is a function's
+    /// arguments object.
+    fn arguments_binding(&self, id: &IdentifierReference<'_>) -> CResult<Option<Loc>> {
+        match self.arguments_owner(id) {
+            Some(func) => Ok(Some(self.arguments_loc(func, self.reference_scope(id), id.span)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The arguments object a mapped parameter of `func` is read and
+    /// written through, in a register.
+    fn mapped_args(&mut self, func: ScopeId) -> CResult<Operand> {
+        if func == self.scope {
+            if let Some(r) = self.args_reg {
+                return Ok(Operand {
+                    reg: r,
+                    temp: false,
+                });
+            }
+        }
+        let from = self.current_scope();
+        match self.arguments_loc(func, from, oxc_span::Span::default())? {
+            Loc::Env(slot) => {
+                let t = self.temp()?;
+                self.asm.load_env(t, slot);
+                Ok(Operand { reg: t, temp: true })
+            }
+            _ => unreachable!("an outer function's arguments object is in its environment"),
+        }
+    }
+
+    /// Reads mapped parameter `index` of `func` into `dst`.
+    fn load_mapped(&mut self, func: ScopeId, index: u32, dst: Reg) -> CResult<()> {
+        let a = self.mapped_args(func)?;
+        self.asm.load_mapped_param(dst, a.reg, Count(index));
+        self.release(a);
+        Ok(())
+    }
+
+    /// `this` in an arrow function or at the top level (task 1.12d): the
+    /// enclosing function's, from its environment, or the global object.
+    fn lexical_this(&mut self, dst: Reg, span: oxc_span::Span) -> CResult<()> {
+        let Some(func) = self.lexical_this else {
+            self.asm.load_global_this(dst);
+            return Ok(());
+        };
+        let Some(slot) = self.an.fn_synth(func).and_then(|i| i.this_slot) else {
+            return unsupported("`this` of an outer function", span);
+        };
+        let from = self.current_scope();
+        let slot = self.env_slot_in(func, slot, from, span)?;
+        self.asm.load_env(dst, slot);
+        Ok(())
+    }
+
+    /// Writes `v` to mapped parameter `index` of `func`.
+    fn store_mapped(&mut self, func: ScopeId, index: u32, v: Reg) -> CResult<()> {
+        let a = self.mapped_args(func)?;
+        self.asm.store_mapped_param(a.reg, Count(index), v);
+        self.release(a);
+        Ok(())
     }
 
     /// Rejects bindings this part can't handle; returns whether a use
@@ -1187,6 +1415,14 @@ impl<'s> Gen<'s> {
     /// Reads `id` into a register (its own, for a register local), after
     /// its TDZ check. `None` for a global.
     fn read_binding(&mut self, id: &IdentifierReference<'_>) -> CResult<Option<Operand>> {
+        if let Some(loc) = self.arguments_binding(id)? {
+            return Ok(Some(self.read_target(Target {
+                loc,
+                sym: None,
+                tdz: false,
+                mode: WriteMode::Normal,
+            })?));
+        }
         let Some(sym) = self.resolve_use(id)? else {
             return Ok(None);
         };
@@ -1215,6 +1451,11 @@ impl<'s> Gen<'s> {
                 self.asm.load_name(t, name);
                 Operand { reg: t, temp: true }
             }
+            Loc::Mapped { func, index } => {
+                let t = self.temp()?;
+                self.load_mapped(func, index, t)?;
+                Operand { reg: t, temp: true }
+            }
         }))
     }
 
@@ -1236,11 +1477,27 @@ impl<'s> Gen<'s> {
                 name,
                 lexical: false,
             } => self.asm.store_name(name, v),
+            Loc::Mapped { func, index } => self
+                .store_mapped(func, index, v)
+                .expect("a mapped parameter of this function"),
         }
     }
 
     /// Where an assignment to `id` stores.
     fn write_target(&mut self, id: &IdentifierReference<'_>) -> CResult<Target> {
+        if let Some(loc) = self.arguments_binding(id)? {
+            let func = self.arguments_owner(id).expect("an arguments binding");
+            if self.an.fn_synth(func).is_some_and(|i| i.maps_params() && !i.params.is_empty()) {
+                // The parameters are read through the binding's register.
+                return unsupported("assignment to `arguments` with mapped parameters", id.span);
+            }
+            return Ok(Target {
+                loc,
+                sym: None,
+                tdz: false,
+                mode: WriteMode::Normal,
+            });
+        }
         let Some(sym) = self.resolve_use(id)? else {
             // An undeclared name: a global, created on assignment in sloppy
             // code (the runtime decides).
@@ -1310,6 +1567,11 @@ impl<'s> Gen<'s> {
                 self.asm.load_name(v, name);
                 Operand { reg: v, temp: true }
             }
+            Loc::Mapped { func, index } => {
+                let v = self.temp()?;
+                self.load_mapped(func, index, v)?;
+                Operand { reg: v, temp: true }
+            }
         })
     }
 
@@ -1325,7 +1587,9 @@ impl<'s> Gen<'s> {
                     self.asm.check_initialized(c);
                     self.free(c);
                 }
-                Loc::Global { .. } => unreachable!("globals have no static TDZ"),
+                Loc::Global { .. } | Loc::Mapped { .. } => {
+                    unreachable!("globals and parameters have no static TDZ")
+                }
             }
         }
         match t.mode {
@@ -1337,6 +1601,7 @@ impl<'s> Gen<'s> {
                 Loc::Env(slot) => self.asm.store_env(slot, v),
                 Loc::Global { name, .. } if self.strict() => self.asm.store_name_strict(name, v),
                 Loc::Global { name, .. } => self.asm.store_name(name, v),
+                Loc::Mapped { func, index } => self.store_mapped(func, index, v)?,
             },
         }
         Ok(())
@@ -1957,6 +2222,14 @@ impl<'s> Gen<'s> {
                     self.asm.init_global(name, t);
                     self.free(t);
                 }
+                // `var` redeclaring a mapped parameter.
+                (Some(init), Loc::Mapped { func, index }) => {
+                    let t = self.temp()?;
+                    self.expr_to(init, t)?;
+                    self.store_mapped(func, index, t)?;
+                    self.free(t);
+                }
+                (None, Loc::Mapped { .. }) => unreachable!("parameters are not lexical"),
             }
             if d.kind != VariableDeclarationKind::Var {
                 self.initialized.insert(sym);
@@ -2061,6 +2334,14 @@ impl<'s> Gen<'s> {
             }
             Expression::TemplateLiteral(t) => self.template(t, dst),
             Expression::Identifier(id) => {
+                if let Some(loc) = self.arguments_binding(id)? {
+                    match loc {
+                        Loc::Reg(r) if r != dst => self.asm.mov(dst, r),
+                        Loc::Env(slot) => self.asm.load_env(dst, slot),
+                        _ => {}
+                    }
+                    return Ok(());
+                }
                 let Some(sym) = self.resolve_use(id)? else {
                     // Unresolved: a global. These three are non-writable,
                     // non-configurable properties of the global object, and
@@ -2098,6 +2379,7 @@ impl<'s> Gen<'s> {
                         }
                     }
                     Loc::Global { name, .. } => self.asm.load_name(dst, name),
+                    Loc::Mapped { func, index } => self.load_mapped(func, index, dst)?,
                 }
                 Ok(())
             }
@@ -2148,7 +2430,8 @@ impl<'s> Gen<'s> {
             }
             Expression::ThisExpression(t) => {
                 if !self.this_ok {
-                    return unsupported("`this` in arrows and at the top level", t.span);
+                    // Arrows and the top level: lexical `this` (task 1.12d).
+                    return self.lexical_this(dst, t.span);
                 }
                 if self.strict_this {
                     self.asm.load_this(dst);
@@ -2322,7 +2605,8 @@ impl<'s> Gen<'s> {
     /// `"undefined"` for an undeclared name instead of throwing.
     fn type_of(&mut self, e: &Expression<'_>, dst: Reg) -> CResult<()> {
         if let Expression::Identifier(id) = e.without_parentheses() {
-            let global = match self.resolve_use(id)? {
+            let global = match self.arguments_owner(id).map_or_else(|| self.resolve_use(id), |_| Ok(None))? {
+                None if self.arguments_owner(id).is_some() => None,
                 None => match id.name.as_str() {
                     // Always defined (see `expr_to`).
                     "undefined" | "NaN" | "Infinity" => None,
