@@ -13,11 +13,14 @@
 //!
 //! Header flags: bit 8 marks an array (`elements::ARRAY`), bit 9 a
 //! closure ([`CLOSURE`]), bit 10 a host function ([`HOST`]), bit 11 an
-//! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c). Functions are
+//! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c), bit 12
+//! a bound function ([`BOUND`], with [`HOST`]; task 1.13b). Functions are
 //! ordinary objects with one extra 8-byte internal word after the inline
 //! slots (task 1.10a, D-057): a closure's holds its template index (low
 //! half) and its environment cell (high half, 0 for none, traced); a host
-//! function's holds its index in the host function table.
+//! function's holds its index in the host function table; a bound
+//! function's holds its environment cell of target, `this` and arguments
+//! (high half, traced; D-091).
 //!
 //! A property's slot index comes from the shape; slots below N are
 //! inline, the rest live in the out-of-line `Slots` cell (header: kind |
@@ -172,6 +175,10 @@ pub const HOST: u64 = 1 << 10;
 /// Header flag of an object with an \[\[ErrorData\]\] internal slot (made
 /// by the `Error` constructors or thrown by the engine; task 1.10c).
 pub const ERROR_DATA: u64 = 1 << 11;
+/// Header flag of a bound function exotic object (a [`HOST`] function
+/// whose internal word's high half is an environment cell holding the
+/// bound target, `this` and arguments; task 1.13b, D-091).
+pub const BOUND: u64 = 1 << 12;
 
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
@@ -253,6 +260,14 @@ pub fn internal_word(nogc: NoGc<'_>, o: Gc<'_, Object>) -> u32 {
 pub fn set_error_data(nogc: NoGc<'_>, o: Gc<'_, Object>) {
     let h = header(nogc, o);
     nogc.write_u32(o, 0, (h | ERROR_DATA) as u32);
+}
+
+/// Marks host function `o` as a bound function, before its internal word
+/// is filled.
+pub fn set_bound(nogc: NoGc<'_>, o: Gc<'_, Object>) {
+    let h = header(nogc, o);
+    debug_assert!(h & HOST != 0, "bound functions are host functions");
+    nogc.write_u32(o, 0, (h | BOUND) as u32);
 }
 
 /// Whether `o` has an \[\[ErrorData\]\] internal slot.

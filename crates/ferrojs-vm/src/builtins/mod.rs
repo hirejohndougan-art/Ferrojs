@@ -14,7 +14,10 @@
 //! it can't do yet.
 
 mod error;
+mod function;
 mod string;
+
+pub(crate) use function::{bound_target, unwrap_call, unwrap_construct};
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_core::gc::{Global, Scope};
@@ -49,9 +52,13 @@ pub(crate) enum Builtin {
     UriError,
     ErrorToString,
     String,
+    FunctionApply,
+    FunctionBind,
+    FunctionCall,
+    FunctionToString,
 }
 
-const BUILTINS: [Builtin; 9] = [
+const BUILTINS: [Builtin; 13] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -61,6 +68,10 @@ const BUILTINS: [Builtin; 9] = [
     Builtin::UriError,
     Builtin::ErrorToString,
     Builtin::String,
+    Builtin::FunctionApply,
+    Builtin::FunctionBind,
+    Builtin::FunctionCall,
+    Builtin::FunctionToString,
 ];
 
 impl Builtin {
@@ -75,7 +86,19 @@ impl Builtin {
     /// Whether `new` may call it (ECMA-262 §10.3: built-in functions that
     /// aren't constructors have no \[\[Construct\]\]).
     pub(crate) fn is_constructor(self) -> bool {
-        !matches!(self, Builtin::ErrorToString)
+        matches!(self, Builtin::String) || self.error_type().is_some()
+    }
+
+    /// The initial value of its `name` property.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Builtin::ErrorToString | Builtin::FunctionToString => "toString",
+            Builtin::String => "String",
+            Builtin::FunctionApply => "apply",
+            Builtin::FunctionBind => "bind",
+            Builtin::FunctionCall => "call",
+            _ => self.error_type().expect("an error constructor").name(),
+        }
     }
 
     /// The error type of an error constructor.
@@ -182,6 +205,11 @@ pub(crate) fn call(
     match b {
         Builtin::ErrorToString => error::to_string(it, this),
         Builtin::String => string::call(it, args, new_target),
+        Builtin::FunctionBind => function::bind(it, this, args),
+        Builtin::FunctionToString => function::to_string(it, this),
+        // The interpreter's call path applies `call` and `apply` before it
+        // calls anything (`function::unwrap_call`), so they never get here.
+        Builtin::FunctionApply | Builtin::FunctionCall => it.fail(),
         _ => {
             let ty = b.error_type().expect("the rest are error constructors");
             error::construct(it, ty, args, new_target)
@@ -296,7 +324,8 @@ pub(crate) fn make_intrinsics(
             prototype,
         });
     }
-    Ok(())
+    // Function.prototype's methods (§20.2.3; task 1.13b).
+    function::install(s, tables, intr)
 }
 
 /// Installs the built-in globals on the new global object `global`: the
@@ -419,6 +448,11 @@ fn to_string_units(it: &mut Interp<'_, '_>, v: Value, depth: u32) -> Result<Vec<
         if b == Builtin::ErrorToString {
             // Step 3b.i-ii: the result is a string.
             return error::message_units(it, v, depth + 1);
+        }
+        if b == Builtin::FunctionToString {
+            // Step 3b.i-ii: the result is a string (or a TypeError for a
+            // non-function `this`).
+            return function::source_units(it, v);
         }
     }
     if function_word(it.s.nogc(), method).is_some() {
