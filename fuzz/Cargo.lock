@@ -162,7 +162,9 @@ dependencies = [
  "ferrojs",
  "ferrojs-bytecode",
  "ferrojs-compiler",
+ "ferrojs-core",
  "ferrojs-value",
+ "ferrojs-vm",
  "libfuzzer-sys",
  "oxc_ast",
 ]
