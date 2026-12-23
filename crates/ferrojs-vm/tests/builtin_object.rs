@@ -172,16 +172,11 @@ fn object_builtins_match_node() {
 
 #[test]
 fn unfinished_builtins_fail_cleanly() {
-    // Array.prototype's and Function.prototype's members come later
-    // (1.13b, 1.13f): reaching for one fails cleanly instead of finding
+    // Function.prototype's members and Array.prototype's callback
+    // methods come later (1.13b, 1.13g): reaching for one fails cleanly instead of finding
     // Object.prototype's or `undefined`.
     for src in [
-        "var a = Object.keys({ x: 1 }); var result = a.toString();",
         "var a = Object.keys({ x: 1 }); var result = a.toLocaleString();",
-        "var a = Object.keys({ x: 1 }); var result = typeof a.push;",
-        "var a = Object.keys({ x: 1 }); var result = 'push' in a;",
-        "var a = Object.keys({ x: 1 }); var result = a.constructor;",
-        "var result = String(Object.keys({ x: 1 }));",
         "var result = (function () {}).toLocaleString();",
         "var result = String(function () {});",
         "var result = (function () {}).constructor;",
@@ -202,6 +197,14 @@ fn unfinished_builtins_fail_cleanly() {
             "{src}"
         );
     }
+    // 1.13f's members exist now.
+    for src in done_cases() {
+        let f = compile_script_source(src).unwrap();
+        assert!(
+            matches!(vm(false).run_script(&f).unwrap(), Outcome::Returned(_)),
+            "{src}"
+        );
+    }
     // Own properties still win.
     let f = compile_script_source(
         "var a = Object.keys({ x: 1 }); a.toString = function () { return 'own'; }; var result = String(a);",
@@ -211,4 +214,15 @@ fn unfinished_builtins_fail_cleanly() {
     assert!(matches!(vm.run_script(&f).unwrap(), Outcome::Returned(_)));
     let v = vm.global("result").unwrap();
     assert_eq!(show(&vm, v), "s:6f,77,6e");
+}
+
+/// Lookups that failed cleanly until task 1.13f added the members.
+fn done_cases() -> [&'static str; 5] {
+    [
+        "var a = Object.keys({ x: 1 }); var result = a.toString();",
+        "var a = Object.keys({ x: 1 }); var result = typeof a.push;",
+        "var a = Object.keys({ x: 1 }); var result = 'push' in a;",
+        "var a = Object.keys({ x: 1 }); var result = a.constructor;",
+        "var result = String(Object.keys({ x: 1 }));",
+    ]
 }
