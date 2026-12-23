@@ -1811,9 +1811,14 @@ planning document and gets logged here as each is implemented.
   `take_exception` lets a built-in catch it but never catches
   termination or out-of-memory. Built-ins keep values across calls and
   allocations in frame-stack temporaries (`push_temp` / `pop_temps`),
-  which the collector traces. Nesting is limited to 400 levels
-  (`MAX_NATIVE_DEPTH`, a RangeError beyond), well inside a 1 MiB Rust
-  stack in release builds.
+  which the collector traces; `call_value` keeps the callee and the
+  arguments there for the call. Every call from a built-in, whatever
+  the callee (a built-in calling a built-in recurses on the Rust stack
+  too), counts toward a nesting limit of 300 (`MAX_NATIVE_DEPTH`, a
+  RangeError beyond): the heaviest path found needs about 1.3 MiB of
+  Rust stack at the limit in a debug build (under a 2 MiB test thread)
+  and well under 512 KiB in release. Embedders should run the engine on
+  a thread with at least 1 MiB of stack.
 - **Rejected:** continuation-passing built-ins that return to the
   dispatch loop (every spec algorithm that calls user code would have
   to be split into resumable states; needed later for generators, not
@@ -1856,6 +1861,8 @@ planning document and gets logged here as each is implemented.
 - **Choice:** HostPromiseRejectionTracker does nothing: an unhandled
   rejection is silent (Node prints it and exits with an error, so the
   differential corpus avoids them). A `Host` hook for it comes with the
-  embedding work that needs it.
+  embedding work that needs it. Related gap: `Invoke` on a primitive
+  `this` (in `catch`/`finally`) finds no method, since primitive
+  prototypes don't exist yet; it becomes GetV with 1.13d.
 - **Rejected:** printing unhandled rejections from the engine (that is
   the host's policy, D-008).
