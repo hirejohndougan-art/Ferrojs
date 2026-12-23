@@ -12,7 +12,8 @@
 //! dictionary growth, and element indices reach far enough to turn a
 //! dense store sparse. Values are small integers, NaN, -0, objects and
 //! heap strings (two cells per text, so SameValue has to compare
-//! contents). After every operation the result must match the model; after
+//! contents), and fresh strings made for one store and rooted only through
+//! the object that holds them, so a missed edge in the tracer frees them. After every operation the result must match the model; after
 //! every collection, and at the end, every object's own keys (in order),
 //! attributes, values, extensibility and elements must match too.
 //! Running out of heap ends the input; any other failure is a bug.
@@ -49,6 +50,10 @@ enum MVal {
     Obj(usize),
     /// A heap string: its text (index into the texts).
     Str(usize),
+    /// A string made just for this store and rooted by nothing but the
+    /// heap: the collector has to find it through the object. Numbered
+    /// in order of creation (decoded as 0, numbered when used).
+    Fresh(usize),
 }
 
 /// What the implementation is handed for a value: strings also pick
@@ -299,19 +304,56 @@ fn model_elem_set(o: &mut MObj, index: u32, v: MVal) -> bool {
 struct World<'s> {
     objs: Vec<Root<'s, Object>>,
     strs: Vec<[Root<'s, JsString>; 2]>,
-    keys: Vec<Root<'s, JsString>>,
+    /// Key atoms, interned on first use.
+    keys: Vec<Option<Root<'s, JsString>>>,
 }
 
 impl<'s> World<'s> {
-    fn rooted(&self, p: Pick) -> RootedValue<'s> {
-        match p.v {
+    /// The atom for key `k`, interning it on first use.
+    fn key(
+        &mut self,
+        s: &mut Scope<'s>,
+        t: &mut Tables,
+        k: usize,
+    ) -> Result<Root<'s, JsString>, AllocError> {
+        if let Some(r) = self.keys[k] {
+            return Ok(r);
+        }
+        let a = string::atom(s, t, &key_text(k))?.bind(s.nogc());
+        let r = s.root(a);
+        self.keys[k] = Some(r);
+        Ok(r)
+    }
+
+    /// The value to store, rooted in scope `s` (a fresh string is
+    /// allocated there, so it is unrooted once `s` closes).
+    fn rooted<'i>(&self, s: &mut Scope<'i>, p: Pick) -> Result<RootedValue<'i>, AllocError> {
+        Ok(match p.v {
             MVal::Undef => RootedValue::Primitive(Value::UNDEFINED),
             MVal::Int(i) => RootedValue::Primitive(Value::from_i32(i)),
             MVal::Nan => RootedValue::Primitive(Value::number(f64::NAN)),
             MVal::NegZero => RootedValue::Primitive(Value::number(-0.0)),
-            MVal::Obj(i) => RootedValue::Object(self.objs[i]),
-            MVal::Str(t) => RootedValue::String(self.strs[t][p.cell]),
-        }
+            MVal::Obj(i) => {
+                let g = self.objs[i].get(s.nogc());
+                RootedValue::Object(s.root(g))
+            }
+            MVal::Str(t) => {
+                let g = self.strs[t][p.cell].get(s.nogc());
+                RootedValue::String(s.root(g))
+            }
+            MVal::Fresh(n) => {
+                let g = string::alloc_str(s, &fresh_text(n))?.bind(s.nogc());
+                RootedValue::String(s.root(g))
+            }
+        })
+    }
+
+    fn rooted_opt<'i>(
+        &self,
+        s: &mut Scope<'i>,
+        p: Option<Pick>,
+    ) -> Result<Option<RootedValue<'i>>, AllocError> {
+        p.map(|p| self.rooted(s, p)).transpose()
     }
 
     /// The model value a heap value stands for.
@@ -341,6 +383,9 @@ impl<'s> World<'s> {
             Kind::String(r) => {
                 let g: ferrojs_core::Gc<'_, JsString> = nogc.handle(r.0).expect("live string");
                 let text = string::to_rust(nogc, g);
+                if let Some(n) = text.strip_prefix("fresh-") {
+                    return MVal::Fresh(n.parse().expect("a fresh string's number"));
+                }
                 let t = (0..self.strs.len())
                     .find(|&t| text == text_of(t))
                     .unwrap_or_else(|| panic!("string {text:?} is none of ours"));
@@ -353,6 +398,10 @@ impl<'s> World<'s> {
 
 fn text_of(t: usize) -> String {
     format!("text-{t}")
+}
+
+fn fresh_text(n: usize) -> String {
+    format!("fresh-{n}")
 }
 
 fn key_text(k: usize) -> String {
@@ -390,12 +439,13 @@ enum Op {
 }
 
 fn pick(u: &mut Unstructured<'_>) -> ArbResult<Pick> {
-    let v = match u.int_in_range(0..=7u8)? {
+    let v = match u.int_in_range(0..=8u8)? {
         0 => MVal::Undef,
         1 => MVal::Nan,
         2 => MVal::NegZero,
         3 | 4 => MVal::Obj(usize::from(u.int_in_range(0..=MAX_OBJECTS as u8 - 1)?)),
         5 => MVal::Str(usize::from(u.int_in_range(0..=TEXTS as u8 - 1)?)),
+        6 => MVal::Fresh(0),
         _ => MVal::Int(i32::from(u.int_in_range(-1..=2i8)?)),
     };
     Ok(Pick {
@@ -528,7 +578,7 @@ fn check_all(nogc: NoGc<'_>, w: &World<'_>, model: &[MObj]) {
         assert_eq!(keys, want, "own keys of object {n}");
         for &(k, p) in &m.props {
             let (got, attrs) =
-                object::get_own(nogc, obj, w.keys[k].get(nogc)).expect("a key in the model");
+                object::get_own(nogc, obj, w.keys[k].expect("used keys are interned").get(nogc)).expect("a key in the model");
             assert_eq!(attrs, attrs_of(p), "attributes of object {n} key {k}");
             match (got, p) {
                 (PropertyValue::Data(v), MProp::Data { v: want, .. }) => {
@@ -566,12 +616,8 @@ fn run(s: &mut Scope<'_>, t: &mut Tables, u: &mut Unstructured<'_>) -> Result<()
     let mut w = World {
         objs: Vec::new(),
         strs: Vec::new(),
-        keys: Vec::new(),
+        keys: vec![None; KEYS],
     };
-    for k in 0..KEYS {
-        let a = string::atom(s, t, &key_text(k))?.bind(s.nogc());
-        w.keys.push(s.root(a));
-    }
     for t in 0..TEXTS {
         let mut cell = || -> Result<Root<'_, JsString>, AllocError> {
             let c = string::alloc_str(s, &text_of(t))?.bind(s.nogc());
@@ -592,16 +638,25 @@ fn run(s: &mut Scope<'_>, t: &mut Tables, u: &mut Unstructured<'_>) -> Result<()
         length: 0,
     }];
 
+    let fresh = std::cell::Cell::new(0usize);
     for _ in 0..MAX_OPS {
         let Ok(op) = op(u) else { break };
         let n = w.objs.len();
         // Object indices wrap onto the objects there are; values naming an
         // object that doesn't exist yet name object 0.
+        // Fresh strings get their numbers here.
         let fix = |p: Pick| match p.v {
             MVal::Obj(i) if i >= n => Pick {
                 v: MVal::Obj(0),
                 ..p
             },
+            MVal::Fresh(_) => {
+                fresh.set(fresh.get() + 1);
+                Pick {
+                    v: MVal::Fresh(fresh.get()),
+                    ..p
+                }
+            }
             _ => p,
         };
         let at = |o: u8| usize::from(o) % n;
@@ -636,8 +691,9 @@ fn run(s: &mut Scope<'_>, t: &mut Tables, u: &mut Unstructured<'_>) -> Result<()
             Op::NewObject { .. } | Op::NewArray { .. } => {}
             Op::Get { o, k } => {
                 let o = at(o);
+                let key = w.key(s, t, k)?;
                 let nogc = s.nogc();
-                let got = match object::get(nogc, w.objs[o].get(nogc), w.keys[k].get(nogc)) {
+                let got = match object::get(nogc, w.objs[o].get(nogc), key.get(nogc)) {
                     Got::Value(v) => MGot::Value(w.model_of(nogc, v)),
                     Got::Getter(g) => MGot::Getter(w.model_of(nogc, g)),
                 };
@@ -645,7 +701,11 @@ fn run(s: &mut Scope<'_>, t: &mut Tables, u: &mut Unstructured<'_>) -> Result<()
             }
             Op::Set { o, k, v } => {
                 let (o, v) = (at(o), fix(v));
-                let got = object::set(s, w.objs[o], w.keys[k], w.rooted(v))?;
+                let key = w.key(s, t, k)?;
+                let got = s.scope(|i| {
+                    let v = w.rooted(i, v)?;
+                    object::set(i, w.objs[o], key, v)
+                })?;
                 let nogc = s.nogc();
                 let got = match got {
                     SetResult::Done(b) => MSet::Done(b),
@@ -661,15 +721,18 @@ fn run(s: &mut Scope<'_>, t: &mut Tables, u: &mut Unstructured<'_>) -> Result<()
                     set: d.set.map(fix),
                     ..d
                 };
-                let desc = Descriptor {
-                    value: d.value.map(|p| w.rooted(p)),
-                    writable: d.writable,
-                    get: d.get.map(|p| w.rooted(p)),
-                    set: d.set.map(|p| w.rooted(p)),
-                    enumerable: d.enumerable,
-                    configurable: d.configurable,
-                };
-                let got = object::define_property(s, w.objs[o], w.keys[k], desc)?;
+                let key = w.key(s, t, k)?;
+                let got = s.scope(|i| {
+                    let desc = Descriptor {
+                        value: w.rooted_opt(i, d.value)?,
+                        writable: d.writable,
+                        get: w.rooted_opt(i, d.get)?,
+                        set: w.rooted_opt(i, d.set)?,
+                        enumerable: d.enumerable,
+                        configurable: d.configurable,
+                    };
+                    object::define_property(i, w.objs[o], key, desc)
+                })?;
                 let want = model_define(&mut model[o], k, d);
                 assert_eq!(got, want, "define object {o} key {k} with {d:?}");
             }
@@ -681,7 +744,9 @@ fn run(s: &mut Scope<'_>, t: &mut Tables, u: &mut Unstructured<'_>) -> Result<()
                         v: MVal::Int((j % 3) as i32),
                         cell: 0,
                     };
-                    let got = object::set(s, w.objs[o], w.keys[k], w.rooted(v))?;
+                    let key = w.key(s, t, k)?;
+                    let v_ = w.rooted(s, v)?;
+                    let got = object::set(s, w.objs[o], key, v_)?;
                     let got = match got {
                         SetResult::Done(b) => MSet::Done(b),
                         SetResult::Setter(f) => MSet::Setter(w.model_of(s.nogc(), f)),
@@ -691,7 +756,8 @@ fn run(s: &mut Scope<'_>, t: &mut Tables, u: &mut Unstructured<'_>) -> Result<()
             }
             Op::Delete { o, k } => {
                 let o = at(o);
-                let got = object::delete(s, w.objs[o], w.keys[k])?;
+                let key = w.key(s, t, k)?;
+                let got = object::delete(s, w.objs[o], key)?;
                 assert_eq!(got, model_delete(&mut model[o], k), "delete object {o} key {k}");
             }
             Op::PreventExtensions { o } => {
@@ -707,7 +773,10 @@ fn run(s: &mut Scope<'_>, t: &mut Tables, u: &mut Unstructured<'_>) -> Result<()
             }
             Op::ElemSet { o, i, v } => {
                 let (o, v) = (at(o), fix(v));
-                let got = elements::set(s, w.objs[o], i, w.rooted(v))?;
+                let got = s.scope(|sc| {
+                    let v = w.rooted(sc, v)?;
+                    elements::set(sc, w.objs[o], i, v)
+                })?;
                 assert_eq!(
                     got,
                     model_elem_set(&mut model[o], i, v.v),
@@ -750,11 +819,12 @@ fuzz_target!(|data: &[u8]| {
     let mut vm = Vm::new(VmOptions {
         heap_size: 64 * u64::from(ferrojs_core::cage::CHUNK_SIZE),
         heap: HeapOptions {
-            poison: flags & 2 != 0,
+            poison: flags & 8 != 0,
             verify: true,
         },
         cx: CxOptions {
-            gc_stress: flags & 1 != 0,
+            // Stress is slow; one input in eight.
+            gc_stress: flags & 7 == 0,
         },
         ..VmOptions::default()
     })
