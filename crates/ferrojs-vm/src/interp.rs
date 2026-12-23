@@ -1214,10 +1214,10 @@ impl Interp<'_, '_> {
         if a.is_string() && a == b {
             return true;
         }
-        match (self.str_len(a), self.str_len(b)) {
-            (Some(x), Some(y)) if x == y => {
-                matches!((self.units(a), self.units(b)), (Some(x), Some(y)) if x == y)
-            }
+        // In place, without copying either (lengths first).
+        let nogc = self.s.nogc();
+        match (string_cell(nogc, a), string_cell(nogc, b)) {
+            (Some(x), Some(y)) => string::equal(nogc, x, y),
             _ => false,
         }
     }
@@ -1252,7 +1252,12 @@ impl Interp<'_, '_> {
         if !(a.is_string() && b.is_string()) {
             return None;
         }
-        Some(self.units(a)?.cmp(&self.units(b)?))
+        let nogc = self.s.nogc();
+        Some(string::compare(
+            nogc,
+            string_cell(nogc, a)?,
+            string_cell(nogc, b)?,
+        ))
     }
 
     /// A new (not interned) string cell holding `units`.
