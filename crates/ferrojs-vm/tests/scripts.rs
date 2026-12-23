@@ -72,7 +72,8 @@ fn run_scripts(vm: &mut Vm, sources: &[&str]) -> String {
                         | ErrorKind::HostResult
                         | ErrorKind::NotAConstructor
                         | ErrorKind::BadInstanceOf
-                        | ErrorKind::RestrictedProperty,
+                        | ErrorKind::RestrictedProperty
+                        | ErrorKind::NotIterable,
                     ) => "throw:TypeError".into(),
                     Some(ErrorKind::GlobalRedeclaration) => "throw:SyntaxError".into(),
                     Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),

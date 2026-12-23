@@ -571,6 +571,41 @@ define_ops! {
             Flow::Call
         }
 
+    /// `dst = callee(...args)` with `this`: `args` holds an array the
+    /// compiler built from an argument list with spread elements (task
+    /// 1.12b, D-080); its elements are the arguments.
+    CallSpread(call_spread) { dst: Reg, callee: Reg, this: Reg, args: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let _ = (dst, callee, this, args);
+            Flow::Call
+        }
+
+    /// `return callee(...args)` as a proper tail call; see `CallSpread`.
+    TailCallSpread(tail_call_spread) { callee: Reg, this: Reg, args: Reg }
+        flags(terminator, may_throw, may_gc)
+        handler(cx) {
+            let _ = (callee, this, args);
+            Flow::Call
+        }
+
+    /// `dst = new callee(...args)`; see `Construct` and `CallSpread`.
+    ConstructSpread(construct_spread) { dst: Reg, callee: Reg, args: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let _ = (dst, callee, args);
+            Flow::Call
+        }
+
+    /// `dst = ` a new array of the arguments past the declared parameters
+    /// (a rest parameter's value).
+    CreateRest(create_rest) { dst: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let c = cx.rt_create_rest();
+            cx.complete(dst, c)
+        }
+
     /// `dst = new.target` of the running function.
     LoadNewTarget(load_new_target) { dst: Reg }
         flags()
@@ -969,6 +1004,51 @@ define_ops! {
             let (k, o) = (cx.reg(key), cx.reg(obj));
             let c = cx.rt_has_property(k, o);
             cx.complete(dst, c)
+        }
+
+    // Array literals and spread (task 1.12b, D-080).
+
+    /// `dst = []`: a new empty array with room for `count` elements (a
+    /// hint).
+    NewArray(new_array) { dst: Reg, count: Count }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let c = cx.rt_new_array(count);
+            cx.complete(dst, c)
+        }
+
+    /// Appends `src` to array `arr`: CreateDataProperty at its length.
+    ArrayPush(array_push) { arr: Reg, src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (a, v) = (cx.reg(arr), cx.reg(src));
+            match cx.rt_array_push(a, v) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// Appends `count` holes to array `arr` (elisions in a literal).
+    ArrayElide(array_elide) { arr: Reg, count: Count }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let a = cx.reg(arr);
+            match cx.rt_array_elide(a, count) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// Appends every value iterating `src` gives to array `arr` (a spread
+    /// element or argument): a `TypeError` if `src` is not iterable.
+    ArraySpread(array_spread) { arr: Reg, src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (a, v) = (cx.reg(arr), cx.reg(src));
+            match cx.rt_array_spread(a, v) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
         }
     $($extra)*
 }

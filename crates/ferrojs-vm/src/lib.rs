@@ -43,6 +43,7 @@ use ferrojs_core::{Cage, CageError, Gc, Heap, NoGc, Trace};
 use ferrojs_value::{Kind, Value};
 
 mod arguments;
+mod arrays;
 pub(crate) mod builtins;
 pub mod elements;
 pub mod host;

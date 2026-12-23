@@ -235,6 +235,9 @@ pub(crate) struct Intrinsics {
     /// `Function.prototype`: a host function that returns `undefined`,
     /// prototype `Object.prototype`.
     pub(crate) function_prototype: Global<Object>,
+    /// `Array.prototype`: an array, prototype `Object.prototype` (task
+    /// 1.12b; its methods come with 1.13f).
+    pub(crate) array_prototype: Global<Object>,
     pub(crate) length: Global<JsString>,
     pub(crate) name: Global<JsString>,
     pub(crate) prototype: Global<JsString>,
@@ -702,9 +705,17 @@ fn make_intrinsics(
         define_fixed(n, f, nm, e)?;
         Ok(n.nogc().global(f.get(n.nogc())))
     })?;
+    let ap = s.scope(|n| -> Result<Global<Object>, ()> {
+        let proto = n.root(object_prototype.get(n.nogc()));
+        let a = elements::new_array(n, tables, Some(proto))
+            .map_err(oom)?
+            .bind(n.nogc());
+        Ok(n.nogc().global(a))
+    })?;
     let mut intrinsics = Intrinsics {
         object_prototype,
         function_prototype: fp,
+        array_prototype: ap,
         length,
         name,
         prototype,
@@ -1225,7 +1236,7 @@ impl Interp<'_, '_> {
     }
 
     /// The code units of string value `v`.
-    fn units(&self, v: Value) -> Option<Vec<u16>> {
+    pub(crate) fn units(&self, v: Value) -> Option<Vec<u16>> {
         units_of(self.s.nogc(), v)
     }
 
@@ -1427,14 +1438,15 @@ impl Interp<'_, '_> {
                 false
             }
             Key::Name(units) => {
-                if is_length(units) && elements::is_array(nogc, o) {
-                    return true;
-                }
+                let length = is_length(units);
                 let Some(k) = self.find_atom(units) else {
                     return false;
                 };
                 let mut cur = Some(o.cast::<Object>());
                 while let Some(obj) = cur {
+                    if length && elements::is_array(nogc, obj) {
+                        return true;
+                    }
                     if object::get_own(nogc, obj, k).is_some() {
                         return true;
                     }
@@ -1752,25 +1764,24 @@ impl Interp<'_, '_> {
         let callee = self.reg(site.callee);
         let Some(t) = self.template_of(callee) else {
             // Bytecode functions first: host calls are the rare case.
+            if function_word(self.s.nogc(), callee).is_none() {
+                return Err(self.error(ErrorKind::NotCallable));
+            }
             let this = self.reg(site.this);
-            let args: Vec<Value> = (0..site.argc.0)
-                .map(|a| self.reg(Reg(site.args.0 + a)))
-                .collect();
+            let args = self.call_args(&site)?;
             return self.call_host(callee, this, &args);
         };
         // Stack overflow before the interrupt check, as in the toy
         // context (`push_frame` checks again with the exact frame).
         let start = if site.tail { self.fp } else { self.frame_end() };
-        if !self.fits(start, t, site.argc.0) {
+        if !self.fits(start, t, self.call_argc(&site)) {
             return Err(self.error(ErrorKind::StackOverflow));
         }
         if let Flow::Throw = self.check_interrupt() {
             return Err(Thrown);
         }
         let this = self.reg(site.this);
-        let args: Vec<Value> = (0..site.argc.0)
-            .map(|i| self.reg(Reg(site.args.0 + i)))
-            .collect();
+        let args = self.call_args(&site)?;
         if site.tail {
             // Keep this frame's link to its caller (ARCHITECTURE.md §3.4).
             let (caller, call_pc, info) = (
@@ -1809,13 +1820,11 @@ impl Interp<'_, '_> {
             None => match builtin_of(self.s.nogc(), callee) {
                 Some(b) if b.is_constructor() => {
                     // A built-in constructor runs without a frame, with
-                    // `new.target` = the callee (no spread or `super` yet).
+                    // `new.target` = the callee (no `super` yet).
                     if let Flow::Throw = self.check_interrupt() {
                         return Err(Thrown);
                     }
-                    let args: Vec<Value> = (0..site.argc.0)
-                        .map(|i| self.reg(Reg(site.args.0 + i)))
-                        .collect();
+                    let args = self.call_args(&site)?;
                     return builtins::call(self, b, Value::UNDEFINED, &args, callee)
                         .map(Called::Native);
                 }
@@ -1827,7 +1836,7 @@ impl Interp<'_, '_> {
             _ => return Err(self.error(ErrorKind::NotAConstructor)),
         };
         let top = self.frame_end();
-        if !self.fits(top, t, site.argc.0) {
+        if !self.fits(top, t, self.call_argc(&site)) {
             return Err(self.error(ErrorKind::StackOverflow));
         }
         if let Flow::Throw = self.check_interrupt() {
@@ -1835,9 +1844,7 @@ impl Interp<'_, '_> {
         }
         // The arguments before `dst` is written: bytecode the compiler
         // didn't make may put `dst` among them (review of 1.10b).
-        let args: Vec<Value> = (0..site.argc.0)
-            .map(|i| self.reg(Reg(site.args.0 + i)))
-            .collect();
+        let args = self.call_args(&site)?;
         let this = self.create_from_constructor(callee)?;
         self.set(site.dst, this);
         let info = u64::from(site.dst.0) | CONSTRUCT;
@@ -1880,6 +1887,44 @@ impl Interp<'_, '_> {
             Ok(o) => Ok(Value::object(HeapRef(o))),
             Err(_) => Err(self.out_of_memory()),
         }
+    }
+
+    /// How many arguments `site` passes.
+    #[inline]
+    fn call_argc(&self, site: &CallSite) -> u32 {
+        if site.spread {
+            self.spread_argc(site)
+        } else {
+            site.argc.0
+        }
+    }
+
+    /// The arguments of `site`. A spread call's come from its array, which
+    /// only the compiler's temporary holds (no script code can change it),
+    /// so they stay rooted through it like register arguments.
+    #[inline]
+    fn call_args(&mut self, site: &CallSite) -> Result<Vec<Value>, Thrown> {
+        if site.spread {
+            return self.spread_args(site);
+        }
+        Ok((0..site.argc.0)
+            .map(|i| self.reg(Reg(site.args.0 + i)))
+            .collect())
+    }
+
+    /// The most arguments any call can pass: what the frame stack holds.
+    pub(crate) fn max_args(&self) -> u32 {
+        self.stack.capacity()
+    }
+
+    /// The arguments past the declared parameters (a rest parameter's).
+    pub(crate) fn extra_args(&self) -> Vec<Value> {
+        let t = self.template();
+        let first = HEADER + t.limits.registers;
+        let extra = (self.slot(ARGC) as u32).saturating_sub(t.params);
+        (0..extra)
+            .map(|i| Value::from_bits_checked(self.slot(first + i)).unwrap_or(Value::UNINITIALIZED))
+            .collect()
     }
 
     /// Whether a frame for template `t` with `argc` arguments fits at `fp`.
@@ -2367,6 +2412,21 @@ impl OpCtx for Interp<'_, '_> {
         }
     }
 
+    fn rt_new_array(&mut self, count: Count) -> Completion {
+        self.new_array(count.0)
+    }
+    fn rt_array_push(&mut self, arr: Value, v: Value) -> Result<(), Thrown> {
+        self.array_push(arr, v)
+    }
+    fn rt_array_elide(&mut self, arr: Value, count: Count) -> Result<(), Thrown> {
+        self.array_elide(arr, count.0)
+    }
+    fn rt_array_spread(&mut self, arr: Value, src: Value) -> Result<(), Thrown> {
+        self.array_spread(arr, src)
+    }
+    fn rt_create_rest(&mut self) -> Completion {
+        self.create_rest()
+    }
     fn rt_new_object(&mut self) -> Completion {
         let tables = &mut *self.tables;
         let intr = self.intrinsics;
@@ -2395,9 +2455,16 @@ impl OpCtx for Interp<'_, '_> {
                 if is_length(units) && elements::is_array(nogc, o) {
                     return Ok(Value::number(f64::from(elements::length(nogc, o))));
                 }
+                let length = is_length(units);
                 let found = self.find_atom(units).and_then(|k| {
                     let mut cur = Some(o.cast::<Object>());
                     while let Some(obj) = cur {
+                        // An array anywhere on the chain has its own
+                        // `length`.
+                        if length && elements::is_array(nogc, obj) {
+                            let l = f64::from(elements::length(nogc, obj));
+                            return Some(PropertyValue::Data(Value::number(l)));
+                        }
                         if let Some((v, _)) = object::get_own(nogc, obj, k) {
                             return Some(v);
                         }
@@ -2600,6 +2667,48 @@ impl OpCtx for Interp<'_, '_> {
 const FUNCTION_PROTOTYPE_NAMES: [&str; 6] =
     ["apply", "arguments", "bind", "call", "caller", "toString"];
 
+/// `Array.prototype`'s string-named methods (1.13f, 1.13g): likewise.
+const ARRAY_PROTOTYPE_NAMES: [&str; 38] = [
+    "at",
+    "concat",
+    "copyWithin",
+    "entries",
+    "every",
+    "fill",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flat",
+    "flatMap",
+    "forEach",
+    "includes",
+    "indexOf",
+    "join",
+    "keys",
+    "lastIndexOf",
+    "map",
+    "pop",
+    "push",
+    "reduce",
+    "reduceRight",
+    "reverse",
+    "shift",
+    "slice",
+    "some",
+    "sort",
+    "splice",
+    "toLocaleString",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
+    "toString",
+    "unshift",
+    "values",
+    "with",
+];
+
 /// Whether a missing named property `units` of `base` would be found on
 /// a built-in prototype once the built-ins exist (1.13): looking it up
 /// must fail cleanly instead of answering `undefined` or `false`.
@@ -2611,6 +2720,7 @@ fn missing_builtin(nogc: NoGc<'_>, base: Value, units: &[u16]) -> bool {
     };
     number::is_object_prototype_name(units)
         || (function_word(nogc, base).is_some() && is(&FUNCTION_PROTOTYPE_NAMES))
+        || (is(&ARRAY_PROTOTYPE_NAMES) && crate::arrays::inherits_from_array(nogc, base))
         // The `String` constructor's own properties come with 1.13e.
         || (builtin_of(nogc, base) == Some(Builtin::String) && is(&STRING_CONSTRUCTOR_NAMES))
 }

@@ -5,3 +5,9 @@
 # Format: <file>  # <why, and the task that fixes it>
 
 basics/arithmetic.js  # `Object.is` (1.13a)
+basics/strings.js  # `String.prototype` methods (1.13e)
+builtins/arrays.js  # `Array` methods (1.13f, 1.13g), then `flat` and `Array.from`
+builtins/collections.js  # `Map` and `Set` (Phase 2)
+builtins/json-math.js  # `JSON` and `Math` (1.13h, 1.13i)
+control/switch.js  # `Array.prototype.push` and `join` (1.13f)
+functions/closures.js  # `Array.prototype.reduceRight` (1.13g) and `bind` (1.13b); runnable once 1.12b and 1.12d are combined

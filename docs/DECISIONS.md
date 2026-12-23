@@ -1838,3 +1838,30 @@ planning document and gets logged here as each is implemented.
   mapped arguments object with an accessor or `writable: false`
   descriptor must apply the value and then call `arguments::unmap`
   (§10.4.4.2 steps 5-8); freezing and sealing likewise.
+## D-080 Array literals, spread and rest: build an array, then call with it
+- **Status:** Accepted (autopilot, 2026-12-22)
+- **Context:** task 1.12b. Register calls take a contiguous range whose
+  length is fixed when compiling; a spread's length isn't known then.
+- **Decision:** an argument list with a spread element is evaluated into
+  a new array held by a compiler temporary (`NewArray`, `ArrayPush`,
+  `ArraySpread`, the ops array literals use, plus `ArrayElide` for
+  holes), then `CallSpread`, `TailCallSpread` or `ConstructSpread` passes
+  its elements. `CallSite::spread` tells the dispatch loop; ordinary
+  calls keep their registers and pay one branch. No script code can see
+  the array, so its elements stay rooted during the call set-up. More
+  elements than the frame stack has slots is a `RangeError` before
+  anything is copied. A rest parameter is an ordinary local filled by
+  `CreateRest` from the frame's extra arguments, after every default
+  value; it counts in neither `params` nor `length`.
+- **Array.prototype** exists from here on (an array inheriting from
+  `Object.prototype`), so literals have the right prototype; reading a
+  method it doesn't have yet fails cleanly, as for the other prototypes.
+  `length` is found on an array anywhere on the prototype chain.
+- **Iteration:** without symbols no script can define or replace
+  `Symbol.iterator`, so spread handles arrays by index and strings by code
+  point, and everything else is a `TypeError`. 1.12c must generalize
+  `Interp::array_spread` when `Symbol.iterator` exists (1.13c).
+- The toy context refuses all of these cleanly; Node is the reference.
+- **Rejected:** pushing spread values straight onto the frame stack
+  (later arguments can run calls that need the space above the frame); a
+  separate argument-list cell kind (an array does the job).

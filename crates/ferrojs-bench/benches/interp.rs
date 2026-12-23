@@ -111,6 +111,21 @@ fn arguments() -> (Vm, u32) {
     )
 }
 
+/// A function: 1,000 iterations of an array literal, a spread call and a
+/// rest parameter (task 1.12b).
+#[cfg(target_os = "linux")]
+fn arrays() -> (Vm, u32) {
+    loaded(
+        &compile_function_source(
+            "function f(n) { 'use strict'; \
+             function g(a, ...r) { return a + r[0] + r.length; } \
+             let s = 0; for (let i = 0; i < n; i++) { const a = [i, 1, 2]; s += g(...a); } \
+             return s; }",
+        )
+        .expect("compiles"),
+    )
+}
+
 // loop_with_calls: 1,000 iterations, each with a call and a return.
 #[cfg(target_os = "linux")]
 #[library_benchmark]
@@ -119,6 +134,7 @@ fn arguments() -> (Vm, u32) {
 #[bench::properties(setup = properties)]
 #[bench::accessors(setup = accessors)]
 #[bench::arguments(setup = arguments)]
+#[bench::arrays(setup = arrays)]
 fn run(setup: (Vm, u32)) -> Outcome {
     work(black_box(setup))
 }

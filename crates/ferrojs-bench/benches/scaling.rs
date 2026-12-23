@@ -41,11 +41,21 @@ const CONCAT: &str =
 const CONCAT_INDEX: &str = "function f(n) { let s = ''; for (let i = 0; i < n; i++) s += 'x'; \
      let c = 0; for (let i = 0; i < n; i++) if (s[i] === 'x') c++; return c; }";
 
-/// An object grown by index (indexed elements; becomes an array once
-/// array literals exist, task 1.12b).
+/// An object grown by index (indexed elements).
 #[cfg(target_os = "linux")]
 const INDEX_GROW: &str =
     "function f(n) { const a = {}; for (let i = 0; i < n; i++) a[i] = i; return a[n - 1]; }";
+
+/// The same with an array (task 1.12b), whose length grows too.
+#[cfg(target_os = "linux")]
+const ARRAY_GROW: &str =
+    "function f(n) { const a = []; for (let i = 0; i < n; i++) a[i] = i; return a[n - 1]; }";
+
+/// An array of `n` elements copied by a spread element, a spread call and
+/// a rest parameter (task 1.12b).
+#[cfg(target_os = "linux")]
+const SPREAD: &str = "function f(n) { function g(...r) { return r.length; } const a = []; \
+     for (let i = 0; i < n; i++) a[i] = i; return g(...[...a, 1]); }";
 
 /// An object with many named properties added one by one.
 #[cfg(target_os = "linux")]
@@ -104,6 +114,22 @@ fn index_grow_2n() -> (Vm, u32, i32) {
     loaded(INDEX_GROW, 4_000)
 }
 #[cfg(target_os = "linux")]
+fn array_grow_n() -> (Vm, u32, i32) {
+    loaded(ARRAY_GROW, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn array_grow_2n() -> (Vm, u32, i32) {
+    loaded(ARRAY_GROW, 4_000)
+}
+#[cfg(target_os = "linux")]
+fn spread_n() -> (Vm, u32, i32) {
+    loaded(SPREAD, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn spread_2n() -> (Vm, u32, i32) {
+    loaded(SPREAD, 2_000)
+}
+#[cfg(target_os = "linux")]
 fn many_props_n() -> (Vm, u32, i32) {
     loaded(MANY_PROPS, 1_000)
 }
@@ -128,6 +154,10 @@ fn live_set_2n() -> (Vm, u32, i32) {
 #[bench::concat_index_2n(setup = concat_index_2n)]
 #[bench::index_grow_n(setup = index_grow_n)]
 #[bench::index_grow_2n(setup = index_grow_2n)]
+#[bench::array_grow_n(setup = array_grow_n)]
+#[bench::array_grow_2n(setup = array_grow_2n)]
+#[bench::spread_n(setup = spread_n)]
+#[bench::spread_2n(setup = spread_2n)]
 #[bench::many_props_n(setup = many_props_n)]
 #[bench::many_props_2n(setup = many_props_2n)]
 #[bench::live_set_n(setup = live_set_n)]

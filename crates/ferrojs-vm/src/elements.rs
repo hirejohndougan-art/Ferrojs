@@ -75,9 +75,20 @@ pub fn new_array(
     t: &mut Tables,
     proto: Option<Root<'_, Object>>,
 ) -> Result<Unbound<Object>, AllocError> {
+    new_array_with(s, t, proto, 0)
+}
+
+/// A new empty array with room for `cap` elements (at most the dense
+/// limit).
+pub fn new_array_with(
+    s: &mut Scope<'_>,
+    t: &mut Tables,
+    proto: Option<Root<'_, Object>>,
+    cap: u32,
+) -> Result<Unbound<Object>, AllocError> {
     let o = object::new_object(s, t, proto, 0)?.bind(s.nogc());
     let o = s.root(o);
-    let e = alloc_dense(s, 0)?;
+    let e = alloc_dense(s, cap.min(DENSE_LIMIT))?;
     let nogc = s.nogc();
     let obj = o.get(nogc);
     let h = nogc.read_u64(obj, 0);
@@ -374,6 +385,51 @@ pub fn delete(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> bool {
         nogc.write_u64(e, DATA + 8 * index, hole());
     }
     true
+}
+
+/// Appends `v` to array `o` if that needs no allocation: a dense store
+/// with room at its length. `false` leaves the array as it was (the
+/// caller takes the general path, [`set`]).
+#[inline]
+pub(crate) fn append_in_place(nogc: NoGc<'_>, o: Gc<'_, Object>, v: Value) -> bool {
+    let Some(e) = store(nogc, o) else {
+        return false;
+    };
+    let len = nogc.read_u32(e, LENGTH);
+    if !is_array(nogc, o)
+        || is_sparse(nogc, e)
+        || len >= cap_of(nogc, e)
+        || v.is_uninitialized()
+        || !object::is_extensible(nogc, o)
+    {
+        return false;
+    }
+    let bits = v.to_bits();
+    let referent = match crate::value_ref(bits) {
+        Some(r) => match nogc.handle::<()>(r) {
+            Some(c) => Some(c),
+            None => return false,
+        },
+        None => None,
+    };
+    nogc.write_value_bits(e, DATA + 8 * len, bits, referent);
+    nogc.write_u32(e, LENGTH, len + 1);
+    true
+}
+
+/// Adds `count` holes at the end of array `o`; `false` for a non-array or
+/// past the largest array length.
+pub fn grow_length(nogc: NoGc<'_>, o: Gc<'_, Object>, count: u32) -> bool {
+    let Some(e) = store(nogc, o).filter(|_| is_array(nogc, o)) else {
+        return false;
+    };
+    match nogc.read_u32(e, LENGTH).checked_add(count) {
+        Some(len) => {
+            nogc.write_u32(e, LENGTH, len);
+            true
+        }
+        None => false,
+    }
 }
 
 /// ArraySetLength for a plain new length: shrinking deletes the elements

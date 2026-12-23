@@ -71,7 +71,8 @@ fn run_scripts(sources: &[&str]) -> String {
                         | ErrorKind::HostResult
                         | ErrorKind::NotAConstructor
                         | ErrorKind::BadInstanceOf
-                        | ErrorKind::RestrictedProperty,
+                        | ErrorKind::RestrictedProperty
+                        | ErrorKind::NotIterable,
                     ) => "throw:TypeError".into(),
                     Some(ErrorKind::GlobalRedeclaration) => "throw:SyntaxError".into(),
                     Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),
@@ -143,7 +144,7 @@ fn property_forms_not_supported_yet_are_refused() {
         "var o = {}; o?.f();",
         "var o = {}; delete o?.x;",
         "var x = 1; delete x;",
-        "var a = [1, 2];",
+        "var [a] = [1, 2];",
         "var o = { [1n]: 1 };",
     ] {
         assert!(
