@@ -159,6 +159,7 @@ pub(crate) fn describe(k: ErrorKind) -> (ErrorType, &'static str) {
             ErrorType::Type,
             "the right side of 'instanceof' is not callable or has no object prototype",
         ),
+        ErrorKind::NotIterable => (ErrorType::Type, "the spread value is not iterable"),
     }
 }
 

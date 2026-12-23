@@ -16,15 +16,16 @@
 //! code). `let`/`const` bindings that may be used in
 //! their temporal dead zone hold the uninitialized marker until declared
 //! and are checked at every use. Everything else is reported as
-//! [`CompileError::Unsupported`], never miscompiled: arrays, tagged
+//! [`CompileError::Unsupported`], never miscompiled: tagged
 //! templates, `this` in sloppy functions, block-level function
 //! declarations, destructuring. String literals and template cooked
 //! strings become string constants (D-044); strings with lone surrogates
 //! are unsupported until the constant pool can hold UTF-16. Task 1.7e
 //! (D-053) adds object literals with data properties, property reads,
 //! writes, compound and update assignments, `delete`, `in` and method
-//! calls; getters, setters, spread, `__proto__` and optional chaining are
-//! unsupported.
+//! calls; spread in object literals, `__proto__` and optional
+//! chaining are unsupported. Task 1.12b (D-080) adds array literals, spread
+//! arguments and rest parameters.
 //!
 //! Register-writing contract: `expr_to(e, dst)` may write `dst` before it
 //! has finished reading `e`'s operands, so `dst` must be a register `e`
@@ -475,9 +476,6 @@ fn compile_fn(
     // Parameters first, in order: r0..rP. A repeated name (sloppy mode)
     // binds the last parameter with that name.
     let params = f.params;
-    if let Some(rest) = &params.rest {
-        return unsupported("rest parameters", rest.span);
-    }
     let count = params.items.len() as u32;
     let length = params
         .items
@@ -491,6 +489,16 @@ fn compile_fn(
         };
         param_syms.push(symbol_of(id));
     }
+    // A rest parameter (task 1.12b, D-080) is an ordinary local after the
+    // declared parameters, filled at entry; `params` and `length` don't
+    // count it.
+    let rest = match &params.rest {
+        None => None,
+        Some(r) => match &r.rest.argument {
+            BindingPattern::BindingIdentifier(id) => Some((symbol_of(id), r.span)),
+            _ => return unsupported("destructuring parameters", r.span),
+        },
+    };
     // With default values (D-046), parameters are initialized one by one,
     // left to right: a parameter an initializer may reach before its turn
     // (its own initializer or an earlier one, closures included) gets its
@@ -499,9 +507,17 @@ fn compile_fn(
     let has_defaults = length < count;
     let mut tdz = HashSet::new();
     if has_defaults {
+        // The rest parameter comes last: every initializer runs before it
+        // is bound.
+        let mut bound = param_syms.clone();
+        bound.extend(rest.map(|(sym, _)| sym));
+        let span_of = |j: usize| match params.items.get(j) {
+            Some(p) => p.span,
+            None => rest.expect("past the declared parameters").1,
+        };
         let mut refs = ParamRefs {
             scoping,
-            params: &param_syms,
+            params: &bound,
             current: 0,
             closures: 0,
             found: Vec::new(),
@@ -514,15 +530,15 @@ fn compile_fn(
         }
         for &(i, j, in_closure) in &refs.found {
             if i <= j {
-                tdz.insert(param_syms[j]);
+                tdz.insert(bound[j]);
             }
             // A closure in the parameters sees the parameter, but the body
             // sees a separate `var` copy (FunctionDeclarationInstantiation
             // step 28): two bindings for one symbol.
-            if in_closure && !scoping.symbol_redeclarations(param_syms[j]).is_empty() {
+            if in_closure && !scoping.symbol_redeclarations(bound[j]).is_empty() {
                 return unsupported(
                     "a parameter redeclared in the body and used by a closure in the parameters",
-                    params.items[j].span,
+                    span_of(j),
                 );
             }
         }
@@ -564,7 +580,13 @@ fn compile_fn(
         g.free(t);
     }
     if has_defaults {
-        g.init_params(&params.items, &param_syms, &tdz)?;
+        g.init_params(&params.items, &param_syms, rest, &tdz)?;
+    }
+    if let Some((sym, _)) = rest {
+        let t = g.temp()?;
+        g.asm.create_rest(t);
+        g.init_binding(sym, f.scope, t);
+        g.free(t);
     }
     match f.body {
         Body::Block(body) => {
@@ -918,14 +940,16 @@ impl<'s> Gen<'s> {
         &mut self,
         items: &[FormalParameter<'_>],
         syms: &[SymbolId],
+        rest: Option<(SymbolId, oxc_span::Span)>,
         tdz: &HashSet<SymbolId>,
     ) -> CResult<()> {
         if !tdz.is_empty() {
             let t = self.temp()?;
             self.asm.load_uninitialized(t);
-            for (p, sym) in items.iter().zip(syms) {
-                if tdz.contains(sym) {
-                    match self.locate(*sym, self.scope, p.span)? {
+            let declared = items.iter().zip(syms).map(|(p, &sym)| (sym, p.span));
+            for (sym, span) in declared.chain(rest) {
+                if tdz.contains(&sym) {
+                    match self.locate(sym, self.scope, span)? {
                         Loc::Reg(r) => self.asm.mov(r, t),
                         Loc::Env(slot) => self.asm.store_env(slot, t),
                         Loc::Global { .. } => unreachable!("parameters are not globals"),
@@ -1486,8 +1510,12 @@ impl<'s> Gen<'s> {
             Expression::ParenthesizedExpression(p) => self.tail_return(&p.expression),
             Expression::CallExpression(c) => {
                 let call = self.call_operands(c)?;
-                self.asm
-                    .tail_call(call.callee, call.this, call.args, call.argc);
+                if call.spread {
+                    self.asm.tail_call_spread(call.callee, call.this, call.args);
+                } else {
+                    self.asm
+                        .tail_call(call.callee, call.this, call.args, call.argc);
+                }
                 self.free_call(call);
                 Ok(())
             }
@@ -2168,12 +2196,17 @@ impl<'s> Gen<'s> {
             }
             Expression::CallExpression(c) => {
                 let call = self.call_operands(c)?;
-                self.asm
-                    .call(dst, call.callee, call.this, call.args, call.argc);
+                if call.spread {
+                    self.asm.call_spread(dst, call.callee, call.this, call.args);
+                } else {
+                    self.asm
+                        .call(dst, call.callee, call.this, call.args, call.argc);
+                }
                 self.free_call(call);
                 Ok(())
             }
             Expression::ObjectExpression(o) => self.object_literal(o, dst),
+            Expression::ArrayExpression(a) => self.array_literal(a, dst),
             Expression::StaticMemberExpression(_)
             | Expression::ComputedMemberExpression(_)
             | Expression::PrivateFieldExpression(_) => {
@@ -2216,6 +2249,17 @@ impl<'s> Gen<'s> {
             self.expr_to(&c.callee, callee)?;
             self.asm.load_undefined(this);
         }
+        if has_spread(&c.arguments) {
+            let args = self.spread_arguments(&c.arguments)?;
+            return Ok(CallOperands {
+                callee,
+                this,
+                args,
+                argc: Count(0),
+                spread: true,
+                temps: vec![args],
+            });
+        }
         let mut args = Vec::with_capacity(c.arguments.len());
         for a in &c.arguments {
             let Some(e) = a.as_expression() else {
@@ -2233,6 +2277,7 @@ impl<'s> Gen<'s> {
             // With no arguments any in-range register will do.
             args: args.first().copied().unwrap_or(this),
             argc: Count(argc),
+            spread: false,
             temps: args,
         })
     }
@@ -2243,6 +2288,18 @@ impl<'s> Gen<'s> {
     fn new_expression(&mut self, n: &NewExpression<'_>, dst: Reg) -> CResult<()> {
         let callee = self.temp()?;
         self.expr_to(&n.callee, callee)?;
+        if has_spread(&n.arguments) {
+            let args = self.spread_arguments(&n.arguments)?;
+            let result = self.temp()?;
+            self.asm.construct_spread(result, callee, args);
+            if result != dst {
+                self.asm.mov(dst, result);
+            }
+            self.free(result);
+            self.free(args);
+            self.free(callee);
+            return Ok(());
+        }
         let mut args = Vec::with_capacity(n.arguments.len());
         for a in &n.arguments {
             let Some(e) = a.as_expression() else {
@@ -2945,12 +3002,88 @@ impl Gen<'_> {
     }
 }
 
-/// The registers of a call: callee, `this`, and the argument temporaries.
+/// Whether an argument list has a spread element.
+fn has_spread(args: &[Argument<'_>]) -> bool {
+    args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+}
+
+impl Gen<'_> {
+    // ---- arrays and spread (task 1.12b, D-080) ----
+
+    /// An array literal (ArrayAccumulation): a new array, then each
+    /// element appended in order; elisions grow the length.
+    fn array_literal(&mut self, a: &ArrayExpression<'_>, dst: Reg) -> CResult<()> {
+        let count = a
+            .elements
+            .iter()
+            .filter(|e| !matches!(e, ArrayExpressionElement::SpreadElement(_)))
+            .count();
+        let count = u32::try_from(count)
+            .ok()
+            .filter(|&c| c < MAX_OPERAND)
+            .ok_or_else(|| CompileError::TooLarge("array elements".into()))?;
+        self.asm.new_array(dst, Count(count));
+        let mut holes = 0;
+        for e in &a.elements {
+            if let ArrayExpressionElement::Elision(_) = e {
+                holes += 1;
+                continue;
+            }
+            if holes > 0 {
+                self.asm.array_elide(dst, Count(holes));
+                holes = 0;
+            }
+            match e {
+                ArrayExpressionElement::SpreadElement(s) => self.append_spread(dst, s)?,
+                e => self.append(dst, e.to_expression())?,
+            }
+        }
+        if holes > 0 {
+            self.asm.array_elide(dst, Count(holes));
+        }
+        Ok(())
+    }
+
+    /// Evaluates an argument list with spread elements into a new array
+    /// (ArgumentListEvaluation: each spread is iterated before the next
+    /// argument is evaluated). No script code ever sees the array.
+    fn spread_arguments(&mut self, args: &[Argument<'_>]) -> CResult<Reg> {
+        let list = self.temp()?;
+        let plain = args.iter().filter(|a| !a.is_spread()).count();
+        let plain = u32::try_from(plain).map_or(0, |c| c.min(MAX_OPERAND));
+        self.asm.new_array(list, Count(plain));
+        for a in args {
+            match a {
+                Argument::SpreadElement(s) => self.append_spread(list, s)?,
+                a => self.append(list, a.to_expression())?,
+            }
+        }
+        Ok(list)
+    }
+
+    fn append(&mut self, list: Reg, e: &Expression<'_>) -> CResult<()> {
+        let v = self.expr_any(e)?;
+        self.asm.array_push(list, v.reg);
+        self.release(v);
+        Ok(())
+    }
+
+    fn append_spread(&mut self, list: Reg, s: &SpreadElement<'_>) -> CResult<()> {
+        let v = self.expr_any(&s.argument)?;
+        self.asm.array_spread(list, v.reg);
+        self.release(v);
+        Ok(())
+    }
+}
+
+/// The registers of a call: callee, `this`, and the argument temporaries
+/// (with `spread`, one array holding the arguments).
 struct CallOperands {
     callee: Reg,
     this: Reg,
     args: Reg,
     argc: Count,
+    spread: bool,
     temps: Vec<Reg>,
 }
 
@@ -3140,7 +3273,6 @@ fn expression_name(e: &Expression<'_>) -> &'static str {
         Expression::BigIntLiteral(_) => "BigInt",
         Expression::RegExpLiteral(_) => "regular expressions",
         Expression::NewExpression(_) => "`new`",
-        Expression::ArrayExpression(_) => "array literals",
         Expression::ChainExpression(_) => "optional chaining",
         Expression::ThisExpression(_) => "this",
         _ => "this expression",
