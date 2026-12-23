@@ -2,7 +2,7 @@ Status: HELD
 
 # Side task: `object_model` fuzz target
 
-Branch: `hold/side-object-fuzz` (from `origin/main` at 81d9e5a). Built by a
+Branch: `hold/side-object-fuzz` (from `origin/main` at 073fc6a). Built by a
 scheduled autopilot run on 2026-12-23 under John's merge hold; not merged.
 Every lane task was HELD or STUCK when this run started, so it took a side
 task (prompt step 3b).
