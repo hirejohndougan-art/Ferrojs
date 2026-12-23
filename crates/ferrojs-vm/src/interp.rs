@@ -932,7 +932,7 @@ fn host_value(nogc: NoGc<'_>, v: Value) -> HostValue {
                 HostValue::Object
             }
         }
-        // No symbols or BigInts exist yet.
+        // Symbols (and BigInts, later) have no host form yet.
         Kind::Other(..) => HostValue::Object,
     }
 }
@@ -2304,9 +2304,21 @@ impl OpCtx for Interp<'_, '_> {
         }
     }
     fn rt_instance_of(&mut self, v: Value, target: Value) -> Completion {
-        // InstanceofOperator: no Symbol.hasInstance yet, so every function
-        // uses Function.prototype's default, OrdinaryHasInstance (§7.3.21).
+        // InstanceofOperator (§13.10.2). Step 2: a script-defined
+        // @@hasInstance would be called (Function.prototype's default
+        // and calls from here come later, 1.13b): a clean failure. Without
+        // one every function uses OrdinaryHasInstance (§7.3.21).
         let nogc = self.s.nogc();
+        if let (Some(t), Some(sym)) = (
+            cell_of::<Object>(nogc, target, CellKind::Object),
+            self.intrinsics.symbols.as_ref(),
+        ) {
+            let w = sym.well_known[builtins::WellKnown::HasInstance as usize].get(nogc);
+            match object::get(nogc, t, crate::symbol::key_cell(w)) {
+                object::Got::Value(h) if h.is_undefined() || h.is_null() => {}
+                _ => return self.fail(),
+            }
+        }
         if function_word(nogc, target).is_none() {
             return Err(self.error(ErrorKind::BadInstanceOf));
         }
@@ -2691,6 +2703,20 @@ impl OpCtx for Interp<'_, '_> {
             return Err(self.error(ErrorKind::NullishBase).into());
         }
         let key = self.key(key)?;
+        // A non-writable well-known-symbol member the built-ins will have
+        // (Function.prototype[@@hasInstance], ...) would refuse.
+        if let Key::Symbol(sym) = key {
+            let base = if matches!(self.base(obj), Base::Object(_)) {
+                obj
+            } else {
+                Value::UNDEFINED
+            };
+            let nogc = self.s.nogc();
+            let g = self.global_value();
+            if builtins::unfinished_symbol(nogc, self.intrinsics, g, base, sym) {
+                return Ok(self.fail()?);
+            }
+        }
         if matches!(&key, Key::Name(u) if u.iter().copied().eq("__proto__".encode_utf16())) {
             // The Object.prototype accessor sets the prototype (1.13).
             return Ok(self.fail()?);

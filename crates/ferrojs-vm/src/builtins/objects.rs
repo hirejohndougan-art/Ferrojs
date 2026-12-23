@@ -640,11 +640,20 @@ fn to_string(it: &mut Interp<'_, '_>, this: Value) -> Completion {
             .as_ref()
             .expect("made with the intrinsics");
         let proto = Value::object(HeapRef(sym.prototype.get(it.s.nogc()).offset()));
-        match props::get_own_property(it, proto, key) {
-            Some((PropertyValue::Data(v), _)) => v,
-            None => Value::UNDEFINED,
-            // A getter would see the wrapper object as `this`.
-            Some(_) => return it.fail(),
+        // Get up the chain from Symbol.prototype.
+        let mut cur = proto;
+        loop {
+            match props::get_own_property(it, cur, key) {
+                Some((PropertyValue::Data(v), _)) => break v,
+                // A getter would see the wrapper object as `this`.
+                Some(_) => return it.fail(),
+                None => {
+                    cur = props::prototype_value(it, cur);
+                    if cur.is_null() {
+                        break Value::UNDEFINED;
+                    }
+                }
+            }
         }
     } else {
         Value::UNDEFINED

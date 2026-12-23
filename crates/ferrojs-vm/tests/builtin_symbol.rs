@@ -132,6 +132,12 @@ const SYMBOL_CASES: &[&[&str]] = &[
     &["var src = {}; for (var i = 0; i < 64; i++) src['x' + i] = i; for (var i = 0; i < 64; i++) delete src['x' + i]; var victim = Symbol('victim'); var imp = {}; Object.defineProperty(src, 'a', { enumerable: true, get: function () { delete src[victim]; for (var i = 0; i < 30; i++) imp[i] = Symbol('impostor' + i); return 1; } }); src[victim] = 1; var t = Object.assign({}, src); var syms = Object.getOwnPropertySymbols(t); var result = syms.length + ',' + (syms[0] ? syms[0].description : '') + ',' + t.a;"],
     &["var result; try { `${Symbol()}`; } catch (e) { result = e.name; }"],
     &["var d = Object.getOwnPropertyDescriptor(Symbol.prototype, 'description'); var o = { g: d.get }; var result; try { o.g(); } catch (e) { result = e.name; }"],
+    // Review round 2.
+    &["var o = {}; o[Symbol.toPrimitive] = function (h) { return 'k' + h; }; var q = {}; Object.defineProperty(q, o, { value: 1, enumerable: true }); var result = String(o) + Symbol(o).description + Object.keys(q)[0] + ({ kstring: 1 }).hasOwnProperty(o);"],
+    &["var o = {}; o[Symbol.toPrimitive] = function () { return {}; }; var result; try { String(o); } catch (e) { result = e.name; }"],
+    &["var o = {}; o[Symbol.toPrimitive] = 5; var result; try { String(o); } catch (e) { result = e.name; }"],
+    &["var o = { toString: function () { return 'ts'; } }; o[Symbol.toPrimitive] = undefined; var result = String(o);"],
+    &["Symbol.prototype.ots = Object.prototype.toString; delete Symbol.prototype[Symbol.toStringTag]; Object.prototype[Symbol.toStringTag] = 'Q'; var result = Symbol().ots();"],
 ];
 
 #[test]
@@ -151,6 +157,10 @@ fn unfinished_symbol_members_fail_cleanly() {
         "var result = typeof Object.keys({})[Symbol.iterator];",
         "var result = Symbol.iterator in Object.keys({});",
         "var result = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Object.keys({})), Symbol.unscopables);",
+        "var F = function () {}; Object.defineProperty(F, Symbol.hasInstance, { value: function () { return true; } }); var result = 1 instanceof F;",
+        "var F = {}; F[Symbol.hasInstance] = function () { return true; }; var result = 1 instanceof F;",
+        "var f = function () {}; f[Symbol.hasInstance] = 1;",
+        "var a = Object.keys({}); a[Symbol.unscopables] = 1;",
     ] {
         let f = compile_script_source(src).unwrap();
         assert_eq!(

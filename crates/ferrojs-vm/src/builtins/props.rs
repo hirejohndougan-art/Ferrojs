@@ -237,14 +237,42 @@ pub(crate) fn check_reflection(
     Ok(())
 }
 
-/// ToPrimitive(`v`, `hint`) (§7.1.1) without `@@toPrimitive`, which
-/// comes with symbols (1.13c, 1.13d).
+/// ToPrimitive(`v`, `hint`) (§7.1.1).
 pub(crate) fn to_primitive(it: &mut Interp<'_, '_>, v: Value, hint: Hint) -> Completion {
     if object_of(it, v).is_none() {
         // Step 2. Return input.
         return Ok(v);
     }
-    // Step 1b-d: no `@@toPrimitive` yet. Step 1d: OrdinaryToPrimitive.
+    // Step 1a. Let exoticToPrim be ? GetMethod(input, @@toPrimitive).
+    let w = super::symbol::well_known(it, super::WellKnown::ToPrimitive);
+    let sym = crate::symbol::of_value(it.s.nogc(), w)
+        .expect("a symbol")
+        .offset();
+    let exotic = get(it, v, PropKey::Symbol(sym), v)?;
+    // Step 1b. If exoticToPrim is not undefined.
+    if !exotic.is_undefined() && !exotic.is_null() {
+        // GetMethod step 3: not callable is a TypeError.
+        if !is_callable(it, exotic) {
+            return type_error(it, "Symbol.toPrimitive is not a function");
+        }
+        keep(it, exotic)?;
+        // Step 1b.i-iii. The hint as a string.
+        let text = match hint {
+            Hint::String => "string",
+            Hint::Number => "number",
+        };
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let h = it.make_string(&units)?;
+        keep(it, h)?;
+        // Step 1b.iv. Let result be ? Call(exoticToPrim, input, « hint »).
+        let result = it.call_value(exotic, v, &[h])?;
+        // Step 1b.v-vi. Not an object: return it; else a TypeError.
+        if object_of(it, result).is_none() {
+            return Ok(result);
+        }
+        return type_error(it, "Symbol.toPrimitive returned an object");
+    }
+    // Step 1d. Return ? OrdinaryToPrimitive(input, preferredType).
     ordinary_to_primitive(it, v, hint)
 }
 
