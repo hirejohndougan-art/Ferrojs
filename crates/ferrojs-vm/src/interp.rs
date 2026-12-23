@@ -1273,6 +1273,11 @@ impl Interp<'_, '_> {
         to_number(v)
     }
 
+    /// The string cell of string value `v` (for the built-ins).
+    pub(crate) fn string_cell_of(&self, v: Value) -> Option<Gc<'_, JsString>> {
+        string_cell(self.s.nogc(), v)
+    }
+
     /// ToNumber for primitives other than symbols (for the built-ins).
     pub(crate) fn number_of(&self, v: Value) -> Option<f64> {
         self.num(v)

@@ -121,6 +121,11 @@ const STRING_METHOD_CASES: &[&[&str]] = &[
     &["var sep = {}; sep[Symbol.split] = function (s, l) { return 'c' + s + l; }; var result = 'x-y'.split(sep, 3);"],
     &["var o = { toString: function () { return 'a' + '-b-c'; } }; var parts = 'q'.split.length + ''; var result = parts + String(Object('x-y').split('-').length);"],
     &["var big = ''; for (var i = 0; i < 100; i++) big += String.fromCharCode(97 + i % 26) + ' '; var w = big.split(' '); var result = w.length + w[99] + big.toUpperCase().slice(0, 9) + big.trim().length + big.indexOf('z');"],
+    // Review round 1.
+    &["var S = String.fromCharCode; var result = ('A' + S(0x301) + S(0x3A3)).toLowerCase().charCodeAt(2) + ',' + S(0x391, 0x3A3, 0x301, 0x391).toLowerCase().charCodeAt(1) + ',' + S(0x1C5, 0x3A3).toLowerCase().charCodeAt(1) + ',' + S(0x85).trim().length;"],
+    &["var s = 'x'.repeat(20000); var n = 0; for (var i = 0; i < 20000; i++) n += s.charCodeAt(i) + s.at(i).length; var result = n + s.codePointAt(5) + String(s.charAt(-1).length);"],
+    &["var h = 'a'.repeat(5000); var result = h.indexOf('a'.repeat(2000) + 'b') + ',' + h.lastIndexOf('a'.repeat(3)) + ',' + 'abcabcab'.lastIndexOf('cab', 4) + ',' + 'abcabcab'.indexOf('bcab', 2) + ',' + h.includes('aab');"],
+    &["var result = String.fromCharCode(0x3A3).repeat(3000).toLowerCase().charCodeAt(2999);"],
 ];
 
 #[test]

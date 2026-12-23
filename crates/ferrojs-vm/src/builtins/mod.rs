@@ -21,6 +21,7 @@ mod string;
 mod string_methods;
 mod symbol;
 mod unfinished;
+mod unicode_case;
 
 pub(crate) use primitives::PrimitiveIntrinsics;
 pub(crate) use symbol::{SymbolIntrinsics, WellKnown};

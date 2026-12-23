@@ -38,10 +38,18 @@ pub(super) fn call(it: &mut Interp<'_, '_>, b: Builtin, this: Value, args: &[Val
                 // Step 2e. UTF16EncodeCodePoint.
                 push_code_point(&mut units, cp as u32);
                 if units.len() > MAX_STRING_UNITS {
-                    return it.fail();
+                    return Err(it.throw_error(ErrorType::Range, "invalid string length"));
                 }
             }
             string(it, units)
+        }
+        Builtin::StringAt
+        | Builtin::StringCharAt
+        | Builtin::StringCharCodeAt
+        | Builtin::StringCodePointAt
+            if this.is_string() =>
+        {
+            unit_method(it, b, this, arg(0))
         }
         _ => {
             // Every prototype method starts with RequireObjectCoercible
@@ -49,6 +57,45 @@ pub(super) fn call(it: &mut Interp<'_, '_>, b: Builtin, this: Value, args: &[Val
             let s = this_string(it, this)?;
             method(it, b, s, args, arg)
         }
+    }
+}
+
+/// `at`, `charAt`, `charCodeAt` and `codePointAt` on a string `this`,
+/// reading its units in place instead of copying it (the this value is
+/// a primitive in a register, so it stays reachable).
+fn unit_method(it: &mut Interp<'_, '_>, b: Builtin, this: Value, pos: Value) -> Completion {
+    let rel = to_integer_or_infinity(it, pos)?;
+    let nogc = it.s.nogc();
+    let cell = it.string_cell_of(this).expect("a string");
+    let len = f64::from(crate::string::len(nogc, cell));
+    let k = if b == Builtin::StringAt && rel < 0.0 {
+        len + rel
+    } else {
+        rel
+    };
+    if k < 0.0 || k >= len {
+        return match b {
+            Builtin::StringCharAt => string(it, Vec::new()),
+            Builtin::StringCharCodeAt => Ok(Value::number(f64::NAN)),
+            _ => Ok(Value::UNDEFINED),
+        };
+    }
+    let k = k as u32;
+    let unit = |i: u32| crate::string::unit_at(nogc, cell, i).expect("below the length");
+    let u = unit(k);
+    match b {
+        Builtin::StringCharCodeAt => Ok(Value::from_i32(i32::from(u))),
+        Builtin::StringCodePointAt => {
+            let mut cp = u32::from(u);
+            if (0xD800..0xDC00).contains(&cp) && f64::from(k + 1) < len {
+                let lo = u32::from(unit(k + 1));
+                if (0xDC00..0xE000).contains(&lo) {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                }
+            }
+            Ok(Value::from_i32(cp as i32))
+        }
+        _ => string(it, vec![u]),
     }
 }
 
@@ -101,7 +148,7 @@ fn method(
             for &a in args {
                 let next = props::to_string(it, a)?;
                 if out.len() + next.len() > MAX_STRING_UNITS {
-                    return it.fail();
+                    return Err(it.throw_error(ErrorType::Range, "invalid string length"));
                 }
                 out.extend(next);
             }
@@ -155,11 +202,10 @@ fn method(
             let start = pos.clamp(0.0, len) as usize;
             let found = if search.len() > s.len() {
                 None
+            } else if search.is_empty() {
+                Some(start)
             } else {
-                let last = start.min(s.len() - search.len());
-                (0..=last)
-                    .rev()
-                    .find(|&i| s[i..i + search.len()] == search[..])
+                last_index_of(&s, &search, start.min(s.len() - search.len()))
             };
             Ok(Value::number(found.map_or(-1.0, |i| i as f64)))
         }
@@ -356,7 +402,7 @@ fn this_string(it: &mut Interp<'_, '_>, this: Value) -> Result<Vec<u16>, Thrown>
 
 fn string(it: &mut Interp<'_, '_>, units: Vec<u16>) -> Completion {
     if units.len() > MAX_STRING_UNITS {
-        return it.fail();
+        return Err(it.throw_error(ErrorType::Range, "invalid string length"));
     }
     it.make_string(&units)
 }
@@ -377,15 +423,57 @@ fn to_length(it: &mut Interp<'_, '_>, v: Value) -> Result<f64, Thrown> {
 }
 
 /// StringIndexOf (§6.1.4.1): the first index `>= from` where `search`
-/// occurs in `s`.
+/// occurs in `s`. Linear in both lengths (Knuth-Morris-Pratt for
+/// needles past a few units).
 fn index_of(s: &[u16], search: &[u16], from: usize) -> Option<usize> {
     if search.is_empty() {
         return (from <= s.len()).then_some(from);
     }
-    if search.len() > s.len() {
+    if search.len() > s.len() || from > s.len() - search.len() {
         return None;
     }
-    (from..=s.len() - search.len()).find(|&i| s[i..i + search.len()] == search[..])
+    if search.len() <= 4 {
+        return (from..=s.len() - search.len()).find(|&i| s[i..i + search.len()] == search[..]);
+    }
+    let fail = failure(search);
+    let mut q = 0;
+    for (i, &c) in s.iter().enumerate().skip(from) {
+        while q > 0 && search[q] != c {
+            q = fail[q - 1];
+        }
+        if search[q] == c {
+            q += 1;
+        }
+        if q == search.len() {
+            return Some(i + 1 - q);
+        }
+    }
+    None
+}
+
+/// The last index `<= last` where `search` occurs in `s` (`search` not
+/// empty, fitting in `s`): [`index_of`] on the reversed strings.
+fn last_index_of(s: &[u16], search: &[u16], last: usize) -> Option<usize> {
+    let end = last + search.len();
+    let rs: Vec<u16> = s[..end].iter().rev().copied().collect();
+    let rn: Vec<u16> = search.iter().rev().copied().collect();
+    index_of(&rs, &rn, 0).map(|r| end - r - search.len())
+}
+
+/// The KMP failure function of `p`.
+fn failure(p: &[u16]) -> Vec<usize> {
+    let mut f = vec![0; p.len()];
+    let mut k = 0;
+    for i in 1..p.len() {
+        while k > 0 && p[k] != p[i] {
+            k = f[k - 1];
+        }
+        if p[k] == p[i] {
+            k += 1;
+        }
+        f[i] = k;
+    }
+    f
 }
 
 /// CodePointAt (§11.1.4): the code point at `i` and its length in code
@@ -442,16 +530,45 @@ fn map_case(s: &[u16], upper: bool) -> Vec<u16> {
     out
 }
 
-/// Unicode's Final_Sigma condition at `i`: a cased letter before it
-/// (skipping case-ignorable ones) and none after.
+/// Unicode's Final_Sigma condition for the Σ at `i` (SpecialCasing):
+/// before it, skipping Case_Ignorable code points, a Cased one; after
+/// it, skipping them likewise, none. Scans only as far as it must.
 fn final_sigma(s: &[u16], i: usize) -> bool {
-    let before = String::from_utf16_lossy(&s[..i]);
-    let after = String::from_utf16_lossy(&s[i + 1..]);
-    let cased = |c: char| c.is_lowercase() || c.is_uppercase();
-    let ignorable = |c: char| matches!(c, '\'' | '.' | ':' | '^' | '`' | '\u{AD}' | '\u{2019}');
-    let prev = before.chars().rev().find(|&c| !ignorable(c));
-    let next = after.chars().find(|&c| !ignorable(c));
-    prev.is_some_and(cased) && !next.is_some_and(cased)
+    use super::unicode_case::{contains, CASED, CASE_IGNORABLE};
+    let ignorable = |c: u32| contains(&CASE_IGNORABLE, c);
+    let cased = |c: u32| contains(&CASED, c);
+    // Backward: the code point ending at `j`.
+    let mut j = i;
+    let before = loop {
+        if j == 0 {
+            break false;
+        }
+        let mut c = u32::from(s[j - 1]);
+        let mut n = 1;
+        if (0xDC00..0xE000).contains(&c) && j >= 2 {
+            let hi = u32::from(s[j - 2]);
+            if (0xD800..0xDC00).contains(&hi) {
+                c = 0x10000 + ((hi - 0xD800) << 10) + (c - 0xDC00);
+                n = 2;
+            }
+        }
+        j -= n;
+        if !ignorable(c) {
+            break cased(c);
+        }
+    };
+    if !before {
+        return false;
+    }
+    let mut k = i + 1;
+    while k < s.len() {
+        let (c, n) = code_point_at(s, k);
+        k += n;
+        if !ignorable(c) {
+            return !cased(c);
+        }
+    }
+    true
 }
 
 /// TrimString (§22.1.3.32.1): WhiteSpace and LineTerminators off the
