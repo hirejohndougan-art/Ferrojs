@@ -376,6 +376,18 @@ pub(crate) fn call(
     result
 }
 
+/// Set(`a`, "length", `v`) for array `a` from script (OrdinarySet, then
+/// ArraySetLength, ECMA-262 §10.4.2.4): whether it was accepted; a
+/// `RangeError` for an invalid length.
+pub(crate) fn set_array_length(
+    it: &mut Interp<'_, '_>,
+    a: Value,
+    v: Value,
+) -> Result<bool, Thrown> {
+    let k = props::PropKey::Name(it.intrinsics.length.get(it.s.nogc()).offset());
+    props::set(it, a, k, v)
+}
+
 /// A built-in function object for `b`, named `name`, with prototype
 /// `proto` (`Function.prototype` unless given).
 fn new_builtin(

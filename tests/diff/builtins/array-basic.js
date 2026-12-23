@@ -74,3 +74,26 @@ p(o.reverse().join() + ' ' + o.pop() + ' ' + o.length + ' ' + (2 in o));
 // Elements with a toString of their own.
 var t = { toString: function () { return 'T'; } };
 p([t, t].join() + ' ' + [1, t].indexOf(t));
+
+// Assigning `length` from script (ArraySetLength).
+var len = [1, 2, 3, 4];
+len.length = 2;
+p(String(len) + ' ' + len.length);
+len.length = 5;
+p(len.length + ' ' + (3 in len));
+try {
+  len.length = -1;
+} catch (e) {
+  p(e.name);
+}
+var frozen = Object.freeze([1, 2]);
+frozen.length = 0;
+p(frozen.length);
+(function () {
+  'use strict';
+  try {
+    frozen.length = 0;
+  } catch (e) {
+    p(e.name);
+  }
+})();

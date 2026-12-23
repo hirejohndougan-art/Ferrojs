@@ -145,3 +145,15 @@ fn searching_and_joining_match_node() {
         &["var result = [1, [2, [3]], null, undefined].toString() + [].concat([1], 2, [[3]]).length;"],
     ]);
 }
+
+#[test]
+fn assigning_length_matches_node() {
+    match_node(&[
+        &["var a = [1, 2, 3, 4]; a.length = 2; var result = a.join() + a.length;"],
+        &["var a = [1, 2]; a.length = 5; var result = a.length + ',' + (3 in a);"],
+        &["var a = []; var result; try { a.length = 4294967296; } catch (e) { result = e.name; }"],
+        &["var a = Object.freeze([1]); a.length = 0; var result = a.length;"],
+        &["'use strict'; var a = Object.freeze([1]); var result; try { a.length = 0; } catch (e) { result = e.name; }"],
+        &["var a = [1, 2, 3]; Object.defineProperty(a, 1, { configurable: false }); a.length = 0; var result = a.length;"],
+    ]);
+}

@@ -1445,6 +1445,17 @@ impl Interp<'_, '_> {
     /// property `key` of object `o` to `v`, interning a named key. Returns
     /// whether the object accepted it.
     fn put(&mut self, o: Value, key: Key, v: Value, define: bool) -> Result<SetResult, Thrown> {
+        if let Key::Name(units) = &key {
+            if !define
+                && is_length(units)
+                && cell_of::<Object>(self.s.nogc(), o, CellKind::Object)
+                    .is_some_and(|obj| elements::is_array(self.s.nogc(), obj))
+            {
+                // OrdinarySet of an array's `length`: ArraySetLength
+                // (task 1.13f).
+                return builtins::set_array_length(self, o, v).map(SetResult::Done);
+            }
+        }
         let tables = &mut *self.tables;
         let done = self.s.scope(|n| {
             let nogc = n.nogc();
@@ -1462,7 +1473,8 @@ impl Interp<'_, '_> {
                 Key::Index(i) => elements::set(n, obj, i, v).map(|ok| Some(SetResult::Done(ok))),
                 Key::Name(units) => {
                     if is_length(&units) && elements::is_array(n.nogc(), obj.get(n.nogc())) {
-                        // ArraySetLength comes with the Array built-ins.
+                        // CreateDataProperty of an array's `length`: not
+                        // something the compiler emits.
                         return Ok(None);
                     }
                     let k = string::atom_units(n, tables, &units)?.bind(n.nogc());

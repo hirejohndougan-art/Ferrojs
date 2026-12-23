@@ -826,7 +826,7 @@ fn join(it: &mut Interp<'_, '_>, this: Value, separator: Value) -> Completion {
                         i += 1.0;
                     }
                     if i < hi && i >= k + 64.0 {
-                        let p = present.insert(Present::new(it, o, 0.0, hi));
+                        let p = present.insert(Present::new(it, o, k, hi));
                         p.next_after(k).unwrap_or(hi)
                     } else {
                         i

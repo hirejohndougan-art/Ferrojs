@@ -728,8 +728,8 @@ pub(crate) fn dense_capacity(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Option<u32> {
 /// `shift`, `unshift` and `splice` when nothing can observe it. Refused
 /// (`false`, nothing changed) unless `o` is an extensible array with a
 /// writable length and a dense store holding every source and target
-/// below its length and capacity, and no non-writable element exists anywhere. The caller makes
-/// sure no prototype has an element in the range.
+/// below its length and capacity (a dense store's elements are all
+/// plain). The caller makes sure no prototype has an element.
 pub(crate) fn move_dense(nogc: NoGc<'_>, o: Gc<'_, Object>, lo: u32, hi: u32, by: i64) -> bool {
     let Some(e) = store(nogc, o) else {
         return false;
@@ -742,7 +742,6 @@ pub(crate) fn move_dense(nogc: NoGc<'_>, o: Gc<'_, Object>, lo: u32, hi: u32, by
     if !is_array(nogc, o)
         || is_sparse(nogc, e)
         || nogc.read_u64(e, 0) & LENGTH_READONLY != 0
-        || NON_WRITABLE_MADE.load(Ordering::Relaxed)
         || !object::is_extensible(nogc, o)
         || first < 0
         || last >= len
