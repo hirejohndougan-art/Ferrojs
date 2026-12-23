@@ -375,8 +375,8 @@ fn to_string_of_what_needs_script_code_fails_cleanly() {
     // and String's functions come later (1.13b, 1.13e).
     for src in [
         "var result = String(function () {});",
-        "var result = String.fromCharCode;",
-        "var result = 'a'.charAt(0);",
+        "var result = String.raw;",
+        "var result = 'a'.normalize();",
     ] {
         let f = compile_script_source(src).unwrap();
         assert_eq!(
