@@ -327,6 +327,36 @@ pub fn delete(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> bool {
     true
 }
 
+/// Appends `v` to array `o` if that needs no allocation: a dense store
+/// with room at its length. `false` leaves the array as it was (the
+/// caller takes the general path, [`set`]).
+#[inline]
+pub(crate) fn append_in_place(nogc: NoGc<'_>, o: Gc<'_, Object>, v: Value) -> bool {
+    let Some(e) = store(nogc, o) else {
+        return false;
+    };
+    let len = nogc.read_u32(e, LENGTH);
+    if !is_array(nogc, o)
+        || is_sparse(nogc, e)
+        || len >= cap_of(nogc, e)
+        || v.is_uninitialized()
+        || !object::is_extensible(nogc, o)
+    {
+        return false;
+    }
+    let bits = v.to_bits();
+    let referent = match crate::value_ref(bits) {
+        Some(r) => match nogc.handle::<()>(r) {
+            Some(c) => Some(c),
+            None => return false,
+        },
+        None => None,
+    };
+    nogc.write_value_bits(e, DATA + 8 * len, bits, referent);
+    nogc.write_u32(e, LENGTH, len + 1);
+    true
+}
+
 /// Adds `count` holes at the end of array `o`; `false` for a non-array or
 /// past the largest array length.
 pub fn grow_length(nogc: NoGc<'_>, o: Gc<'_, Object>, count: u32) -> bool {

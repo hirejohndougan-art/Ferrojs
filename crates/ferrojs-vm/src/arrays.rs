@@ -50,6 +50,12 @@ impl Interp<'_, '_> {
     /// Appends `v` to array `arr` (CreateDataPropertyOrThrow at its
     /// length). Both must be rooted by the caller (registers are).
     pub(crate) fn array_push(&mut self, arr: Value, v: Value) -> Result<(), Thrown> {
+        let nogc = self.s.nogc();
+        if cell_of::<Object>(nogc, arr, CellKind::Object)
+            .is_some_and(|a| elements::append_in_place(nogc, a, v))
+        {
+            return Ok(());
+        }
         let done = self.s.scope(|n| {
             let nogc = n.nogc();
             let Some(a) = cell_of::<Object>(nogc, arr, CellKind::Object) else {
@@ -153,6 +159,9 @@ impl Interp<'_, '_> {
             let a = elements::new_array_with(n, tables, Some(proto), cap)?.bind(n.nogc());
             let a = n.root(a);
             for (i, &v) in args.iter().enumerate() {
+                if elements::append_in_place(n.nogc(), a.get(n.nogc()), v) {
+                    continue;
+                }
                 let ok = n.scope(|m| match rooted(m, v) {
                     Some(v) => elements::set(m, a, i as u32, v),
                     None => Ok(false),
@@ -171,6 +180,7 @@ impl Interp<'_, '_> {
     }
 
     /// How many arguments spread call `site` passes.
+    #[cold]
     pub(crate) fn spread_argc(&self, site: &CallSite) -> u32 {
         let nogc = self.s.nogc();
         cell_of::<Object>(nogc, self.reg(site.args), CellKind::Object)
@@ -178,6 +188,7 @@ impl Interp<'_, '_> {
     }
 
     /// The arguments of spread call `site`: its array's elements.
+    #[cold]
     pub(crate) fn spread_args(&mut self, site: &CallSite) -> Result<Vec<Value>, Thrown> {
         let nogc = self.s.nogc();
         let arr = cell_of::<Object>(nogc, self.reg(site.args), CellKind::Object)
