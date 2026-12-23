@@ -15,6 +15,9 @@ ferrojs-value = { path = "../ferrojs-value" }
 ferrojs-vm = { path = "../ferrojs-vm" }
 serde_json = "1"
 
+[dev-dependencies]
+ferrojs = { path = "../ferrojs" }
+
 # Valgrind benchmarks run on Linux only; elsewhere the bench is an empty stub
 # so `cargo clippy --all-targets` still works on macOS and Windows CI.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -26,6 +29,10 @@ bench = false
 
 [[bin]]
 name = "benchcheck"
+bench = false
+
+[[bin]]
+name = "vsqjs"
 bench = false
 
 [[bench]]

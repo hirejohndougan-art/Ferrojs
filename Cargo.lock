@@ -185,6 +185,7 @@ dependencies = [
 name = "ferrojs-bench"
 version = "0.0.1"
 dependencies = [
+ "ferrojs",
  "ferrojs-bytecode",
  "ferrojs-compiler",
  "ferrojs-core",

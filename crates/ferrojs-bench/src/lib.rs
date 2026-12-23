@@ -4,8 +4,11 @@
 //! gungraun. This library holds the deterministic inputs they share and the
 //! code behind the `benchcheck` tool, which compares the counts with the
 //! stored baseline in `conformance/bench-baseline.txt` and checks that the
-//! scaling workloads grow linearly ([`scaling`]).
+//! scaling workloads grow linearly ([`scaling`]), and the parts of the
+//! `vsqjs` wall-clock comparison with QuickJS that need no processes
+//! ([`versus`], task 1.15).
 
 pub mod baseline;
 pub mod inputs;
 pub mod scaling;
+pub mod versus;
