@@ -14,6 +14,7 @@
 //! it can't do yet.
 
 mod error;
+mod math;
 mod string;
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
@@ -49,7 +50,13 @@ pub(crate) enum Builtin {
     UriError,
     ErrorToString,
     String,
+    /// A function of the `Math` object (task 1.13h, D-120).
+    Math(math::MathFn),
 }
+
+/// The first internal-word index of the `Math` functions; the ones below
+/// it are [`BUILTINS`].
+const MATH_BASE: u32 = 0x100;
 
 const BUILTINS: [Builtin; 9] = [
     Builtin::Error,
@@ -65,22 +72,39 @@ const BUILTINS: [Builtin; 9] = [
 
 impl Builtin {
     pub(crate) fn from_index(i: u32) -> Option<Builtin> {
-        BUILTINS.get(i as usize).copied()
+        match i.checked_sub(MATH_BASE) {
+            Some(m) => math::MathFn::from_index(m).map(Builtin::Math),
+            None => BUILTINS.get(i as usize).copied(),
+        }
+    }
+
+    /// The index in the internal word.
+    fn index(self) -> u32 {
+        match self {
+            Builtin::Math(f) => MATH_BASE + f as u32,
+            b => BUILTINS
+                .iter()
+                .position(|&x| x == b)
+                .expect("every other built-in is listed") as u32,
+        }
     }
 
     fn word(self) -> u64 {
-        BUILTIN_TAG | self as u64
+        BUILTIN_TAG | u64::from(self.index())
     }
 
     /// Whether `new` may call it (ECMA-262 §10.3: built-in functions that
     /// aren't constructors have no \[\[Construct\]\]).
     pub(crate) fn is_constructor(self) -> bool {
-        !matches!(self, Builtin::ErrorToString)
+        !matches!(self, Builtin::ErrorToString | Builtin::Math(_))
     }
 
     /// The error type of an error constructor.
     fn error_type(self) -> Option<ErrorType> {
-        ERROR_TYPES.get(self as usize).copied()
+        match self {
+            Builtin::Math(_) => None,
+            b => ERROR_TYPES.get(b.index() as usize).copied(),
+        }
     }
 }
 
@@ -182,6 +206,7 @@ pub(crate) fn call(
     match b {
         Builtin::ErrorToString => error::to_string(it, this),
         Builtin::String => string::call(it, args, new_target),
+        Builtin::Math(f) => math::call(it, f, args),
         _ => {
             let ty = b.error_type().expect("the rest are error constructors");
             error::construct(it, ty, args, new_target)
@@ -300,7 +325,7 @@ pub(crate) fn make_intrinsics(
 }
 
 /// Installs the built-in globals on the new global object `global`: the
-/// error constructors and `String`.
+/// error constructors, `String` and `Math`.
 pub(crate) fn install_globals(
     s: &mut Scope<'_>,
     tables: &mut Tables,
@@ -313,7 +338,8 @@ pub(crate) fn install_globals(
     }
     let f = new_builtin(s, tables, intr, Builtin::String, "String", 1, None)?;
     let v = value_of(&f, s);
-    define_value(s, tables, global, "String", v, METHOD)
+    define_value(s, tables, global, "String", v, METHOD)?;
+    math::install(s, tables, intr, global)
 }
 
 /// A new error object (with \[\[ErrorData\]\]) whose prototype is the
