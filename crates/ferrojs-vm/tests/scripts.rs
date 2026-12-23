@@ -281,9 +281,9 @@ fn reading_an_unknown_computed_key_interns_nothing() {
 
 #[test]
 fn inherited_object_prototype_names_fail_cleanly() {
+    // Object.prototype's own methods exist since 1.13a; the Annex B
+    // ones don't yet.
     for src in [
-        "var o = {}; var result = o.toString;",
-        "var o = {}; var result = 'hasOwnProperty' in o;",
         "var o = {}; o.__proto__ = { a: 1 };",
         "var o = {}; var result = o.__proto__;",
         "var o = {}; o['__proto__'] = 1;",
@@ -371,16 +371,12 @@ fn errors_match_node() {
 
 #[test]
 fn to_string_of_what_needs_script_code_fails_cleanly() {
-    // Calling script functions from built-ins (ToPrimitive on ordinary
-    // objects, getters) and wrapper objects come later (1.13).
+    // Built-ins call script functions since 1.13a (builtin_object.rs);
+    // wrapper objects and Function.prototype.toString come later
+    // (1.13d, 1.13b).
     for src in [
-        "var result = String({});",
         "var result = String(function () {});",
         "var result = new String('a');",
-        "var result = String({ toString: function () { return 'x'; } });",
-        "var result = new Error({ toString: function () { return 'x'; } });",
-        "var e = new Error('m'); var o = { get name() { return 'g'; } }; o.toString = e.toString; var result = o.toString();",
-        "var result = new Error('m', { get cause() { return 1; } });",
         "var result = String.prototype;",
         "var result = String.fromCharCode;",
         "String.prototype.foo = 1;",

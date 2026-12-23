@@ -4,7 +4,7 @@
 # list. Never add a file to hide a regression: only files that never matched.
 # Format: <file>  # <why, and the task that fixes it>
 
-basics/arithmetic.js  # `Object.is` (1.13a)
+basics/arithmetic.js  # `Number.MAX_SAFE_INTEGER` (1.13d)
 basics/strings.js  # `String.prototype` methods (1.13e)
 builtins/arrays.js  # `Array` methods (1.13f, 1.13g), then `flat` and `Array.from`
 builtins/collections.js  # `Map` and `Set` (Phase 2)

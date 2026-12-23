@@ -23,7 +23,7 @@ pub(super) fn call(it: &mut Interp<'_, '_>, args: &[Value], new_target: Value) -
         Some(&v) if v.is_string() => Ok(v),
         Some(&v) => {
             // Step 2b. Let s be ? ToString(value).
-            let units = to_string_units(it, v, 0)?;
+            let units = to_string_units(it, v)?;
             let units = checked_len(it, units)?;
             // Step 3. If NewTarget is undefined, return s.
             it.make_string(&units)
