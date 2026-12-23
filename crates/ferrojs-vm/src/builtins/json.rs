@@ -759,7 +759,7 @@ fn serialize_property(
             Wrapped::Number => value = Value::number(super::primitives::to_number(it, value)?),
             Wrapped::String => {
                 let s = props::to_string(it, value)?;
-                quote(&mut ser.out, &s);
+                quote_value(it, ser, &s)?;
                 it.pop_temps(mark);
                 check_length(it, ser)?;
                 return Ok(true);
@@ -787,7 +787,7 @@ fn serialize_property(
         // Step 8. QuoteJSONString(value).
         Kind::String(_) => {
             let s = it.text(value).unwrap_or_default();
-            quote(&mut ser.out, &s);
+            quote_value(it, ser, &s)?;
             true
         }
         // Step 9. A finite number gives ToString(value), others "null".
@@ -947,6 +947,27 @@ fn key_units(it: &Interp<'_, '_>, k: PropKey) -> Vec<u16> {
             it.text(Value::string(HeapRef(a))).unwrap_or_default()
         }
     }
+}
+
+/// QuoteJSONString(`s`) appended to the output, or a `RangeError` first
+/// if the result would pass the longest string (a cheap rope can stand
+/// for a long string: its quoted form is measured before it is built).
+fn quote_value(it: &mut Interp<'_, '_>, ser: &mut Ser, s: &[u16]) -> Result<(), Thrown> {
+    let quoted: usize = 2 + s
+        .iter()
+        .map(|&u| match u {
+            0x08 | 0x09 | 0x0A | 0x0C | 0x0D | 0x22 | 0x5C => 2,
+            0..=0x1F => 6,
+            // Lone surrogates may take six units each; an upper bound.
+            0xD800..=0xDFFF => 6,
+            _ => 1,
+        })
+        .sum::<usize>();
+    if ser.out.len().saturating_add(quoted) > MAX_STRING_UNITS {
+        return Err(it.throw_error(ErrorType::Range, "the JSON text is too long"));
+    }
+    quote(&mut ser.out, s);
+    Ok(())
 }
 
 /// QuoteJSONString(`s`) (§25.5.2.3), appended to `out`.

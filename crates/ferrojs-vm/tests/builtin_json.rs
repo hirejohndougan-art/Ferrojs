@@ -149,6 +149,8 @@ fn too_deep_nesting_is_a_range_error_not_a_crash() {
         // limit instead of each getting a fresh one.
         "function deep(n, leaf) { var a = leaf; for (var i = 0; i < n; i++) a = [a]; return a; } var c = 0; var leaf = { toJSON: function () { return ++c < 16 ? JSON.stringify(deep(1990, leaf)) : 1; } }; var result; try { JSON.stringify(deep(1990, leaf)); } catch (e) { result = e.name; }",
         "var t = ''; for (var i = 0; i < 1990; i++) t += '['; t += '1'; for (var j = 0; j < 1990; j++) t += ']'; var c = 0; function rev(k, v) { if (v === 1 && c++ < 64) JSON.parse(t, rev); return v; } var result; try { JSON.parse(t, rev); } catch (e) { result = e.name; }",
+        // Review round 2: JSON levels and built-in re-entry together.
+        "function deep(n, leaf) { var a = leaf; for (var i = 0; i < n; i++) a = [a]; return a; } var leaf = { toJSON: function () { return JSON.stringify(deep(5, leaf)); } }; var result; try { JSON.stringify(deep(5, leaf)); } catch (e) { result = e.name; }",
     ] {
         let got = run_scripts(&mut vm(false), &[src]);
         assert_eq!(got, "s:52,61,6e,67,65,45,72,72,6f,72", "{src}");
@@ -175,4 +177,14 @@ fn json_functions_have_names_for_to_string() {
             .map(|u| format!("{u:x}"))
             .collect();
     assert_eq!(got, format!("s:{}", want.join(",")));
+}
+
+#[test]
+fn a_long_rope_is_measured_before_it_is_quoted() {
+    // Review round 2: 2^26 control characters would quote to 6 * 2^26
+    // units, past the longest string; a RangeError before any copy of
+    // that size.
+    let src = "var s = String.fromCharCode(1); while (s.length < (1 << 26)) s += s; var result; try { JSON.stringify(s); } catch (e) { result = e.name; }";
+    let got = run_scripts(&mut vm(false), &[src]);
+    assert_eq!(got, "s:52,61,6e,67,65,45,72,72,6f,72");
 }
