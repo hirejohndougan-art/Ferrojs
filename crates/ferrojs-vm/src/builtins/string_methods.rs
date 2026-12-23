@@ -51,6 +51,17 @@ pub(super) fn call(it: &mut Interp<'_, '_>, b: Builtin, this: Value, args: &[Val
         {
             unit_method(it, b, this, arg(0))
         }
+        Builtin::StringSlice
+        | Builtin::StringSubstring
+        | Builtin::StringSubstr
+        | Builtin::StringStartsWith
+        | Builtin::StringEndsWith
+        | Builtin::StringIncludes
+        | Builtin::StringIndexOf
+            if this.is_string() =>
+        {
+            in_place(it, b, this, arg(0), arg(1))
+        }
         _ => {
             // Every prototype method starts with RequireObjectCoercible
             // (this value) and ToString of it.
@@ -65,6 +76,8 @@ pub(super) fn call(it: &mut Interp<'_, '_>, b: Builtin, this: Value, args: &[Val
 /// a primitive in a register, so it stays reachable).
 fn unit_method(it: &mut Interp<'_, '_>, b: Builtin, this: Value, pos: Value) -> Completion {
     let rel = to_integer_or_infinity(it, pos)?;
+    // A rope is flattened once, so reading a unit doesn't copy it.
+    it.flatten_value(this);
     let nogc = it.s.nogc();
     let cell = it.string_cell_of(this).expect("a string");
     let len = f64::from(crate::string::len(nogc, cell));
@@ -96,6 +109,117 @@ fn unit_method(it: &mut Interp<'_, '_>, b: Builtin, this: Value, pos: Value) -> 
             Ok(Value::from_i32(cp as i32))
         }
         _ => string(it, vec![u]),
+    }
+}
+
+/// The unit at `i` of string `this` (flat, `i` below its length).
+fn unit_of(it: &Interp<'_, '_>, this: Value, i: usize) -> u16 {
+    let nogc = it.s.nogc();
+    let cell = it.string_cell_of(this).expect("a string");
+    crate::string::unit_at(nogc, cell, i as u32).expect("below the length")
+}
+
+/// Units `a..b` of string `this` (flat).
+fn range_of(it: &Interp<'_, '_>, this: Value, a: usize, b: usize) -> Vec<u16> {
+    (a..b).map(|i| unit_of(it, this, i)).collect()
+}
+
+/// Position-taking methods on a string `this`, reading it in place
+/// instead of copying it: ToString of a string has no effect, so the
+/// arguments convert first (the same observable order); the receiver is
+/// a primitive in a register, reachable and unchanged meanwhile.
+fn in_place(it: &mut Interp<'_, '_>, b: Builtin, this: Value, a0: Value, a1: Value) -> Completion {
+    let cell_len = |it: &Interp<'_, '_>| {
+        let nogc = it.s.nogc();
+        crate::string::len(nogc, it.string_cell_of(this).expect("a string")) as f64
+    };
+    let len = cell_len(it);
+    match b {
+        Builtin::StringSlice | Builtin::StringSubstring | Builtin::StringSubstr => {
+            let (from, to) = match b {
+                Builtin::StringSlice => {
+                    let start = relative(to_integer_or_infinity(it, a0)?, len);
+                    let end = if a1.is_undefined() {
+                        len
+                    } else {
+                        relative(to_integer_or_infinity(it, a1)?, len)
+                    };
+                    (start, end.max(start))
+                }
+                Builtin::StringSubstring => {
+                    let start = to_integer_or_infinity(it, a0)?.clamp(0.0, len);
+                    let end = if a1.is_undefined() {
+                        len
+                    } else {
+                        to_integer_or_infinity(it, a1)?.clamp(0.0, len)
+                    };
+                    (start.min(end), start.max(end))
+                }
+                _ => {
+                    let start = relative(to_integer_or_infinity(it, a0)?, len);
+                    let length = if a1.is_undefined() {
+                        len
+                    } else {
+                        to_integer_or_infinity(it, a1)?
+                    };
+                    let end = (start + length).min(len);
+                    (start, end.max(start))
+                }
+            };
+            it.flatten_value(this);
+            let units = range_of(it, this, from as usize, to as usize);
+            string(it, units)
+        }
+        _ => {
+            // startsWith, endsWith, includes: a RegExp is a TypeError.
+            if b != Builtin::StringIndexOf && is_regexp(it, a0)? {
+                return type_error(it, "the search string can't be a regular expression");
+            }
+            let search = props::to_string(it, a0)?;
+            let n = search.len();
+            let found: Option<usize> = match b {
+                Builtin::StringEndsWith => {
+                    let end = if a1.is_undefined() {
+                        len
+                    } else {
+                        to_integer_or_infinity(it, a1)?.clamp(0.0, len)
+                    } as usize;
+                    it.flatten_value(this);
+                    let ok =
+                        end >= n && (0..n).all(|k| unit_of(it, this, end - n + k) == search[k]);
+                    return Ok(Value::from_bool(ok));
+                }
+                Builtin::StringStartsWith => {
+                    let start = to_integer_or_infinity(it, a1)?.clamp(0.0, len) as usize;
+                    it.flatten_value(this);
+                    let ok = start + n <= len as usize
+                        && (0..n).all(|k| unit_of(it, this, start + k) == search[k]);
+                    return Ok(Value::from_bool(ok));
+                }
+                _ => {
+                    let pos = to_integer_or_infinity(it, a1)?.clamp(0.0, len) as usize;
+                    it.flatten_value(this);
+                    let total = len as usize;
+                    if n == 0 {
+                        Some(pos)
+                    } else if n > total || pos > total - n {
+                        None
+                    } else if n <= 4 {
+                        // Short needles: scan in place, stopping at the
+                        // first match.
+                        (pos..=total - n)
+                            .find(|&i| (0..n).all(|k| unit_of(it, this, i + k) == search[k]))
+                    } else {
+                        let tail = range_of(it, this, pos, total);
+                        index_of(&tail, &search, 0).map(|i| i + pos)
+                    }
+                }
+            };
+            Ok(match b {
+                Builtin::StringIncludes => Value::from_bool(found.is_some()),
+                _ => Value::number(found.map_or(-1.0, |i| i as f64)),
+            })
+        }
     }
 }
 
@@ -326,8 +450,8 @@ pub(super) fn split(it: &mut Interp<'_, '_>, this: Value, args: &[Value]) -> Com
     if this.is_undefined() || this.is_null() {
         return Err(it.error(ferrojs_bytecode::ErrorKind::NullishBase));
     }
-    // Step 2. If separator is neither undefined nor null: its @@split
-    // method, if any, decides.
+    // Step 2. If separator is an Object (the current draft; ES2025 said
+    // "neither undefined nor null"), its @@split method, if any, decides.
     if !separator.is_undefined() && !separator.is_null() {
         if let Some(f) = get_method(it, separator, WellKnown::Split)? {
             keep(it, f)?;
@@ -534,9 +658,18 @@ fn map_case(s: &[u16], upper: bool) -> Vec<u16> {
 /// before it, skipping Case_Ignorable code points, a Cased one; after
 /// it, skipping them likewise, none. Scans only as far as it must.
 fn final_sigma(s: &[u16], i: usize) -> bool {
-    use super::unicode_case::{contains, CASED, CASE_IGNORABLE};
+    use super::unicode_case::{contains, CASE_IGNORABLE};
     let ignorable = |c: u32| contains(&CASE_IGNORABLE, c);
-    let cased = |c: u32| contains(&CASED, c);
+    // Cased = Lowercase ∪ Uppercase ∪ Lt; a titlecase letter is the one
+    // that changes under both mappings without being either.
+    let cased = |c: u32| {
+        char::from_u32(c).is_some_and(|ch| {
+            ch.is_lowercase()
+                || ch.is_uppercase()
+                || (ch.to_lowercase().ne(std::iter::once(ch))
+                    && ch.to_uppercase().ne(std::iter::once(ch)))
+        })
+    };
     // Backward: the code point ending at `j`.
     let mut j = i;
     let before = loop {
@@ -590,9 +723,10 @@ fn trim(s: &[u16], start: bool, end: bool) -> Vec<u16> {
     s[a..b].to_vec()
 }
 
-/// GetMethod(`v`, well-known symbol `w`) (§7.3.11): `None` for undefined
-/// or null, a TypeError if not callable. Only objects can have one now
-/// (the primitives' prototypes have no such methods).
+/// GetMethod(`v`, well-known symbol `w`) (§7.3.11) for an object `v`:
+/// `None` for a primitive (the callers only look on objects, as the
+/// current draft says) or an undefined or null method, a TypeError if
+/// not callable.
 fn get_method(it: &mut Interp<'_, '_>, v: Value, w: WellKnown) -> Result<Option<Value>, Thrown> {
     if props::object_of(it, v).is_none() {
         return Ok(None);

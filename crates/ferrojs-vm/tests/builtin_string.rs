@@ -126,6 +126,9 @@ const STRING_METHOD_CASES: &[&[&str]] = &[
     &["var s = 'x'.repeat(20000); var n = 0; for (var i = 0; i < 20000; i++) n += s.charCodeAt(i) + s.at(i).length; var result = n + s.codePointAt(5) + String(s.charAt(-1).length);"],
     &["var h = 'a'.repeat(5000); var result = h.indexOf('a'.repeat(2000) + 'b') + ',' + h.lastIndexOf('a'.repeat(3)) + ',' + 'abcabcab'.lastIndexOf('cab', 4) + ',' + 'abcabcab'.indexOf('bcab', 2) + ',' + h.includes('aab');"],
     &["var result = String.fromCharCode(0x3A3).repeat(3000).toLowerCase().charCodeAt(2999);"],
+    // Review round 2.
+    &["var s = ''; for (var i = 0; i < 3000; i++) s += String.fromCharCode(97 + i % 3); var n = 0; for (var j = 0; j < 3000; j++) n += s.charCodeAt(j) + s.slice(j, j + 2).length + s.indexOf('c', j) + (s.startsWith('ab', j) ? 1 : 0) + (s.endsWith('ca', j) ? 1 : 0) + (s.includes('bca', j) ? 1 : 0); var result = n + s.substring(5, 2) + s.substr(-4, 2) + s.indexOf('abcabca', 100);"],
+    &["var log = ''; var p = { valueOf: function () { log += 'p'; return 1; } }; var q = { toString: function () { log += 'q'; return 'b'; } }; var r = 'abc'.slice(p, 2) + 'abc'.indexOf(q, p) + 'abc'.startsWith(q, p) + 'abc'.substr(p, p); var result = r + log;"],
 ];
 
 #[test]

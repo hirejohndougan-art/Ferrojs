@@ -1273,6 +1273,12 @@ impl Interp<'_, '_> {
         to_number(v)
     }
 
+    /// Flattens string value `v` if it is an unflattened rope (for the
+    /// built-ins, before reading it unit by unit).
+    pub(crate) fn flatten_value(&mut self, v: Value) {
+        self.flatten(v);
+    }
+
     /// The string cell of string value `v` (for the built-ins).
     pub(crate) fn string_cell_of(&self, v: Value) -> Option<Gc<'_, JsString>> {
         string_cell(self.s.nogc(), v)
