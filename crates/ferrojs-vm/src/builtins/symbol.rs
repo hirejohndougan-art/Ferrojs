@@ -320,14 +320,17 @@ fn key_for(it: &mut Interp<'_, '_>, sym: Value) -> Completion {
     }
 }
 
-/// ThisSymbolValue(`v`) (§20.4.3.4.1): a symbol is itself; anything
-/// else is a TypeError (Symbol wrapper objects, which hold one, come
-/// with 1.13d and must be added here).
+/// ThisSymbolValue(`v`) (§20.4.3.4.1): a symbol is itself, a Symbol
+/// object (task 1.13d) its \[\[SymbolData\]\]; anything else is a
+/// TypeError.
 fn this_symbol_value(it: &mut Interp<'_, '_>, v: Value) -> Completion {
     if symbol::of_value(it.s.nogc(), v).is_some() {
         return Ok(v);
     }
-    type_error(it, "not a symbol")
+    match super::primitives::wrapped(it, v) {
+        Some(w) if symbol::of_value(it.s.nogc(), w).is_some() => Ok(w),
+        _ => type_error(it, "not a symbol"),
+    }
 }
 
 /// SymbolDescriptiveString(`sym`) (§20.4.3.3.1): "Symbol(" description

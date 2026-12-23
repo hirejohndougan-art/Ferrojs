@@ -170,7 +170,7 @@ impl Trace for Tracer {
                 edges.push(cage.read_u32(cell + object::ELEMENTS));
                 edges.push(cage.read_u32(cell + object::SLOTS));
                 let inline = object::inline_count(header);
-                let function = header & (object::CLOSURE | object::HOST) != 0;
+                let function = header & (object::CLOSURE | object::HOST | object::WRAPPER) != 0;
                 let end = object::INLINE + 8 * inline;
                 assert!(
                     end + if function { 8 } else { 0 } <= size,
@@ -182,6 +182,10 @@ impl Trace for Tracer {
                 if header & object::CLOSURE != 0 {
                     // The closure's environment (D-057).
                     edges.push(cage.read_u32(cell + end + 4));
+                }
+                if header & object::WRAPPER != 0 {
+                    // A wrapper's primitive value (D-074).
+                    value_at(end, edges);
                 }
             }
             CellKind::Dict => {

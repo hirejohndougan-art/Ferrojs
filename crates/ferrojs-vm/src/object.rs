@@ -172,6 +172,9 @@ pub const HOST: u64 = 1 << 10;
 /// Header flag of an object with an \[\[ErrorData\]\] internal slot (made
 /// by the `Error` constructors or thrown by the engine; task 1.10c).
 pub const ERROR_DATA: u64 = 1 << 11;
+/// Header flag: a primitive wrapper object, its value in a trailing word
+/// (task 1.13d, D-074).
+pub const WRAPPER: u64 = 1 << 12;
 
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
@@ -240,6 +243,47 @@ pub fn new_function_object(
     );
     nogc.write_ref(o, 4, Some(root.get(nogc)));
     Ok(o.unbind())
+}
+
+/// A primitive wrapper object (task 1.13d, D-074): a Boolean, Number,
+/// String or Symbol object whose \[\[BooleanData\]\] (etc.) is the
+/// primitive value in a trailing word after the inline slots, like a
+/// function's internal word (traced as a value).
+pub fn new_wrapper_object(
+    s: &mut Scope<'_>,
+    t: &mut Tables,
+    proto: Root<'_, Object>,
+    value: RootedValue<'_>,
+) -> Result<Unbound<Object>, AllocError> {
+    let inline = DEFAULT_INLINE;
+    let root = shape::root_shape(s, t, Some(proto), inline)?.bind(s.nogc());
+    let root = s.root(root);
+    let cell = s.alloc::<Object>(INLINE + 8 * inline + 8)?;
+    let nogc = s.nogc();
+    let o = cell.bind(nogc);
+    let undefined = Value::UNDEFINED.to_bits();
+    for i in 0..inline {
+        nogc.write_u64(o, INLINE + 8 * i, undefined);
+    }
+    let (bits, _) = value.resolve(nogc);
+    // An initializing store into a cell allocated just now.
+    nogc.write_value_bits(o, INLINE + 8 * inline, bits, None::<Gc<'_, ()>>);
+    nogc.write_u64(
+        o,
+        0,
+        CellKind::Object as u64 | WRAPPER | (inline as u64) << 16,
+    );
+    nogc.write_ref(o, 4, Some(root.get(nogc)));
+    Ok(o.unbind())
+}
+
+/// The primitive value a wrapper object holds, if `o` is one.
+pub fn wrapped_value(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Option<Value> {
+    let h = header(nogc, o);
+    if h & WRAPPER == 0 {
+        return None;
+    }
+    Value::from_bits_checked(nogc.read_u64(o, INLINE + 8 * inline_count(h)))
 }
 
 /// Offset of function object `o`'s internal word.

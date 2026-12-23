@@ -616,9 +616,16 @@ fn to_string(it: &mut Interp<'_, '_>, this: Value) -> Completion {
             Some(_) if props::is_callable(it, this) => "Function",
             // Step 8. [[ErrorData]].
             Some(o) if crate::object::has_error_data(nogc, o) => "Error",
-            // Step 14. "Object" (Boolean, Number, String, Date and RegExp
-            // objects and arguments objects don't exist yet).
-            _ => "Object",
+            // Steps 9-11. [[BooleanData]], [[NumberData]], [[StringData]].
+            Some(o) => match crate::object::wrapped_value(nogc, o).map(|v| v.kind()) {
+                Some(Kind::Bool(_)) => "Boolean",
+                Some(Kind::Int32(_) | Kind::Double(_)) => "Number",
+                Some(Kind::String(_)) => "String",
+                _ => "Object",
+            },
+            // Step 14. "Object" (Date and RegExp objects and arguments
+            // objects don't exist yet).
+            None => "Object",
         },
         _ => return it.fail(),
     };

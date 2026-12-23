@@ -13,12 +13,15 @@
 //! abstract operations they share are in [`props`].
 
 mod error;
+mod number_format;
 mod objects;
+mod primitives;
 mod props;
 mod string;
 mod symbol;
 mod unfinished;
 
+pub(crate) use primitives::PrimitiveIntrinsics;
 pub(crate) use symbol::{SymbolIntrinsics, WellKnown};
 pub(crate) use unfinished::{
     unfinished_name, unfinished_own, unfinished_own_symbol, unfinished_symbol,
@@ -86,9 +89,29 @@ pub(crate) enum Builtin {
     SymbolProtoValueOf,
     SymbolProtoToPrimitive,
     SymbolProtoDescription,
+    Boolean,
+    BooleanProtoToString,
+    BooleanProtoValueOf,
+    Number,
+    NumberIsFinite,
+    NumberIsInteger,
+    NumberIsNaN,
+    NumberIsSafeInteger,
+    ParseFloat,
+    ParseInt,
+    GlobalIsNaN,
+    GlobalIsFinite,
+    NumberProtoToString,
+    NumberProtoToFixed,
+    NumberProtoToExponential,
+    NumberProtoToPrecision,
+    NumberProtoValueOf,
+    NumberProtoToLocaleString,
+    StringProtoToString,
+    StringProtoValueOf,
 }
 
-const BUILTINS: [Builtin; 44] = [
+const BUILTINS: [Builtin; 64] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -133,6 +156,26 @@ const BUILTINS: [Builtin; 44] = [
     Builtin::SymbolProtoValueOf,
     Builtin::SymbolProtoToPrimitive,
     Builtin::SymbolProtoDescription,
+    Builtin::Boolean,
+    Builtin::BooleanProtoToString,
+    Builtin::BooleanProtoValueOf,
+    Builtin::Number,
+    Builtin::NumberIsFinite,
+    Builtin::NumberIsInteger,
+    Builtin::NumberIsNaN,
+    Builtin::NumberIsSafeInteger,
+    Builtin::ParseFloat,
+    Builtin::ParseInt,
+    Builtin::GlobalIsNaN,
+    Builtin::GlobalIsFinite,
+    Builtin::NumberProtoToString,
+    Builtin::NumberProtoToFixed,
+    Builtin::NumberProtoToExponential,
+    Builtin::NumberProtoToPrecision,
+    Builtin::NumberProtoValueOf,
+    Builtin::NumberProtoToLocaleString,
+    Builtin::StringProtoToString,
+    Builtin::StringProtoValueOf,
 ];
 
 impl Builtin {
@@ -159,6 +202,8 @@ impl Builtin {
                 | Builtin::String
                 | Builtin::Object
                 | Builtin::Symbol
+                | Builtin::Boolean
+                | Builtin::Number
         )
     }
 
@@ -333,6 +378,26 @@ pub(crate) fn call(
         | Builtin::SymbolProtoValueOf
         | Builtin::SymbolProtoToPrimitive
         | Builtin::SymbolProtoDescription => symbol::call(it, b, this, args, new_target),
+        Builtin::Boolean
+        | Builtin::BooleanProtoToString
+        | Builtin::BooleanProtoValueOf
+        | Builtin::Number
+        | Builtin::NumberIsFinite
+        | Builtin::NumberIsInteger
+        | Builtin::NumberIsNaN
+        | Builtin::NumberIsSafeInteger
+        | Builtin::ParseFloat
+        | Builtin::ParseInt
+        | Builtin::GlobalIsNaN
+        | Builtin::GlobalIsFinite
+        | Builtin::NumberProtoToString
+        | Builtin::NumberProtoToFixed
+        | Builtin::NumberProtoToExponential
+        | Builtin::NumberProtoToPrecision
+        | Builtin::NumberProtoValueOf
+        | Builtin::NumberProtoToLocaleString
+        | Builtin::StringProtoToString
+        | Builtin::StringProtoValueOf => primitives::call(it, b, this, args, new_target),
         _ => objects::call(it, b, callee, this, args, new_target),
     };
     it.pop_temps(mark);
@@ -420,6 +485,7 @@ pub(crate) fn make_intrinsics(
         define_value(s, tables, &intr.object_prototype, name, fv, METHOD)?;
     }
     intr.symbols = Some(symbol::make_intrinsics(s, tables, intr)?);
+    intr.primitives = Some(primitives::make_intrinsics(s, tables, intr)?);
     for ty in ERROR_TYPES {
         // %Error.prototype% inherits from Object.prototype, the
         // NativeError prototypes from %Error.prototype%; %Error% is a
@@ -480,9 +546,7 @@ pub(crate) fn install_globals(
         let v = value_of(&e.constructor, s);
         define_value(s, tables, global, ty.name(), v, METHOD)?;
     }
-    let f = new_builtin(s, tables, intr, Builtin::String, "String", 1, None)?;
-    let v = value_of(&f, s);
-    define_value(s, tables, global, "String", v, METHOD)?;
+    primitives::install_globals(s, tables, intr, global)?;
     // `Object`: Object.prototype.constructor, which nothing has changed
     // yet.
     let object = {
@@ -559,4 +623,73 @@ fn checked_len(it: &mut Interp<'_, '_>, units: Vec<u16>) -> Result<Vec<u16>, Thr
         return it.fail();
     }
     Ok(units)
+}
+
+/// The conversions the interpreter's operators need (task 1.13d, D-074):
+/// they can call script code (`valueOf`, `toString`,
+/// `@@toPrimitive`), so the operands must be reachable (registers are).
+pub(crate) mod convert {
+    use ferrojs_bytecode::{Completion, Thrown};
+    use ferrojs_value::Value;
+
+    pub(crate) use super::props::Hint;
+    use super::props::{self, PropKey};
+    use crate::interp::Interp;
+
+    /// ToPrimitive (§7.1.1).
+    pub(crate) fn to_primitive(it: &mut Interp<'_, '_>, v: Value, hint: Hint) -> Completion {
+        let mark = it.temps_mark();
+        let r = props::to_primitive(it, v, hint);
+        it.pop_temps(mark);
+        r
+    }
+
+    /// ToNumber (§7.1.4).
+    pub(crate) fn to_number(it: &mut Interp<'_, '_>, v: Value) -> Result<f64, Thrown> {
+        let mark = it.temps_mark();
+        let r = super::primitives::to_number(it, v);
+        it.pop_temps(mark);
+        r
+    }
+
+    /// ToString (§7.1.17), as code units.
+    pub(crate) fn to_string(it: &mut Interp<'_, '_>, v: Value) -> Result<Vec<u16>, Thrown> {
+        let mark = it.temps_mark();
+        let r = props::to_string(it, v);
+        it.pop_temps(mark);
+        r
+    }
+
+    /// ToObject (§7.1.18).
+    pub(crate) fn to_object(it: &mut Interp<'_, '_>, v: Value) -> Completion {
+        let mark = it.temps_mark();
+        let r = props::to_object(it, v);
+        it.pop_temps(mark);
+        r
+    }
+
+    /// A property key from ToPropertyKey (§7.1.19).
+    pub(crate) enum Key {
+        Index(u32),
+        /// An atom's code units.
+        Name(Vec<u16>),
+        /// A symbol cell's offset.
+        Symbol(u32),
+    }
+
+    /// ToPropertyKey (§7.1.19).
+    pub(crate) fn to_property_key(it: &mut Interp<'_, '_>, v: Value) -> Result<Key, Thrown> {
+        let mark = it.temps_mark();
+        let r = props::to_property_key(it, v);
+        it.pop_temps(mark);
+        Ok(match r? {
+            PropKey::Index(i) => Key::Index(i),
+            PropKey::Symbol(s) => Key::Symbol(s),
+            PropKey::Name(a) => {
+                let nogc = it.s.nogc();
+                let k = nogc.handle::<crate::JsString>(a).expect("a live atom");
+                Key::Name(crate::string::units(nogc, k))
+            }
+        })
+    }
 }

@@ -76,6 +76,8 @@ use ferrojs_core::{Gc, NoGc};
 use ferrojs_value::{HeapRef, Kind, Value};
 
 use crate::builtins::{self, Builtin, ErrorType};
+
+mod coerce;
 use crate::native::{DefineError, HostValue, NativeFn};
 use crate::shape::Attrs;
 use crate::{
@@ -255,6 +257,9 @@ pub(crate) struct Intrinsics {
     pub(crate) errors: Vec<ErrorIntrinsics>,
     /// `%Symbol%`, its prototype and the well-known symbols (task 1.13c).
     pub(crate) symbols: Option<builtins::SymbolIntrinsics>,
+    /// The Boolean, Number and String constructors and prototypes (task
+    /// 1.13d).
+    pub(crate) primitives: Option<builtins::PrimitiveIntrinsics>,
 }
 
 /// One error type's intrinsics: `%NativeError%` and
@@ -728,6 +733,7 @@ fn make_intrinsics(
         to_string,
         errors: Vec::new(),
         symbols: None,
+        primitives: None,
     };
     builtins::make_intrinsics(s, tables, &mut intrinsics)?;
     // Only once everything exists: a failed attempt leaves no dead entry.
@@ -1210,6 +1216,9 @@ impl Interp<'_, '_> {
     }
 
     fn numbers(&mut self, a: Value, b: Value, f: impl FnOnce(f64, f64) -> f64) -> Completion {
+        if coerce::slow(a) || coerce::slow(b) {
+            return self.numbers_slow(a, b, f);
+        }
         self.flatten(a);
         self.flatten(b);
         match (self.num(a), self.num(b)) {
@@ -1262,6 +1271,11 @@ impl Interp<'_, '_> {
                 .map(|u| number::string_to_number(&String::from_utf16_lossy(&u)));
         }
         to_number(v)
+    }
+
+    /// ToNumber for primitives other than symbols (for the built-ins).
+    pub(crate) fn number_of(&self, v: Value) -> Option<f64> {
+        self.num(v)
     }
 
     /// ToString for primitives other than symbols, as code units.
@@ -1388,6 +1402,14 @@ impl Interp<'_, '_> {
         ) {
             if let Some(sym) = crate::symbol::of_value(self.s.nogc(), k) {
                 return Ok(Key::Symbol(sym.offset()));
+            }
+            if matches!(k.kind(), Kind::Object(_)) {
+                // ToPropertyKey through ToPrimitive (task 1.13d).
+                return Ok(match builtins::convert::to_property_key(self, k)? {
+                    builtins::convert::Key::Index(i) => Key::Index(i),
+                    builtins::convert::Key::Name(u) => Key::Name(u),
+                    builtins::convert::Key::Symbol(s) => Key::Symbol(s),
+                });
             }
             return self.fail();
         }
@@ -2299,8 +2321,13 @@ impl OpCtx for Interp<'_, '_> {
             Kind::Undefined | Kind::Null => Ok(Value::object(HeapRef(
                 self.globals.object.get(self.s.nogc()).offset(),
             ))),
-            // ToObject of a primitive needs the wrapper objects (1.13).
-            _ => self.fail(),
+            // ToObject of a primitive (task 1.13d), bound once: the
+            // frame's `this` becomes the wrapper (D-059's gap).
+            _ => {
+                let o = self.box_this(v)?;
+                self.set_slot(THIS, o.to_bits());
+                Ok(o)
+            }
         }
     }
     fn rt_instance_of(&mut self, v: Value, target: Value) -> Completion {
@@ -2444,6 +2471,9 @@ impl OpCtx for Interp<'_, '_> {
     }
 
     fn rt_add(&mut self, a: Value, b: Value) -> Completion {
+        if coerce::slow(a) || coerce::slow(b) {
+            return self.add_slow(a, b);
+        }
         if a.is_string() || b.is_string() {
             return self.concat_values(a, b);
         }
@@ -2456,6 +2486,9 @@ impl OpCtx for Interp<'_, '_> {
         self.numbers(a, b, |x, y| x * y)
     }
     fn rt_less_than(&mut self, a: Value, b: Value) -> Completion {
+        if coerce::slow(a) || coerce::slow(b) {
+            return self.compare_slow(None, a, b);
+        }
         self.flatten(a);
         self.flatten(b);
         if let Some(o) = self.string_order(a, b) {
@@ -2474,6 +2507,9 @@ impl OpCtx for Interp<'_, '_> {
         self.numbers(a, b, |x, y| number::numeric(op, x, y))
     }
     fn rt_compare(&mut self, op: CompareOp, a: Value, b: Value) -> Completion {
+        if coerce::slow(a) || coerce::slow(b) {
+            return self.compare_slow(Some(op), a, b);
+        }
         self.flatten(a);
         self.flatten(b);
         if let Some(o) = self.string_order(a, b) {
@@ -2486,6 +2522,9 @@ impl OpCtx for Interp<'_, '_> {
         self.predicate(a, b, |x, y| number::compare(op, x, y))
     }
     fn rt_unary(&mut self, op: UnaryOp, a: Value) -> Completion {
+        if coerce::slow(a) {
+            return self.unary_slow(op, a);
+        }
         self.flatten(a);
         match self.num(a) {
             Some(x) => Ok(Value::number(number::unary(op, x))),
@@ -2506,9 +2545,8 @@ impl OpCtx for Interp<'_, '_> {
             }
             return Ok(Value::from_bool(self.same_string(a, b)));
         }
-        let object = |v: Value| matches!(v.kind(), Kind::Object(_));
-        if object(a) && object(b) {
-            return Ok(Value::from_bool(a == b));
+        if coerce::slow(a) || coerce::slow(b) {
+            return self.loose_equal_slow(a, b);
         }
         self.predicate(a, b, |x, y| x == y)
     }
@@ -2566,6 +2604,8 @@ impl OpCtx for Interp<'_, '_> {
             None if crate::symbol::of_value(self.s.nogc(), v).is_some() => {
                 Err(self.throw_error(ErrorType::Type, "cannot convert a symbol to a string"))
             }
+            // An object through ToPrimitive (task 1.13d).
+            None if matches!(v.kind(), Kind::Object(_)) => self.to_string_slow(v),
             None => self.fail(),
         }
     }
@@ -2595,13 +2635,38 @@ impl OpCtx for Interp<'_, '_> {
         // A symbol's properties are Symbol.prototype's, with the symbol as
         // the receiver (task 1.13c).
         let receiver = obj;
-        let obj = if matches!(obj.kind(), Kind::Other(..)) {
-            match (crate::symbol::of_value(nogc, obj), &self.intrinsics.symbols) {
-                (Some(_), Some(sym)) => Value::object(HeapRef(sym.prototype.get(nogc).offset())),
-                _ => obj,
+        let obj = match obj.kind() {
+            Kind::Other(..) => {
+                match (crate::symbol::of_value(nogc, obj), &self.intrinsics.symbols) {
+                    (Some(_), Some(sym)) => {
+                        Value::object(HeapRef(sym.prototype.get(nogc).offset()))
+                    }
+                    _ => obj,
+                }
             }
-        } else {
-            obj
+            // A primitive's other properties are its prototype's, with the
+            // primitive as the receiver (task 1.13d); a string keeps its
+            // own indices and `length`.
+            Kind::Bool(_) | Kind::Int32(_) | Kind::Double(_) | Kind::String(_) => {
+                let own = obj.is_string()
+                    && match &key {
+                        Key::Index(_) => true,
+                        Key::Name(units) => is_length(units),
+                        Key::Symbol(_) => false,
+                    };
+                match (&self.intrinsics.primitives, own) {
+                    (Some(p), false) => {
+                        let proto = match obj.kind() {
+                            Kind::Bool(_) => &p.boolean_prototype,
+                            Kind::String(_) => &p.string_prototype,
+                            _ => &p.number_prototype,
+                        };
+                        Value::object(HeapRef(proto.get(nogc).offset()))
+                    }
+                    _ => obj,
+                }
+            }
+            _ => obj,
         };
         match (self.base(obj), &key) {
             (Base::Object(o), Key::Index(i)) => Ok(elements::get(nogc, o, *i)),

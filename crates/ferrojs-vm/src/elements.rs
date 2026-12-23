@@ -483,6 +483,36 @@ fn put_attrs(
     Ok(true)
 }
 
+/// Gives new object `o` (no elements yet) the index properties of a
+/// String object for `units` (StringCreate, §10.4.3.4): one-unit
+/// strings, enumerable, neither writable nor configurable, in a sparse
+/// store made at once.
+pub fn init_string_elements(
+    s: &mut Scope<'_>,
+    o: Root<'_, Object>,
+    units: &[u16],
+) -> Result<(), AllocError> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    let n = u32::try_from(units.len()).map_err(|_| AllocError::BadSize(u64::MAX))?;
+    regrow(s, o, true, n)?;
+    NON_WRITABLE_MADE.store(true, Ordering::Relaxed);
+    let not = NOT_WRITABLE | NOT_CONFIGURABLE;
+    for (i, &u) in units.iter().enumerate() {
+        let c = crate::string::alloc_units(s, &[u])?.bind(s.nogc());
+        let nogc = s.nogc();
+        let e = store(nogc, o.get(nogc)).expect("made above");
+        let at = DATA + ENTRY * i as u32;
+        nogc.write_u32(e, at, i as u32);
+        nogc.write_u32(e, at + 4, not);
+        let v = Value::string(ferrojs_value::HeapRef(c.offset()));
+        nogc.write_value_bits(e, at + 8, v.to_bits(), Some(c.cast::<()>()));
+        nogc.write_u32(e, COUNT, i as u32 + 1);
+    }
+    Ok(())
+}
+
 /// Makes every element non-configurable, and non-writable too if
 /// `freeze` (SetIntegrityLevel's steps for elements). The store turns
 /// sparse if it has any element.

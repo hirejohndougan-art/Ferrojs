@@ -15,7 +15,7 @@
 //! ([`super::call`]).
 
 use ferrojs_bytecode::number;
-use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
+use ferrojs_bytecode::{Completion, Thrown};
 use ferrojs_core::Gc;
 use ferrojs_value::{HeapRef, Kind, Value};
 
@@ -64,11 +64,13 @@ impl PropDesc {
 }
 
 /// The preferred type of ToPrimitive.
-#[allow(dead_code)] // `Number` is for ToNumber (1.13d).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Hint {
     String,
     Number,
+    /// No preference (`+`, `==`): OrdinaryToPrimitive treats it as
+    /// number.
+    Default,
 }
 
 /// Makes the symbol keys among `keys` reachable until the running
@@ -260,6 +262,7 @@ pub(crate) fn to_primitive(it: &mut Interp<'_, '_>, v: Value, hint: Hint) -> Com
         let text = match hint {
             Hint::String => "string",
             Hint::Number => "number",
+            Hint::Default => "default",
         };
         let units: Vec<u16> = text.encode_utf16().collect();
         let h = it.make_string(&units)?;
@@ -284,7 +287,7 @@ fn ordinary_to_primitive(it: &mut Interp<'_, '_>, o: Value, hint: Hint) -> Compl
     let value_of = atom(it, "valueOf")?;
     let names = match hint {
         Hint::String => [to_string, value_of],
-        Hint::Number => [value_of, to_string],
+        Hint::Number | Hint::Default => [value_of, to_string],
     };
     // Step 3. For each name.
     for name in names {
@@ -922,11 +925,7 @@ pub(crate) fn to_boolean(it: &Interp<'_, '_>, v: Value) -> bool {
 /// themselves, `undefined` and `null` a `TypeError`; wrapper objects for
 /// other primitives come with 1.13d, so those fail cleanly.
 pub(crate) fn to_object(it: &mut Interp<'_, '_>, v: Value) -> Completion {
-    match v.kind() {
-        Kind::Undefined | Kind::Null => Err(it.error(ErrorKind::NullishBase)),
-        Kind::Object(_) => Ok(v),
-        _ => it.fail(),
-    }
+    super::primitives::to_object(it, v)
 }
 
 /// SameValue (§7.2.10).
