@@ -216,7 +216,7 @@ pub(crate) fn unwrap_construct(
 /// `f`, or `f` itself (OrdinaryHasInstance step 2, §7.3.21).
 pub(crate) fn bound_target(it: &Interp<'_, '_>, mut f: Value) -> Value {
     // A bound function's target is made before it, so the chain is
-    // finite.
+    // finite (and the walk linear in its length; no interrupt poll).
     while let Some(word) = bound_word(it, f) {
         let nogc = it.s.nogc();
         let cell = e_cell(it, bound_cell(it, word));
@@ -273,9 +273,21 @@ fn list_from_array_like(
     // Steps 3-5: Get(obj, ! ToString(index)) for each index below len.
     // Elements hold only data properties (an index key always goes to the
     // elements store), so no getter can run and nothing allocates.
-    let nogc = it.s.nogc();
-    let o = cell_of::<Object>(nogc, v, CellKind::Object).expect("checked above");
-    let list = (0..len as u32).map(|i| elements::get(nogc, o, i)).collect();
+    // A missing index walks the prototype chain, which can be long: the
+    // interrupt flag is polled every `POLL_EVERY` elements (review of
+    // 1.13b).
+    const POLL_EVERY: u32 = 4096;
+    let len = len as u32;
+    let mut list = Vec::with_capacity(len as usize);
+    let mut i = 0;
+    while i < len {
+        it.poll_interrupt()?;
+        let end = len.min(i.saturating_add(POLL_EVERY));
+        let nogc = it.s.nogc();
+        let o = cell_of::<Object>(nogc, v, CellKind::Object).expect("checked above");
+        list.extend((i..end).map(|k| elements::get(nogc, o, k)));
+        i = end;
+    }
     // Step 6. Return list.
     Ok(list)
 }

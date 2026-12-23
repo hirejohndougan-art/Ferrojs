@@ -1799,10 +1799,14 @@ planning document and gets logged here as each is implemented.
   tail call: PrepareForTailCall is the hop replacing the call), or
   anything else, which goes to the host call path as before (a host
   function, another built-in, or a `TypeError` for a non-callable).
-  The closure fast path is unchanged. More than 2^16 hops (only a cycle
-  such as `apply.apply(apply, a)` with `a[1] = a` gets there) and more
-  than 2^16 arguments from `apply` or a bound function are a
-  `RangeError`, like a call stack overflowing. Calling `call` or `apply`
+  The closure fast path is unchanged. Limits per call, each a
+  `RangeError` like a call stack overflowing: 2^16 hops (a cycle such as
+  `apply.apply(apply, a)` with `a[1] = a`, a chain of more than 2^16
+  bound functions, or 2^16 nested `call`s), 2^16 arguments from `apply`
+  or a bound function, and 2^20 argument values copied in all. Every hop,
+  and every 4,096 elements read by CreateListFromArrayLike, polls the
+  interrupt flag, so the watchdog can stop long unwrapping (review of
+  1.13b). Calling `call` or `apply`
   through any other route (none exists) fails cleanly.
 - **Why:** one frame per call, like `f(x)`; no re-entrant interpreter
   loop (which would need a second dispatch loop on the Rust stack, and
@@ -1868,6 +1872,9 @@ planning document and gets logged here as each is implemented.
 - **Known gap:** §20.2.3.5 step 2 requires a script function's source
   text; the compiler keeps no source spans yet. A later task stores each
   function's source range in its template and returns the slice.
+  Test262's `assertToStringOrNativeFunction` accepts NativeFunction text,
+  so `Function/prototype/toString` tests on script functions count as
+  passes before source text exists; that task re-checks them.
 - **Rejected:** a made-up body for script functions (no grammar allows
   it and it would mislead); leaving `toString` out (Test262's harness
   and real code call it on built-ins).
