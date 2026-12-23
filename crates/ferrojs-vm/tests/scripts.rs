@@ -170,6 +170,7 @@ const CLASS_CASES: &[&[&str]] = &[
     &["function make(v) { return class { f = v; m() { return v; } }; } var C = make('cap'); var result = new C().f + new C().m();"],
     &["class A { constructor(a = this.k) { this.a = a; } k = 'field-first'; } var result = new A().a;"],
     &["class A { constructor() { this.t = new.target === A; } } class B extends A {} var result = new A().t + '' + new B().t;"],
+    &["class A { static { let f = () => 2; A.v = f(); } } var result = A.v;"],
 ];
 
 #[test]

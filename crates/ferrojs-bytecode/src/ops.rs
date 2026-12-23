@@ -952,7 +952,7 @@ define_ops! {
     /// `dst = ` \[\[GetPrototypeOf\]\] of object `src` (the super
     /// constructor of the running class constructor).
     GetPrototypeOf(get_prototype_of) { dst: Reg, src: Reg }
-        flags(may_throw)
+        flags(may_throw, may_gc)
         handler(cx) {
             let v = cx.reg(src);
             let c = cx.rt_get_prototype_of(v);
@@ -1009,7 +1009,7 @@ define_ops! {
     /// Binds the running frame's `this` to `src` after `super()`
     /// (BindThisValue): a `ReferenceError` if it is already bound.
     BindThis(bind_this) { src: Reg }
-        flags(may_throw)
+        flags(may_throw, may_gc)
         handler(cx) {
             let v = cx.reg(src);
             match cx.rt_bind_this(v) {

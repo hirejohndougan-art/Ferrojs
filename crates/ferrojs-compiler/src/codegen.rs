@@ -483,7 +483,7 @@ fn compile_fn(
             }
             if scoping
                 .scope_flags(scope)
-                .intersects(ScopeFlags::Function | ScopeFlags::Top)
+                .intersects(ScopeFlags::Function | ScopeFlags::Top | ScopeFlags::ClassStaticBlock)
             {
                 break;
             }
