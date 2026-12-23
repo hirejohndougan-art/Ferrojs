@@ -15,7 +15,7 @@
 //! String iterators come with 1.13e: GetIterator of a string whose
 //! `String.prototype[@@iterator]` is missing fails cleanly.
 
-use ferrojs_bytecode::{Completion, Thrown};
+use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_core::gc::{Global, Scope};
 use ferrojs_value::{HeapRef, Kind, Value};
 
@@ -392,9 +392,7 @@ impl Interp<'_, '_> {
                 .offset(),
         );
         let base = match v.kind() {
-            Kind::Undefined | Kind::Null => {
-                return type_error(self, "undefined and null are not iterable")
-            }
+            Kind::Undefined | Kind::Null => return Err(self.error(ErrorKind::NotIterable)),
             Kind::Object(_) => v,
             _ => match crate::symbol::of_value(self.s.nogc(), v) {
                 Some(_) => {
@@ -415,7 +413,7 @@ impl Interp<'_, '_> {
         // GetMethod step 2-3: undefined or null is no method; a
         // non-callable value is a TypeError.
         if method.is_nullish() {
-            return type_error(self, "the value is not iterable");
+            return Err(self.error(ErrorKind::NotIterable));
         }
         if !props::is_callable(self, method) {
             return type_error(self, "Symbol.iterator is not a function");

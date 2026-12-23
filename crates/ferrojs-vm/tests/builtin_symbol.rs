@@ -150,14 +150,12 @@ fn symbols_match_node() {
 #[test]
 fn unfinished_symbol_members_fail_cleanly() {
     // Function.prototype[@@hasInstance] (1.13b) and
-    // Array.prototype[@@iterator] (1.13f) don't exist yet.
+    // Array.prototype[@@unscopables] (1.13f) don't exist yet.
     for src in [
         "var result = typeof (function () {})[Symbol.hasInstance];",
         "var result = Symbol.hasInstance in Object.getPrototypeOf(function () {});",
         "var result = Object.getPrototypeOf(function () {}).hasOwnProperty(Symbol.hasInstance);",
         "var result = Object.getOwnPropertySymbols(Object.getPrototypeOf(function () {}));",
-        "var result = typeof Object.keys({})[Symbol.iterator];",
-        "var result = Symbol.iterator in Object.keys({});",
         "var result = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Object.keys({})), Symbol.unscopables);",
         "var F = function () {}; Object.defineProperty(F, Symbol.hasInstance, { value: function () { return true; } }); var result = 1 instanceof F;",
         "var F = {}; F[Symbol.hasInstance] = function () { return true; }; var result = 1 instanceof F;",
