@@ -159,6 +159,22 @@ pub(crate) fn describe(k: ErrorKind) -> (ErrorType, &'static str) {
             ErrorType::Type,
             "the right side of 'instanceof' is not callable or has no object prototype",
         ),
+        ErrorKind::ClassConstructorCall => (
+            ErrorType::Type,
+            "a class constructor can't be called without 'new'",
+        ),
+        ErrorKind::BadHeritage => (
+            ErrorType::Type,
+            "a class can only extend a constructor or null",
+        ),
+        ErrorKind::ThisAlreadyBound => (
+            ErrorType::Reference,
+            "super() was already called in this constructor",
+        ),
+        ErrorKind::DerivedReturn => (
+            ErrorType::Type,
+            "a derived constructor may only return an object or undefined",
+        ),
     }
 }
 

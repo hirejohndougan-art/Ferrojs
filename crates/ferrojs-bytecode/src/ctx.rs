@@ -47,7 +47,12 @@ pub fn accessor_dst(insn: &crate::Instruction) -> Option<Reg> {
     match *insn {
         I::GetNamed(o) => Some(o.dst),
         I::GetKeyed(o) => Some(o.dst),
-        I::SetNamed(_) | I::SetNamedStrict(_) | I::SetKeyed(_) | I::SetKeyedStrict(_) => None,
+        I::GetSuper(o) => Some(o.dst),
+        I::SetNamed(_)
+        | I::SetNamedStrict(_)
+        | I::SetKeyed(_)
+        | I::SetKeyedStrict(_)
+        | I::SetSuper(_) => None,
         // A new op that can return `Flow::Accessor` must say where the
         // result goes.
         _ => unreachable!("only property ops call accessors"),
@@ -98,6 +103,12 @@ pub struct CallSite {
     pub tail: bool,
     /// `new`: \[\[Construct\]\] (`this` is unused).
     pub construct: bool,
+    /// `super(...)` (task 1.12e, D-106): a construct whose `new.target`
+    /// is the running function's, not the callee.
+    pub super_call: bool,
+    /// The arguments are the running frame's own (a derived class's
+    /// default constructor); `args` and `argc` are unused.
+    pub forward: bool,
 }
 
 impl CallSite {
@@ -112,6 +123,8 @@ impl CallSite {
                 argc: o.argc,
                 tail: false,
                 construct: false,
+                super_call: false,
+                forward: false,
             }),
             crate::Instruction::TailCall(o) => Some(CallSite {
                 dst: Reg(0),
@@ -121,6 +134,8 @@ impl CallSite {
                 argc: o.argc,
                 tail: true,
                 construct: false,
+                super_call: false,
+                forward: false,
             }),
             crate::Instruction::Construct(o) => Some(CallSite {
                 dst: o.dst,
@@ -131,6 +146,30 @@ impl CallSite {
                 argc: o.argc,
                 tail: false,
                 construct: true,
+                super_call: false,
+                forward: false,
+            }),
+            crate::Instruction::SuperConstruct(o) => Some(CallSite {
+                dst: o.dst,
+                callee: o.callee,
+                this: o.callee,
+                args: o.args,
+                argc: o.argc,
+                tail: false,
+                construct: true,
+                super_call: true,
+                forward: false,
+            }),
+            crate::Instruction::SuperConstructForward(o) => Some(CallSite {
+                dst: o.dst,
+                callee: o.callee,
+                this: o.callee,
+                args: o.callee,
+                argc: Count(0),
+                tail: false,
+                construct: true,
+                super_call: true,
+                forward: true,
             }),
             _ => None,
         }
@@ -177,6 +216,17 @@ pub enum ErrorKind {
     /// `TypeError`: the right side of `instanceof` isn't callable, or its
     /// `prototype` isn't an object.
     BadInstanceOf,
+    /// `TypeError`: a class constructor was called without `new` (task
+    /// 1.12e).
+    ClassConstructorCall,
+    /// `TypeError`: a class heritage that isn't a constructor or `null`,
+    /// or whose `prototype` isn't an object or `null`.
+    BadHeritage,
+    /// `ReferenceError`: `super()` ran when `this` was already bound.
+    ThisAlreadyBound,
+    /// `TypeError`: a derived class's constructor returned something that
+    /// is neither an object nor `undefined`.
+    DerivedReturn,
 }
 
 /// What a global declaration creates (GlobalDeclarationInstantiation).
@@ -389,6 +439,73 @@ pub trait OpCtx {
     /// `key in obj` (HasProperty): a `TypeError` unless `obj` is an
     /// object.
     fn rt_has_property(&mut self, key: Value, obj: Value) -> Completion;
+
+    // Classes (task 1.12e, D-105 to D-108). The defaults refuse cleanly:
+    // the toy context has no classes.
+
+    /// ClassDefinitionEvaluation's prototype and constructor (steps 5–8
+    /// and 14–17): with `heritage`, `parent` is the evaluated
+    /// `extends` value. Returns the constructor (a closure of nested
+    /// function `f`) and the prototype object.
+    fn rt_create_class(
+        &mut self,
+        f: Func,
+        parent: Value,
+        heritage: bool,
+    ) -> Result<(Value, Value), Thrown> {
+        let _ = (f, parent, heritage);
+        self.throw(Value::UNDEFINED);
+        Err(Thrown)
+    }
+    /// Defines a class element on `obj` (a prototype or a constructor):
+    /// method `f` (`kind & 3` 0), getter (1) or setter (2) under `key`,
+    /// not enumerable; with `kind & 4` the function is named after the
+    /// key first (a computed key). A refusal is a `TypeError`.
+    fn rt_define_method(
+        &mut self,
+        obj: Value,
+        key: Value,
+        f: Value,
+        kind: i32,
+    ) -> Result<(), Thrown> {
+        let _ = (obj, key, f, kind);
+        self.throw(Value::UNDEFINED);
+        Err(Thrown)
+    }
+    /// \[\[GetPrototypeOf\]\] of object `v` (`null` or an object).
+    fn rt_get_prototype_of(&mut self, v: Value) -> Completion {
+        let _ = v;
+        self.throw(Value::UNDEFINED);
+        Err(Thrown)
+    }
+    /// `super[key]` in a method whose home object is `home`: the
+    /// property of `home`'s prototype, with `this` as the receiver (a
+    /// getter is left in the context like for `rt_get_property`).
+    fn rt_get_super(&mut self, home: Value, key: Value, this: Value) -> Access {
+        let _ = (home, key, this);
+        self.throw(Value::UNDEFINED);
+        Err(Detour::Thrown)
+    }
+    /// `super[key] = v` (always strict code): OrdinarySet on `home`'s
+    /// prototype with `this` as the receiver.
+    fn rt_set_super(
+        &mut self,
+        home: Value,
+        key: Value,
+        v: Value,
+        this: Value,
+    ) -> Result<(), Detour> {
+        let _ = (home, key, v, this);
+        self.throw(Value::UNDEFINED);
+        Err(Detour::Thrown)
+    }
+    /// BindThisValue after `super()`: a `ReferenceError` if `this` is
+    /// already bound.
+    fn rt_bind_this(&mut self, v: Value) -> Result<(), Thrown> {
+        let _ = v;
+        self.throw(Value::UNDEFINED);
+        Err(Thrown)
+    }
 
     /// Stores a completion's value in `dst`, or reports the throw.
     #[inline]
