@@ -247,6 +247,8 @@ pub(crate) struct Intrinsics {
     pub(crate) errors: Vec<ErrorIntrinsics>,
     /// %ThrowTypeError% (task 1.12d); made with the error intrinsics.
     pub(crate) throw_type_error: Option<Global<Object>>,
+    /// The `callee` atom (arguments objects, task 1.12d).
+    pub(crate) callee: Global<JsString>,
 }
 
 /// One error type's intrinsics: `%NativeError%` and
@@ -677,6 +679,7 @@ fn make_intrinsics(
     let message = atom(s, "message")?;
     let cause = atom(s, "cause")?;
     let to_string = atom(s, "toString")?;
+    let callee = atom(s, "callee")?;
     let empty = atom(s, "")?;
     let op = object::new_object(s, tables, None, object::DEFAULT_INLINE)
         .map_err(oom)?
@@ -711,6 +714,7 @@ fn make_intrinsics(
         to_string,
         errors: Vec::new(),
         throw_type_error: None,
+        callee,
     };
     builtins::make_intrinsics(s, tables, &mut intrinsics)?;
     // Only once everything exists: a failed attempt leaves no dead entry.

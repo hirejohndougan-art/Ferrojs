@@ -37,7 +37,7 @@ pub struct Elements;
 /// The largest array index.
 pub const MAX_INDEX: u32 = u32::MAX - 1;
 /// Dense stores never grow past this many slots.
-const DENSE_LIMIT: u32 = 1 << 20;
+pub(crate) const DENSE_LIMIT: u32 = 1 << 20;
 
 pub(crate) const SPARSE: u64 = 1 << 8;
 pub(crate) const LENGTH: u32 = 8;
@@ -125,6 +125,18 @@ pub(crate) fn write_dense(nogc: NoGc<'_>, e: Gc<'_, Elements>, i: u32, v: Value)
     debug_assert!(dense_bits(nogc, e, i).is_some(), "slot out of range");
     let bits = v.to_bits();
     let referent = crate::value_ref(bits).and_then(|r| nogc.handle::<()>(r));
+    nogc.write_value_bits(e, DATA + 8 * i, bits, referent);
+}
+
+/// [`write_dense`] for bits from a rooted value.
+pub(crate) fn write_dense_bits(
+    nogc: NoGc<'_>,
+    e: Gc<'_, Elements>,
+    i: u32,
+    bits: u64,
+    referent: Option<Gc<'_, ()>>,
+) {
+    debug_assert!(dense_bits(nogc, e, i).is_some(), "slot out of range");
     nogc.write_value_bits(e, DATA + 8 * i, bits, referent);
 }
 

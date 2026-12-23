@@ -118,18 +118,27 @@ impl Interp<'_, '_> {
             if ok != Ok(true) {
                 return Err(());
             }
-            // Unmapped steps 5-6, mapped steps 16-17: the elements.
-            for (i, v) in rooted_args.into_iter().enumerate() {
-                if elements::set(n, obj, i as u32, v) != Ok(true) {
-                    return Err(());
+            // Unmapped steps 5-6, mapped steps 16-17: the elements, in a
+            // dense store of exactly their number when it may be dense.
+            let argc = args.len() as u32;
+            if argc <= elements::DENSE_LIMIT {
+                let store = elements::new_holes(n, argc).map_err(oom)?.bind(n.nogc());
+                let nogc = n.nogc();
+                nogc.write_ref(obj.get(nogc), object::ELEMENTS, Some(store));
+                for (i, v) in rooted_args.into_iter().enumerate() {
+                    let (bits, referent) = v.resolve(nogc);
+                    elements::write_dense_bits(nogc, store, i as u32, bits, referent);
+                }
+            } else {
+                for (i, v) in rooted_args.into_iter().enumerate() {
+                    if elements::set(n, obj, i as u32, v) != Ok(true) {
+                        return Err(());
+                    }
                 }
             }
             // Unmapped step 8: `callee` throws; mapped step 21: `callee`
             // is the function.
-            let callee_key = crate::string::atom(n, tables, "callee")
-                .map_err(oom)?
-                .bind(n.nogc());
-            let callee_key = n.root(callee_key);
+            let callee_key = n.root(intr.callee.get(n.nogc()));
             let desc = if mapped {
                 Descriptor::data(callee, HIDDEN)
             } else {
