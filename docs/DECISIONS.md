@@ -1783,3 +1783,71 @@ planning document and gets logged here as each is implemented.
   the end, wasting Actions minutes on the private repo, D-026); a
   `timeout-minutes` or retry for the macOS job (runner capacity is
   GitHub's side; re-running is enough).
+
+## D-115 QuickJS comparison: wall-clock scripts, checked outputs, not a gate step
+- **Status:** Accepted (autopilot, 2026-12-22; lane G, held branch `hold/1.15`)
+- **Context:** task 1.15 asks for the interpreter-vs-QuickJS ratio
+  (Phase 1 target: within 2×, PLAN.md). FerroJS on `main` has no array
+  literals, `Math`, `for-in` or `String.prototype` methods yet, so no
+  published suite (SunSpider, Octane, JetStream) runs.
+- **Decision:** eleven small scripts in `crates/ferrojs-bench/scripts/`
+  written in the subset `main` supports (calls, closures, constructors
+  and prototypes, named and integer-keyed properties, strings, bit
+  operations, exceptions, allocation-heavy trees, float math with a
+  hand-written square root, and a `startup` script). Each prints one
+  checksum and declares `// expect:` (full size) and `// small:` (a
+  `BENCH_SIZE` and its output), both computed with Node.js. The `vsqjs`
+  tool (`tools/vs-quickjs.sh`) runs each script once per engine to check
+  the output, then N times alternating, and reports the median wall time
+  per engine, the ratio, and the geometric mean ratio over all scripts
+  but `startup` (reported separately: it is process start, not
+  interpreter speed). A unit test runs every script at its small size
+  through the embedding API, so scripts can't silently break on FerroJS.
+  The reference is current QuickJS built from
+  `github.com/bellard/quickjs` (`make qjs`); Ubuntu's `quickjs` package
+  (2021-03-27) is the fallback and is reported alongside when used.
+- **Not a gate step:** wall time varies with the machine and its load
+  (the `trees` script moved 9.6 s → 12.3 s between two runs here); the
+  gate stays on deterministic instruction counts (D-015). The ratio is
+  re-measured by hand or by a weekly run and recorded in
+  `docs/reports/quickjs.md`.
+- **Rejected:** instruction counts for QuickJS under Valgrind (fairer
+  noise-wise, but the PLAN target is about speed people see, and
+  instruction counts don't weigh cache misses); waiting for arrays and
+  built-ins to run SunSpider (the ratio is needed now to steer the
+  remaining Phase 1 work; the scripts are replaced by real suites in
+  Phase 2's `realworld/`); in-process timing for FerroJS only (would
+  favour it: QuickJS also pays process start).
+
+## D-116 First interpreter-vs-QuickJS ratio: 8.0× (Phase 1 gate not judged here)
+- **Status:** Accepted (autopilot, 2026-12-22; lane G, held branch `hold/1.15`)
+- **Measured** (`main` at 073fc6a, 2-core Xeon 2.1 GHz, median of 5):
+  geometric mean 8.04× slower than current QuickJS (6.83× against the
+  2021 Ubuntu build). Per script: trees 18.3×, objects 16.9×, nbody
+  13.0×, fib 11.5×, strings 8.7×, closures 8.4×, sieve 5.9×, bitops
+  5.7×, loops 5.4×, exceptions 1.9×; startup 3.5× (5.9 ms vs 1.7 ms).
+  Details in `docs/reports/quickjs.md`.
+- **The Phase 1 gate** (within 2× of QuickJS on real scripts) is not met
+  by `main` and can only be judged on the combined Phase 1 branch, after
+  the held lanes are merged; this entry does not claim it either way for
+  that branch.
+- **Where the time goes** (Callgrind on fib, objects and trees):
+  1. Property names are re-read as UTF-16 units on every named get, set
+     and global load (`Interp::key`/`name_key` → `string::units`):
+     40% of fib (global `fib` lookup), 30–40% of objects and trees. An
+     interned key (atom) per name operand, resolved once at load time,
+     removes it.
+  2. No inline caches: every access does `shape::lookup` (13% of
+     objects). ARCHITECTURE.md §7 planned ICs at this point (1.15) in the
+     shared stub format; proposed as a task, not built here.
+  3. `object::set` goes through a GC scope with allocation checks even
+     when the property exists (20–25% of trees and objects).
+  4. Bounds-checked cage reads (`Cage::read_u64/u32`), `Heap::cell_size`
+     and `Value::kind` are each 3–6% everywhere; malloc/free per call
+     frame shows in fib (about 10%).
+- **Proposed follow-ups** (for the roadmap once merged; none changes
+  D-001/D-002/D-003): 1.18 interned property keys for name operands;
+  1.19 monomorphic inline caches for named get/set and global loads in
+  the ARCHITECTURE §7 stub format; 1.20 a fast path for `set` on an
+  existing own data property (no GC scope); 1.21 call frames without
+  heap allocation; then re-measure with `tools/vs-quickjs.sh`.
