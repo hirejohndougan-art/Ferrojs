@@ -151,7 +151,9 @@ pub(super) fn canonical_index(units: &[u16]) -> Option<f64> {
     }
     let f = n as f64;
     // 2^53 − 1 and below are exact, so the digits are canonical.
-    (f >= NAME_KEYS_FROM && f <= 9_007_199_254_740_991.0).then_some(f)
+    (NAME_KEYS_FROM..=9_007_199_254_740_991.0)
+        .contains(&f)
+        .then_some(f)
 }
 
 // ---------------------------------------------------------------------
