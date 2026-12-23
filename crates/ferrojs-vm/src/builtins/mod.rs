@@ -19,7 +19,7 @@ mod props;
 mod string;
 mod unfinished;
 
-pub(crate) use unfinished::unfinished_name;
+pub(crate) use unfinished::{unfinished_name, unfinished_own};
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_core::gc::{Global, Scope};

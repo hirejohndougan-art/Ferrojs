@@ -160,6 +160,9 @@ const OBJECT_CASES: &[&[&str]] = &[
     &["var a = Object.keys({ a: 1, b: 2, c: 3, d: 4, e: 5 }); Object.defineProperty(a, 2, { value: 'nc', configurable: false }); Object.defineProperty(a, 'length', { value: 1 }); var result = a.length + a[0] + a[1] + a[2] + a[3];"],
     &["var a = Object.keys({ a: 1, b: 2, c: 3 }); Object.freeze(a); var o = {}; for (var i = 0; i < 50; i++) o[i * 7] = i; Object.defineProperty(o, 3, { value: 'x', enumerable: false }); var result = Object.keys(o).length + ',' + Object.values(o)[49] + ',' + Object.isFrozen(a) + Object.isSealed(Object.seal(o)) + Object.isFrozen(o);"],
     &["var n = 0; for (var i = 0; i < 2000; i++) { if (Object.hasOwn({ k1: 1 }, 'unseen-key-' + i)) n++; } var result = n + ({ k5: 1 }).hasOwnProperty('k' + 5) + ({}).propertyIsEnumerable('zz' + 1);"],
+    // Review findings (round 2).
+    &["var keepit; var o = { 0: { v: 'zero' }, get a() { delete o[0]; keepit = { v: 'IMPOSTOR' }; return 'A'; } }; var vs = Object.values(o); var result = vs[0].v + vs[1] + vs.length;"],
+    &["var o = {}; for (var i = 0; i < 3000; i++) o['p' + i] = i; var result = Object.keys(o).length + Object.values(o)[2999] + Object.entries(o)[5][0] + Object.getOwnPropertyNames(o).length;"],
 ];
 
 #[test]
@@ -183,6 +186,14 @@ fn unfinished_builtins_fail_cleanly() {
         "var result = String(function () {});",
         "var result = (function () {}).constructor;",
         "var o = {}; var result = o.__proto__;",
+        "var result = Object.getOwnPropertyDescriptor(String, 'prototype');",
+        "var result = Object.hasOwn(String, 'fromCharCode');",
+        "var result = Object.hasOwn(Object.getPrototypeOf(function () {}), 'call');",
+        "var result = Object.prototype.hasOwnProperty('__proto__');",
+        "var result = Object.getOwnPropertyNames(Object.getPrototypeOf(Object.keys({})));",
+        "var result = Object.getOwnPropertyNames(Object.prototype);",
+        "var result = typeof Object.fromEntries;",
+        "var result = 'groupBy' in Object;",
     ] {
         let f = compile_script_source(src).unwrap();
         assert_eq!(
