@@ -1919,3 +1919,44 @@ planning document and gets logged here as each is implemented.
 - **Rejected:** pushing spread values straight onto the frame stack
   (later arguments can run calls that need the space above the frame); a
   separate argument-list cell kind (an array does the job).
+
+## D-125 Array built-ins skip absent indices; species without symbols; bench baseline
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13f (held for
+  John's merge, branch `hold/1.13f`, which also carries hold/1.12b and
+  hold/1.13a merged in).
+- **Choice:** `Array.prototype`'s methods are generic (\[\[Get\]\], Set,
+  HasProperty, DeletePropertyOrThrow on any object), in
+  `builtins/array.rs`. A loop whose every touched index is an element key
+  (below 2^32 − 1) and that writes only to `O` or a fresh array runs no
+  script code (elements are data properties, objects are ordinary), so it
+  visits only the steps that touch an index present on `O`'s chain when it
+  starts; `join` skips runs of holes the same way, finding the present
+  indices again only after an element's `toString` ran. Dense arrays whose
+  prototypes hold no elements move elements inside their store for
+  `shift`, `unshift` and `splice` (`elements::move_dense`); `push` appends
+  in place; `elements::set` appends at an array's end without the general
+  path; shrinking a dense array no longer copies its elements. Without
+  symbols, `Get(C, @@species)` is `C` when `%Array%` is on `C`'s
+  prototype chain and `undefined` otherwise; `IsConcatSpreadable` is
+  IsArray. `Interp::construct_value` makes `Construct` available to
+  built-ins. Script assignment to an array's `length` goes through
+  ArraySetLength.
+- **Benchmarks:** baseline rewritten. `interp/global_strings` +4.2%:
+  measured with and without the 15 new `Array.prototype` functions (4.53M
+  without, 4.74M with); more live built-in objects make the run's
+  collections cost more, the same honest cost as D-064 and D-072.
+  `interp/arrays` +3.75%: measured on the merge of hold/1.12b and
+  hold/1.13a before any 1.13f code, so it comes from combining those two
+  (1.13a's extra element checks on 1.12b's array creation); the combining
+  run should look at it. `scaling/array_grow_*` −15% and `spread_*` −9%
+  from the append fast path. New pair `scaling/push_pop_*`.
+- **Left:** sparse stores have linear lookup, so `shift`/`unshift`/`splice`
+  on large sparse arrays are slow; array-likes with indices at or past
+  2^32 − 1 take every step; an over-long `join` result fails cleanly
+  instead of a RangeError (as `make_string` does); ToNumber of objects
+  and strings in `length` assignment fails cleanly until 1.13d. The
+  "no prototype elements" check in `move_in_store` must also require
+  ordinary prototypes once String wrappers, proxies or typed arrays exist.
+- **Rejected:** spec-literal loops over every index (an array with one
+  element at 10^6 made `shift` a million steps); a separate fast path per
+  method on dense arrays only (two copies of every algorithm).

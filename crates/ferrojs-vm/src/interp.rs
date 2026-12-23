@@ -1490,7 +1490,7 @@ impl Interp<'_, '_> {
         });
         match done {
             Ok(Some(r)) => Ok(r),
-            // A value no property can hold, or an array length.
+            // A value no property can hold, or CreateDataProperty of an array's `length`.
             Ok(None) => self.fail(),
             Err(_) => Err(self.out_of_memory()),
         }

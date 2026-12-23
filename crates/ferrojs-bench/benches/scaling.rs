@@ -57,6 +57,12 @@ const ARRAY_GROW: &str =
 const SPREAD: &str = "function f(n) { function g(...r) { return r.length; } const a = []; \
      for (let i = 0; i < n; i++) a[i] = i; return g(...[...a, 1]); }";
 
+/// An array filled by `push`, joined, and emptied by `pop` (task 1.13f,
+/// D-125): the Array built-ins' own loops.
+#[cfg(target_os = "linux")]
+const PUSH_POP: &str = "function f(n) { const a = []; for (let i = 0; i < n; i++) a.push(i); \
+     const j = a.join().length; let s = 0; while (a.length) s += a.pop(); return s + j; }";
+
 /// An object with many named properties added one by one.
 #[cfg(target_os = "linux")]
 const MANY_PROPS: &str = "function f(n) { const o = {}; \
@@ -147,6 +153,15 @@ fn live_set_2n() -> (Vm, u32, i32) {
 }
 
 #[cfg(target_os = "linux")]
+fn push_pop_n() -> (Vm, u32, i32) {
+    loaded(PUSH_POP, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn push_pop_2n() -> (Vm, u32, i32) {
+    loaded(PUSH_POP, 4_000)
+}
+
+#[cfg(target_os = "linux")]
 #[library_benchmark]
 #[bench::concat_n(setup = concat_n)]
 #[bench::concat_2n(setup = concat_2n)]
@@ -158,6 +173,8 @@ fn live_set_2n() -> (Vm, u32, i32) {
 #[bench::array_grow_2n(setup = array_grow_2n)]
 #[bench::spread_n(setup = spread_n)]
 #[bench::spread_2n(setup = spread_2n)]
+#[bench::push_pop_n(setup = push_pop_n)]
+#[bench::push_pop_2n(setup = push_pop_2n)]
 #[bench::many_props_n(setup = many_props_n)]
 #[bench::many_props_2n(setup = many_props_2n)]
 #[bench::live_set_n(setup = live_set_n)]
