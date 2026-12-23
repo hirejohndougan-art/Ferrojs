@@ -518,10 +518,9 @@ pub fn init_string_elements(
         return Ok(());
     }
     let n = u32::try_from(units.len()).map_err(|_| AllocError::BadSize(u64::MAX))?;
-    if n > DENSE_LIMIT {
-        return Err(AllocError::BadSize(u64::from(n)));
-    }
-    // A dense store with every element frozen: O(1) reads.
+    // A dense store with every element frozen: O(1) reads. It never
+    // grows (a new element turns it sparse), so DENSE_LIMIT doesn't
+    // apply.
     let e = alloc_dense(s, n)?.bind(s.nogc());
     let nogc = s.nogc();
     let h = nogc.read_u64(e, 0);

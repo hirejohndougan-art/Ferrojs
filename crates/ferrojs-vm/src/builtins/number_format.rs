@@ -10,8 +10,30 @@
 /// The significant decimal digits of finite `x > 0` (no trailing zeros)
 /// and the decimal exponent of the first: `x = d0.d1d2… × 10^exp`.
 fn exact_digits(x: f64) -> (Vec<u8>, i32) {
+    exact_digits_up_to(x, 800)
+}
+
+/// Digits of `x` as [`exact_digits`] gives them, exact at least through
+/// index `n`, without formatting the whole expansion: a shorter format
+/// rounds only at its end, and that can only reach index `n` through a
+/// run of 9s that it turns into (stripped) zeros. So when a nonzero digit
+/// remains after index `n`, the first `n + 1` are exact; otherwise the
+/// full expansion decides.
+fn digits_for(x: f64, n: usize) -> (Vec<u8>, i32) {
+    let prec = n + 24;
+    if prec >= 800 {
+        return exact_digits(x);
+    }
+    let (d, e) = exact_digits_up_to(x, prec);
+    if d.len() > n + 1 {
+        return (d, e);
+    }
+    exact_digits(x)
+}
+
+fn exact_digits_up_to(x: f64, prec: usize) -> (Vec<u8>, i32) {
     debug_assert!(x.is_finite() && x > 0.0);
-    let text = format!("{:.800e}", x);
+    let text = format!("{:.prec$e}", x);
     let (mantissa, exp) = text.split_once('e').expect("exponent form");
     let mut digits: Vec<u8> = mantissa
         .bytes()
@@ -76,8 +98,11 @@ pub(super) fn to_fixed(x: f64, f: usize) -> String {
     let m = if x == 0.0 {
         "0".to_owned()
     } else {
-        let (digits, exp) = exact_digits(x);
-        // Digits of n: those of x down to the f-th fraction digit.
+        // Digits of n: those of x down to the f-th fraction digit (the
+        // exponent from a short look first).
+        let (_, e0) = digits_for(x, 1);
+        let need = (e0 + 2 + f as i32).max(1) as usize;
+        let (digits, exp) = digits_for(x, need);
         let keep = exp + 1 + f as i32;
         if keep < 0 {
             "0".to_owned()
@@ -120,7 +145,7 @@ pub(super) fn to_exponential(x: f64, fd: Option<usize>) -> String {
         match fd {
             None => shortest_digits(x),
             Some(f) => {
-                let (d, exp) = exact_digits(x);
+                let (d, exp) = digits_for(x, f + 1);
                 round_to(&d, exp, f + 1)
             }
         }
@@ -142,7 +167,7 @@ pub(super) fn to_precision(x: f64, p: usize) -> String {
     let (digits, e) = if x == 0.0 {
         (vec![0; p], 0)
     } else {
-        let (d, exp) = exact_digits(x);
+        let (d, exp) = digits_for(x, p);
         round_to(&d, exp, p)
     };
     let m = digit_string(&digits);

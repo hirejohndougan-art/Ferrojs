@@ -138,6 +138,9 @@ const PRIMITIVE_CASES: &[&[&str]] = &[
     &["var s = ''; for (var i = 0; i < 2000; i++) s += 'x'; String.prototype.f = function () { return this.length + this[1999]; }; var r = 0; for (var j = 0; j < 50; j++) r = s.f(); var result = r;"],
     &["var w = new String('abc'); w[5] = 'q'; w[1] = 'no'; var result = w[1] + w[5] + Object.keys(w).length + delete w[0] + Object.isFrozen(w) + Object.getOwnPropertyDescriptor(w, 2).writable;"],
     &["var p = Object.create(new String('ab')); p[0] = 'x'; var result = p[0] + Object.hasOwn(p, 0);"],
+    // Review round 2.
+    &["var s = 'a'; for (var i = 0; i < 20; i++) s += s; s += 'b'; var w = new String(s); var result = w.length + w[1048576];"],
+    &["var r = ''; for (var i = 0; i < 300; i++) r += (i * 1.1).toFixed(2) + (i / 3).toPrecision(4) + (i * 7.7).toExponential(3); var result = r;"],
 ];
 
 #[test]
@@ -159,4 +162,33 @@ fn function_declarations_over_fixed_globals_throw() {
     );
     let f = compile_script_source("var undefined = 1; var result = typeof undefined;").unwrap();
     assert!(matches!(vm.run_script(&f).unwrap(), Outcome::Returned(_)));
+}
+
+#[test]
+fn function_declarations_bind_over_configurable_globals() {
+    // CreateGlobalFunctionBinding (the Node harness can't run separate
+    // global scripts, so the expected value is the spec's).
+    let mut vm = vm(true);
+    let got = run_scripts(
+        &mut vm,
+        &[
+            "Object.defineProperty(globalThis, 'g', { value: 5, writable: false, enumerable: false, configurable: true });",
+            "function g() {}",
+            "var d = Object.getOwnPropertyDescriptor(globalThis, 'g'); var result = typeof g + d.writable + d.enumerable + d.configurable;",
+        ],
+    );
+    let want: Vec<String> = "functiontruetruefalse"
+        .encode_utf16()
+        .map(|u| format!("{u:x}"))
+        .collect();
+    assert_eq!(got, format!("s:{}", want.join(",")));
+    let got = run_scripts(
+        &mut vm,
+        &["function parseInt() { return 1; } var d = Object.getOwnPropertyDescriptor(globalThis, 'parseInt'); var result = parseInt() + '' + d.enumerable + d.configurable;"],
+    );
+    let want: Vec<String> = "1truefalse"
+        .encode_utf16()
+        .map(|u| format!("{u:x}"))
+        .collect();
+    assert_eq!(got, format!("s:{}", want.join(",")));
 }

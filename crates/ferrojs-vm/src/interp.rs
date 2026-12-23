@@ -1607,7 +1607,6 @@ impl Interp<'_, '_> {
         Ok(())
     }
 
-    /// The global object's own property `key` (an atom offset).
     /// The setter OrdinarySet would call for `key` on primitive `obj`
     /// (a string, number or boolean): found on its prototype chain, not
     /// shadowed by an own string index or `length`.
@@ -1682,6 +1681,7 @@ impl Interp<'_, '_> {
         false
     }
 
+    /// The global object's own property `key` (an atom offset).
     fn global_own(&self, key: u32) -> Option<(PropertyValue, Attrs)> {
         let nogc = self.s.nogc();
         object::get_own(nogc, self.globals.object.get(nogc), nogc.handle(key)?)
@@ -2505,7 +2505,8 @@ impl OpCtx for Interp<'_, '_> {
                 // non-configurable property must be a writable, enumerable
                 // data property.
                 if kind == GlobalKind::Function {
-                    if let Some((pv, a)) = self.global_own(key) {
+                    let existing = self.global_own(key);
+                    if let Some((pv, a)) = existing {
                         let ok = a.contains(Attrs::CONFIGURABLE)
                             || (matches!(pv, PropertyValue::Data(_))
                                 && a.contains(Attrs::WRITABLE)
@@ -2517,6 +2518,15 @@ impl OpCtx for Interp<'_, '_> {
                             ));
                         }
                     }
+                    // CreateGlobalFunctionBinding (§9.1.1.4.18): missing or
+                    // configurable, the binding becomes a writable,
+                    // enumerable, non-configurable data property (the
+                    // function is stored into it next).
+                    if !matches!(existing, Some((_, a)) if !a.contains(Attrs::CONFIGURABLE)) {
+                        let attrs = Attrs(Attrs::WRITABLE.0 | Attrs::ENUMERABLE.0);
+                        self.global_put(key, Value::UNDEFINED, Some(attrs))?;
+                    }
+                    return Ok(());
                 }
                 // CreateGlobalVarBinding: an existing property (an
                 // implicit global, say) stays as it is.
