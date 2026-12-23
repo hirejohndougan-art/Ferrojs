@@ -577,8 +577,12 @@ fn check_all(nogc: NoGc<'_>, w: &World<'_>, model: &[MObj]) {
         let want: Vec<String> = m.props.iter().map(|p| key_text(p.0)).collect();
         assert_eq!(keys, want, "own keys of object {n}");
         for &(k, p) in &m.props {
-            let (got, attrs) =
-                object::get_own(nogc, obj, w.keys[k].expect("used keys are interned").get(nogc)).expect("a key in the model");
+            let (got, attrs) = object::get_own(
+                nogc,
+                obj,
+                w.keys[k].expect("used keys are interned").get(nogc),
+            )
+            .expect("a key in the model");
             assert_eq!(attrs, attrs_of(p), "attributes of object {n} key {k}");
             match (got, p) {
                 (PropertyValue::Data(v), MProp::Data { v: want, .. }) => {
@@ -602,7 +606,11 @@ fn check_all(nogc: NoGc<'_>, w: &World<'_>, model: &[MObj]) {
             "prototype of object {n}"
         );
         assert_eq!(elements::is_array(nogc, obj), m.array);
-        assert_eq!(elements::length(nogc, obj), m.length, "length of object {n}");
+        assert_eq!(
+            elements::length(nogc, obj),
+            m.length,
+            "length of object {n}"
+        );
         let idx: Vec<u32> = m.elems.keys().copied().collect();
         assert_eq!(elements::keys(nogc, obj), idx, "element keys of object {n}");
         for (&i, &v) in &m.elems {
@@ -711,7 +719,11 @@ fn run(s: &mut Scope<'_>, t: &mut Tables, u: &mut Unstructured<'_>) -> Result<()
                     SetResult::Done(b) => MSet::Done(b),
                     SetResult::Setter(f) => MSet::Setter(w.model_of(nogc, f)),
                 };
-                assert_eq!(got, model_set(&mut model, o, k, v.v), "set object {o} key {k}");
+                assert_eq!(
+                    got,
+                    model_set(&mut model, o, k, v.v),
+                    "set object {o} key {k}"
+                );
             }
             Op::Define { o, k, d } => {
                 let o = at(o);
@@ -751,14 +763,22 @@ fn run(s: &mut Scope<'_>, t: &mut Tables, u: &mut Unstructured<'_>) -> Result<()
                         SetResult::Done(b) => MSet::Done(b),
                         SetResult::Setter(f) => MSet::Setter(w.model_of(s.nogc(), f)),
                     };
-                    assert_eq!(got, model_set(&mut model, o, k, v.v), "set object {o} key {k}");
+                    assert_eq!(
+                        got,
+                        model_set(&mut model, o, k, v.v),
+                        "set object {o} key {k}"
+                    );
                 }
             }
             Op::Delete { o, k } => {
                 let o = at(o);
                 let key = w.key(s, t, k)?;
                 let got = object::delete(s, w.objs[o], key)?;
-                assert_eq!(got, model_delete(&mut model[o], k), "delete object {o} key {k}");
+                assert_eq!(
+                    got,
+                    model_delete(&mut model[o], k),
+                    "delete object {o} key {k}"
+                );
             }
             Op::PreventExtensions { o } => {
                 let o = at(o);
@@ -835,4 +855,3 @@ fuzz_target!(|data: &[u8]| {
         Err(e) => panic!("allocation failed: {e:?}"),
     });
 });
-
