@@ -25,12 +25,20 @@ use crate::object::Descriptor;
 use crate::shape::Attrs;
 use crate::{elements, object, CellKind, JsString, Object, PropertyValue, RootedValue};
 
-/// A property key: an array index or another string (an atom's
-/// offset). Symbols come with task 1.13c.
+/// A property key: an array index, another string (an atom's offset)
+/// or a symbol (its cell's offset, task 1.13c).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PropKey {
     Index(u32),
     Name(u32),
+    Symbol(u32),
+}
+
+impl PropKey {
+    /// Whether the key is a String (an index or a name), not a Symbol.
+    pub(crate) fn is_string(self) -> bool {
+        !matches!(self, PropKey::Symbol(_))
+    }
 }
 
 /// A property descriptor whose fields may be absent (ECMA-262 §6.2.6).
@@ -120,6 +128,7 @@ fn is_length(it: &Interp<'_, '_>, k: PropKey) -> bool {
 pub(crate) fn key_value(it: &mut Interp<'_, '_>, k: PropKey) -> Completion {
     match k {
         PropKey::Name(a) => Ok(Value::string(HeapRef(a))),
+        PropKey::Symbol(s) => Ok(Value::other(ferrojs_value::OtherKind::Symbol, HeapRef(s))),
         PropKey::Index(i) => {
             let units: Vec<u16> = i.to_string().encode_utf16().collect();
             it.make_string(&units)
@@ -136,7 +145,11 @@ pub(crate) fn to_property_key(it: &mut Interp<'_, '_>, v: Value) -> Result<PropK
     }
     // Step 1. Let key be ? ToPrimitive(argument, string).
     let key = to_primitive(it, v, Hint::String)?;
-    // Step 2 (symbols, 1.13c). Step 3. Return ! ToString(key).
+    // Step 2. If key is a Symbol, return key.
+    if let Some(sym) = crate::symbol::of_value(it.s.nogc(), key) {
+        return Ok(PropKey::Symbol(sym.offset()));
+    }
+    // Step 3. Return ! ToString(key).
     let units = to_string(it, key)?;
     key_of_units(it, &units)
 }
@@ -154,6 +167,12 @@ pub(crate) fn to_lookup_key(it: &mut Interp<'_, '_>, v: Value) -> Result<LookupK
         }
     }
     let key = to_primitive(it, v, Hint::String)?;
+    if let Some(sym) = crate::symbol::of_value(it.s.nogc(), key) {
+        return Ok(LookupKey {
+            key: Some(PropKey::Symbol(sym.offset())),
+            name: None,
+        });
+    }
     let units = to_string(it, key)?;
     Ok(match number::array_index_of_units(&units) {
         Some(i) => LookupKey {
@@ -238,7 +257,11 @@ pub(crate) fn to_string(it: &mut Interp<'_, '_>, v: Value) -> Result<Vec<u16>, T
     // Step 9-10 (objects): ? ToPrimitive(argument, string), then
     // ToString of that.
     let v = to_primitive(it, v, Hint::String)?;
-    // Steps 1-8 (symbols come with 1.13c).
+    // Step 2. If argument is a Symbol, throw a TypeError.
+    if crate::symbol::of_value(it.s.nogc(), v).is_some() {
+        return type_error(it, "cannot convert a symbol to a string");
+    }
+    // Steps 1, 3-8.
     match it.text(v) {
         Some(units) => Ok(units),
         None => it.fail(),
@@ -271,6 +294,7 @@ pub(crate) fn get_own_property(
             let key = nogc.handle::<JsString>(a)?;
             object::get_own(nogc, obj, key)
         }
+        PropKey::Symbol(s) => object::get_own(nogc, obj, nogc.handle::<JsString>(s)?),
     }
 }
 
@@ -511,8 +535,8 @@ pub(crate) fn define_own_property(
         };
         match k {
             PropKey::Index(i) => elements::define_property(n, obj, i, d).map(Some),
-            PropKey::Name(a) => {
-                let key = n.root(n.nogc().handle::<JsString>(a).expect("a live atom"));
+            PropKey::Name(a) | PropKey::Symbol(a) => {
+                let key = n.root(n.nogc().handle::<JsString>(a).expect("a live key"));
                 object::define_property(n, obj, key, d).map(Some)
             }
         }
@@ -593,10 +617,19 @@ pub(crate) fn own_property_keys(it: &Interp<'_, '_>, o: Value) -> Vec<PropKey> {
     if elements::is_array(nogc, obj) {
         keys.push(PropKey::Name(it.intrinsics.length.get(nogc).offset()));
     }
+    // Strings in creation order, then symbols in creation order.
+    let named = object::own_keys(nogc, obj);
     keys.extend(
-        object::own_keys(nogc, obj)
-            .into_iter()
+        named
+            .iter()
+            .filter(|&&k| !crate::symbol::is_symbol_cell(nogc, k))
             .map(|k| PropKey::Name(k.offset())),
+    );
+    keys.extend(
+        named
+            .iter()
+            .filter(|&&k| crate::symbol::is_symbol_cell(nogc, k))
+            .map(|k| PropKey::Symbol(k.offset())),
     );
     keys
 }

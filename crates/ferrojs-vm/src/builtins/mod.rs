@@ -16,8 +16,10 @@ mod error;
 mod objects;
 mod props;
 mod string;
+mod symbol;
 mod unfinished;
 
+pub(crate) use symbol::{SymbolIntrinsics, WellKnown};
 pub(crate) use unfinished::{unfinished_name, unfinished_own};
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
@@ -74,9 +76,17 @@ pub(crate) enum Builtin {
     ObjectProtoToLocaleString,
     ObjectProtoToString,
     ObjectProtoValueOf,
+    ObjectGetOwnPropertySymbols,
+    Symbol,
+    SymbolFor,
+    SymbolKeyFor,
+    SymbolProtoToString,
+    SymbolProtoValueOf,
+    SymbolProtoToPrimitive,
+    SymbolProtoDescription,
 }
 
-const BUILTINS: [Builtin; 36] = [
+const BUILTINS: [Builtin; 44] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -113,6 +123,14 @@ const BUILTINS: [Builtin; 36] = [
     Builtin::ObjectProtoToLocaleString,
     Builtin::ObjectProtoToString,
     Builtin::ObjectProtoValueOf,
+    Builtin::ObjectGetOwnPropertySymbols,
+    Builtin::Symbol,
+    Builtin::SymbolFor,
+    Builtin::SymbolKeyFor,
+    Builtin::SymbolProtoToString,
+    Builtin::SymbolProtoValueOf,
+    Builtin::SymbolProtoToPrimitive,
+    Builtin::SymbolProtoDescription,
 ];
 
 impl Builtin {
@@ -138,6 +156,7 @@ impl Builtin {
                 | Builtin::UriError
                 | Builtin::String
                 | Builtin::Object
+                | Builtin::Symbol
         )
     }
 
@@ -148,7 +167,7 @@ impl Builtin {
 
     /// The built-ins installed as `Object`'s own functions, with their
     /// names and `length`s (§20.1.2).
-    const OBJECT_FUNCTIONS: [(Builtin, &'static str, u32); 20] = [
+    const OBJECT_FUNCTIONS: [(Builtin, &'static str, u32); 21] = [
         (Builtin::ObjectAssign, "assign", 2),
         (Builtin::ObjectCreate, "create", 2),
         (Builtin::ObjectDefineProperties, "defineProperties", 2),
@@ -166,6 +185,11 @@ impl Builtin {
             1,
         ),
         (Builtin::ObjectGetOwnPropertyNames, "getOwnPropertyNames", 1),
+        (
+            Builtin::ObjectGetOwnPropertySymbols,
+            "getOwnPropertySymbols",
+            1,
+        ),
         (Builtin::ObjectGetPrototypeOf, "getPrototypeOf", 1),
         (Builtin::ObjectHasOwn, "hasOwn", 2),
         (Builtin::ObjectIs, "is", 2),
@@ -300,6 +324,13 @@ pub(crate) fn call(
             let ty = b.error_type().expect("an error constructor");
             error::construct(it, ty, args, new_target)
         }
+        Builtin::Symbol
+        | Builtin::SymbolFor
+        | Builtin::SymbolKeyFor
+        | Builtin::SymbolProtoToString
+        | Builtin::SymbolProtoValueOf
+        | Builtin::SymbolProtoToPrimitive
+        | Builtin::SymbolProtoDescription => symbol::call(it, b, this, args, new_target),
         _ => objects::call(it, b, callee, this, args, new_target),
     };
     it.pop_temps(mark);
@@ -386,6 +417,7 @@ pub(crate) fn make_intrinsics(
         let fv = value_of(&f, s);
         define_value(s, tables, &intr.object_prototype, name, fv, METHOD)?;
     }
+    intr.symbols = Some(symbol::make_intrinsics(s, tables, intr)?);
     for ty in ERROR_TYPES {
         // %Error.prototype% inherits from Object.prototype, the
         // NativeError prototypes from %Error.prototype%; %Error% is a
@@ -459,7 +491,10 @@ pub(crate) fn install_globals(
             _ => return Err(()),
         }
     };
-    define_value(s, tables, global, "Object", object, METHOD)
+    define_value(s, tables, global, "Object", object, METHOD)?;
+    let sym = intr.symbols.as_ref().ok_or(())?;
+    let v = value_of(&sym.constructor, s);
+    define_value(s, tables, global, "Symbol", v, METHOD)
 }
 
 /// A new error object (with \[\[ErrorData\]\]) whose prototype is the

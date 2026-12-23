@@ -17,7 +17,7 @@ const ARRAY: u8 = 1;
 const FUNCTION: u8 = 2;
 /// The `String` constructor's own (1.13e).
 const STRING: u8 = 4;
-/// The `Object` constructor's that need iterators or symbols (1.13c).
+/// The `Object` constructor's that need iterators.
 const OBJECT: u8 = 8;
 /// `Object.prototype`'s Annex B members.
 const ANNEX_B: u8 = 16;
@@ -69,7 +69,6 @@ fn class(units: &[u16]) -> u8 {
         "fromCharCode" => STRING,
         "fromCodePoint" => STRING,
         "fromEntries" => OBJECT,
-        "getOwnPropertySymbols" => OBJECT,
         "groupBy" => OBJECT,
         "includes" => ARRAY,
         "indexOf" => ARRAY,
@@ -186,7 +185,6 @@ const ALL: &[(&str, u8)] = &[
     ("fromCharCode", STRING),
     ("fromCodePoint", STRING),
     ("fromEntries", OBJECT),
-    ("getOwnPropertySymbols", OBJECT),
     ("groupBy", OBJECT),
     ("includes", ARRAY),
     ("indexOf", ARRAY),

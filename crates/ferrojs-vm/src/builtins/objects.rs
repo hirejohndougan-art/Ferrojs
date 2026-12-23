@@ -58,7 +58,19 @@ pub(super) fn call(
             // GetOwnPropertyKeys(O, string) (§20.1.2.11.1).
             let obj = to_object(it, arg(0))?;
             props::check_reflection(it, obj, None)?;
-            let keys = own_property_keys(it, obj);
+            let keys: Vec<PropKey> = own_property_keys(it, obj)
+                .into_iter()
+                .filter(|k| k.is_string())
+                .collect();
+            keys_array(it, &keys)
+        }
+        Builtin::ObjectGetOwnPropertySymbols => {
+            // GetOwnPropertyKeys(O, symbol) (§20.1.2.11.1).
+            let obj = to_object(it, arg(0))?;
+            let keys: Vec<PropKey> = own_property_keys(it, obj)
+                .into_iter()
+                .filter(|k| !k.is_string())
+                .collect();
             keys_array(it, &keys)
         }
         Builtin::ObjectGetPrototypeOf => {
@@ -336,9 +348,9 @@ fn enumerable_own(it: &mut Interp<'_, '_>, o: Value, kind: Collect) -> Completio
     // EnumerableOwnProperties step 1. Let ownKeys be
     // ? O.[[OwnPropertyKeys]]() (the named ones; no script has run).
     let keys = own_property_keys(it, obj);
-    // Step 3. For each element key of ownKeys (all strings yet).
+    // Step 3. For each element key of ownKeys that is a String.
     for key in keys {
-        if matches!(key, PropKey::Index(_)) {
+        if !matches!(key, PropKey::Name(_)) {
             continue;
         }
         // Step 3a.i. Let desc be ? O.[[GetOwnProperty]](key).
@@ -585,8 +597,10 @@ fn to_string(it: &mut Interp<'_, '_>, this: Value) -> Completion {
         Kind::Undefined => "Undefined",
         Kind::Null => "Null",
         // Steps 3-14 for primitives: ToObject makes a wrapper whose
-        // builtinTag this is; with no `@@toStringTag` yet (1.13c) the
-        // tag is the result.
+        // builtinTag this is. Boolean, Number and String prototypes
+        // (1.13d, 1.13e) can't have an `@@toStringTag` yet; a Symbol
+        // wrapper finds Symbol.prototype's below.
+        Kind::Other(ferrojs_value::OtherKind::Symbol, _) => "Object",
         Kind::Bool(_) => "Boolean",
         Kind::Int32(_) | Kind::Double(_) => "Number",
         Kind::String(_) => "String",
@@ -603,8 +617,41 @@ fn to_string(it: &mut Interp<'_, '_>, this: Value) -> Completion {
         },
         _ => return it.fail(),
     };
-    // Steps 15-17: no `@@toStringTag` yet (1.13c). "[object ", tag, "]".
-    let text = format!("[object {tag}]");
-    let units: Vec<u16> = text.encode_utf16().collect();
+    // Step 15. Let tag be ? Get(O, @@toStringTag).
+    let key = super::symbol::well_known(it, super::WellKnown::ToStringTag);
+    let key = PropKey::Symbol(
+        crate::symbol::of_value(it.s.nogc(), key)
+            .expect("a symbol")
+            .offset(),
+    );
+    let found = if props::object_of(it, this).is_some() {
+        get(it, this, key, this)?
+    } else if crate::symbol::of_value(it.s.nogc(), this).is_some() {
+        // ToObject(symbol)'s prototype is Symbol.prototype; the symbol
+        // itself is an equally good receiver for a getter's `this`
+        // until wrappers exist (1.13d) only if no getter runs.
+        let sym = it
+            .intrinsics
+            .symbols
+            .as_ref()
+            .expect("made with the intrinsics");
+        let proto = Value::object(HeapRef(sym.prototype.get(it.s.nogc()).offset()));
+        match props::get_own_property(it, proto, key) {
+            Some((PropertyValue::Data(v), _)) => v,
+            None => Value::UNDEFINED,
+            // A getter would see the wrapper object as `this`.
+            Some(_) => return it.fail(),
+        }
+    } else {
+        Value::UNDEFINED
+    };
+    // Step 16. If tag is not a String, set tag to builtinTag.
+    let mut units: Vec<u16> = "[object ".encode_utf16().collect();
+    match it.units(found) {
+        Some(t) => units.extend(t),
+        None => units.extend(tag.encode_utf16()),
+    }
+    // Step 17. Return "[object ", tag, and "]".
+    units.push(u16::from(b']'));
     it.make_string(&units)
 }

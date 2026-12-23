@@ -332,7 +332,10 @@ pub fn get_own(
     o: Gc<'_, Object>,
     key: Gc<'_, JsString>,
 ) -> Option<(PropertyValue, Attrs)> {
-    debug_assert!(crate::string::is_atom(nogc, key), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, key),
+        "property keys are atoms or symbols"
+    );
     let p = shape::lookup(nogc, shape(nogc, o), key)?;
     Some((read_property(nogc, o, p), p.attrs))
 }
@@ -341,7 +344,10 @@ pub fn get_own(
 /// the prototype chain; `undefined` if absent. An accessor's getter is
 /// for the caller to call. `key` must be an atom.
 pub fn get(nogc: NoGc<'_>, o: Gc<'_, Object>, key: Gc<'_, JsString>) -> Got {
-    debug_assert!(crate::string::is_atom(nogc, key), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, key),
+        "property keys are atoms or symbols"
+    );
     let mut cur = Some(o.cast::<Object>());
     while let Some(obj) = cur {
         match get_own(nogc, obj, key) {
@@ -387,7 +393,10 @@ pub fn set(
 ) -> Result<SetResult, AllocError> {
     let nogc = s.nogc();
     let (obj, k) = (o.get(nogc), key.get(nogc));
-    debug_assert!(crate::string::is_atom(nogc, k), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, k),
+        "property keys are atoms or symbols"
+    );
     if let Some(p) = shape::lookup(nogc, shape(nogc, obj), k) {
         if p.attrs.contains(Attrs::ACCESSOR) {
             let pair = pair_of(nogc, read_slot(nogc, obj, p.slot));
@@ -495,7 +504,10 @@ pub fn define_property(
     );
     let nogc = s.nogc();
     let (obj, k) = (o.get(nogc), key.get(nogc));
-    debug_assert!(crate::string::is_atom(nogc, k), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, k),
+        "property keys are atoms or symbols"
+    );
     let sh = shape(nogc, obj);
     let flag = |b: Option<bool>, a: Attrs| if b == Some(true) { a } else { Attrs(0) };
     let Some(current) = shape::lookup(nogc, sh, k) else {
@@ -632,7 +644,10 @@ pub fn delete(
 ) -> Result<bool, AllocError> {
     let nogc = s.nogc();
     let (obj, k) = (o.get(nogc), key.get(nogc));
-    debug_assert!(crate::string::is_atom(nogc, k), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, k),
+        "property keys are atoms or symbols"
+    );
     let sh = shape(nogc, obj);
     let Some(p) = shape::lookup(nogc, sh, k) else {
         return Ok(true);

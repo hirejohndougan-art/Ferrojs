@@ -253,6 +253,8 @@ pub(crate) struct Intrinsics {
     /// The constructor and prototype of each error type, by
     /// [`ErrorType`] (task 1.10c).
     pub(crate) errors: Vec<ErrorIntrinsics>,
+    /// `%Symbol%`, its prototype and the well-known symbols (task 1.13c).
+    pub(crate) symbols: Option<builtins::SymbolIntrinsics>,
 }
 
 /// One error type's intrinsics: `%NativeError%` and
@@ -725,6 +727,7 @@ fn make_intrinsics(
         cause,
         to_string,
         errors: Vec::new(),
+        symbols: None,
     };
     builtins::make_intrinsics(s, tables, &mut intrinsics)?;
     // Only once everything exists: a failed attempt leaves no dead entry.
@@ -875,6 +878,9 @@ pub(crate) fn rooted<'n>(n: &Scope<'n>, v: Value) -> Option<RootedValue<'n>> {
     match v.kind() {
         Kind::String(HeapRef(r)) => Some(RootedValue::String(n.root(nogc.handle(r)?))),
         Kind::Object(HeapRef(r)) => Some(RootedValue::Object(n.root(nogc.handle(r)?))),
+        Kind::Other(ferrojs_value::OtherKind::Symbol, _) => Some(RootedValue::Symbol(
+            n.root(crate::symbol::of_value(nogc, v)?),
+        )),
         Kind::Other(..) | Kind::Uninitialized => None,
         _ => Some(RootedValue::Primitive(v)),
     }
@@ -962,6 +968,8 @@ enum Key {
     Index(u32),
     /// Any other key, as code units: a named property.
     Name(Vec<u16>),
+    /// A symbol: its cell's offset (task 1.13c).
+    Symbol(u32),
 }
 
 /// The base of a property access.
@@ -1298,6 +1306,16 @@ impl Interp<'_, '_> {
             None => self.text(v).map(|t| (t.len(), Some(t))),
         };
         let (Some((la, ta)), Some((lb, tb))) = (text(a), text(b)) else {
+            // ToString of a symbol is a TypeError (task 1.13c).
+            let nogc = self.s.nogc();
+            if [a, b]
+                .iter()
+                .any(|&v| crate::symbol::of_value(nogc, v).is_some())
+            {
+                return Err(
+                    self.throw_error(ErrorType::Type, "cannot convert a symbol to a string")
+                );
+            }
             return self.fail();
         };
         if la + lb > MAX_STRING_UNITS {
@@ -1363,6 +1381,9 @@ impl Interp<'_, '_> {
             if let Some(i) = number::array_index_of_number(d) {
                 return Ok(Key::Index(i));
             }
+        }
+        if let Some(sym) = crate::symbol::of_value(self.s.nogc(), k) {
+            return Ok(Key::Symbol(sym.offset()));
         }
         if matches!(
             k.kind(),
@@ -1437,6 +1458,19 @@ impl Interp<'_, '_> {
                 }
                 false
             }
+            Key::Symbol(sym) => {
+                let Some(k) = nogc.handle::<JsString>(*sym) else {
+                    return false;
+                };
+                let mut cur = Some(o.cast::<Object>());
+                while let Some(obj) = cur {
+                    if object::get_own(nogc, obj, k).is_some() {
+                        return true;
+                    }
+                    cur = object::prototype(nogc, obj);
+                }
+                false
+            }
         }
     }
 
@@ -1465,6 +1499,18 @@ impl Interp<'_, '_> {
                         return Ok(None);
                     }
                     let k = string::atom_units(n, tables, &units)?.bind(n.nogc());
+                    let k = n.root(k);
+                    if define {
+                        object::define(n, obj, k, v, Attrs::DEFAULT)
+                            .map(|ok| Some(SetResult::Done(ok)))
+                    } else {
+                        object::set(n, obj, k, v).map(Some)
+                    }
+                }
+                Key::Symbol(sym) => {
+                    let Some(k) = n.nogc().handle::<JsString>(sym) else {
+                        return Ok(None);
+                    };
                     let k = n.root(k);
                     if define {
                         object::define(n, obj, k, v, Attrs::DEFAULT)
@@ -2515,8 +2561,42 @@ impl OpCtx for Interp<'_, '_> {
             self.flatten(obj);
         }
         let nogc = self.s.nogc();
+        // A symbol's properties are Symbol.prototype's, with the symbol as
+        // the receiver (task 1.13c).
+        let receiver = obj;
+        let obj = match (crate::symbol::of_value(nogc, obj), &self.intrinsics.symbols) {
+            (Some(_), Some(sym)) => Value::object(HeapRef(sym.prototype.get(nogc).offset())),
+            _ => obj,
+        };
         match (self.base(obj), &key) {
             (Base::Object(o), Key::Index(i)) => Ok(elements::get(nogc, o, *i)),
+            (Base::Object(o), Key::Symbol(sym)) => {
+                let found = nogc.handle::<JsString>(*sym).and_then(|k| {
+                    let mut cur = Some(o.cast::<Object>());
+                    while let Some(obj) = cur {
+                        if let Some((v, _)) = object::get_own(nogc, obj, k) {
+                            return Some(v);
+                        }
+                        cur = object::prototype(nogc, obj);
+                    }
+                    None
+                });
+                match found {
+                    Some(PropertyValue::Data(v)) => Ok(v),
+                    None => Ok(Value::UNDEFINED),
+                    Some(PropertyValue::Accessor { get, .. }) if get.is_undefined() => {
+                        Ok(Value::UNDEFINED)
+                    }
+                    Some(PropertyValue::Accessor { get, .. }) => {
+                        self.pending = Some(PendingCall {
+                            callee: get,
+                            this: receiver,
+                            arg: None,
+                        });
+                        Err(Detour::Call)
+                    }
+                }
+            }
             (Base::Object(o), Key::Name(units)) => {
                 if is_length(units) && elements::is_array(nogc, o) {
                     return Ok(Value::number(f64::from(elements::length(nogc, o))));
@@ -2557,7 +2637,7 @@ impl OpCtx for Interp<'_, '_> {
                         // found.
                         self.pending = Some(PendingCall {
                             callee: get,
-                            this: obj,
+                            this: receiver,
                             arg: None,
                         });
                         Err(Detour::Call)
@@ -2642,10 +2722,10 @@ impl OpCtx for Interp<'_, '_> {
         let Base::Object(_) = self.base(obj) else {
             return self.fail();
         };
-        let Key::Name(units) = key else {
+        if let Key::Index(_) = key {
             // The elements store has no accessors yet (D-040).
             return self.fail();
-        };
+        }
         let tables = &mut *self.tables;
         let done = self.s.scope(|n| {
             let nogc = n.nogc();
@@ -2654,7 +2734,14 @@ impl OpCtx for Interp<'_, '_> {
             let Some(f) = rooted(n, f) else {
                 return Ok(false);
             };
-            let k = string::atom_units(n, tables, &units)?.bind(n.nogc());
+            let k = match &key {
+                Key::Name(units) => string::atom_units(n, tables, units)?.bind(n.nogc()),
+                Key::Symbol(sym) => match n.nogc().handle::<JsString>(*sym) {
+                    Some(k) => k,
+                    None => return Ok(false),
+                },
+                Key::Index(_) => unreachable!("turned away above"),
+            };
             let k = n.root(k);
             let half = Some(f);
             let desc = Descriptor {
@@ -2703,8 +2790,22 @@ impl OpCtx for Interp<'_, '_> {
                     }
                 }
             }
+            (Base::Object(o), Key::Symbol(sym)) => {
+                let o = o.offset();
+                let done = self.s.scope(|n| {
+                    let nogc = n.nogc();
+                    let o = n.root(nogc.handle::<Object>(o).expect("a live object"));
+                    let k = n.root(nogc.handle::<JsString>(sym).expect("a live symbol"));
+                    object::delete(n, o, k)
+                });
+                match done {
+                    Ok(gone) => gone,
+                    Err(_) => return Err(self.out_of_memory()),
+                }
+            }
             (Base::String(_, len), Key::Index(i)) => i >= len,
             (Base::String(..), Key::Name(units)) => !is_length(&units),
+            (Base::String(..), Key::Symbol(_)) => true,
             (Base::Primitive, _) => true,
             (Base::Nullish | Base::Other, _) => return self.fail(),
         };
