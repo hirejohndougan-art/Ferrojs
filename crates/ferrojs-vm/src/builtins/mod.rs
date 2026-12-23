@@ -57,6 +57,7 @@ pub(crate) enum Builtin {
 /// The first internal-word index of the `Math` functions; the ones below
 /// it are [`BUILTINS`].
 const MATH_BASE: u32 = 0x100;
+const _: () = assert!(BUILTINS.len() as u32 <= MATH_BASE);
 
 const BUILTINS: [Builtin; 9] = [
     Builtin::Error,
@@ -82,10 +83,15 @@ impl Builtin {
     fn index(self) -> u32 {
         match self {
             Builtin::Math(f) => MATH_BASE + f as u32,
-            b => BUILTINS
-                .iter()
-                .position(|&x| x == b)
-                .expect("every other built-in is listed") as u32,
+            Builtin::Error => 0,
+            Builtin::EvalError => 1,
+            Builtin::RangeError => 2,
+            Builtin::ReferenceError => 3,
+            Builtin::SyntaxError => 4,
+            Builtin::TypeError => 5,
+            Builtin::UriError => 6,
+            Builtin::ErrorToString => 7,
+            Builtin::String => 8,
         }
     }
 

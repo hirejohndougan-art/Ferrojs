@@ -3,7 +3,7 @@
 //! `Math` is an ordinary object (prototype `Object.prototype`) holding
 //! the value properties of §21.3.1 and the functions of §21.3.2, each a
 //! built-in function object ([`Builtin::Math`]). `Math.random` asks the
-//! embedder's host hook (D-041). The transcendental functions use Rust's
+//! embedder's host hook (D-041). Clause numbers are ECMAScript 2025's. The transcendental functions use Rust's
 //! `f64` methods, which the spec allows ("implementation-approximated").
 //!
 //! Not here yet: `Math[@@toStringTag]` (symbols, 1.13c), ToNumber of
@@ -158,7 +158,9 @@ pub(super) fn install(
 }
 
 /// ToNumber(`v`) (§7.1.4). Objects need ToPrimitive, which can run
-/// script code (1.13d): a clean failure until then.
+/// script code (1.13d): a clean failure until then. Symbols and BigInts
+/// (a TypeError) can't be made yet; when they can, they need a branch
+/// here.
 fn to_number(it: &mut Interp<'_, '_>, v: Value) -> Result<f64, Thrown> {
     if matches!(v.kind(), Kind::Object(_)) {
         return it.fail();
@@ -174,29 +176,64 @@ fn arg(args: &[Value], i: usize) -> Value {
     args.get(i).copied().unwrap_or(Value::UNDEFINED)
 }
 
+/// Up to this many coerced arguments stay on the Rust stack.
+const INLINE_ARGS: usize = 8;
+
+/// The numbers of [`to_numbers`]: on the stack for short argument lists,
+/// so `Math.max(a, b)` in a loop doesn't allocate.
+enum Coerced {
+    Inline([f64; INLINE_ARGS], usize),
+    Heap(Vec<f64>),
+}
+
+impl Coerced {
+    fn as_slice(&self) -> &[f64] {
+        match self {
+            Coerced::Inline(a, n) => &a[..*n],
+            Coerced::Heap(v) => v,
+        }
+    }
+}
+
 /// Every argument through ToNumber, in order.
-fn to_numbers(it: &mut Interp<'_, '_>, args: &[Value]) -> Result<Vec<f64>, Thrown> {
+fn to_numbers(it: &mut Interp<'_, '_>, args: &[Value]) -> Result<Coerced, Thrown> {
+    if args.len() <= INLINE_ARGS {
+        let mut out = [0.0; INLINE_ARGS];
+        for (o, &a) in out.iter_mut().zip(args) {
+            *o = to_number(it, a)?;
+        }
+        return Ok(Coerced::Inline(out, args.len()));
+    }
     let mut out = Vec::with_capacity(args.len());
     for &a in args {
         out.push(to_number(it, a)?);
     }
-    Ok(out)
+    Ok(Coerced::Heap(out))
 }
 
 /// Runs `Math` function `f`.
 pub(super) fn call(it: &mut Interp<'_, '_>, f: MathFn, args: &[Value]) -> Completion {
     let r = match f {
-        // §21.3.2.27 Math.random(): an implementation-approximated
+        // §21.3.2.28 Math.random(): an implementation-approximated
         // Number in [0, 1), from the host (D-041).
         MathFn::Random => it.host.random(),
-        // §21.3.2.24 Math.max(...args). Step 1-2: coerce every argument
-        // first. Step 3-5.
-        MathFn::Max => max(&to_numbers(it, args)?),
-        // §21.3.2.25 Math.min(...args), the same with the order reversed.
-        MathFn::Min => min(&to_numbers(it, args)?),
-        // §21.3.2.18 Math.hypot(...args). Step 1-3: coerce every argument
-        // first. Steps 4-9.
-        MathFn::Hypot => hypot(&to_numbers(it, args)?),
+        // §21.3.2.25 Math.max(...args). Steps 1-2: coerce every argument
+        // first. Steps 3-5.
+        MathFn::Max => {
+            let coerced = to_numbers(it, args)?;
+            max(coerced.as_slice())
+        }
+        // §21.3.2.26 Math.min(...args), the same with the order reversed.
+        MathFn::Min => {
+            let coerced = to_numbers(it, args)?;
+            min(coerced.as_slice())
+        }
+        // §21.3.2.19 Math.hypot(...args). Steps 1-2: coerce every
+        // argument first. Steps 3-7.
+        MathFn::Hypot => {
+            let coerced = to_numbers(it, args)?;
+            hypot(coerced.as_slice())
+        }
         // §21.3.2.8 Math.atan2(y, x). Step 1. Let ny be ? ToNumber(y).
         // Step 2. Let nx be ? ToNumber(x). Steps 3-16 are IEEE 754 atan2.
         MathFn::Atan2 => {
@@ -204,7 +241,7 @@ pub(super) fn call(it: &mut Interp<'_, '_>, f: MathFn, args: &[Value]) -> Comple
             let nx = to_number(it, arg(args, 1))?;
             ny.atan2(nx)
         }
-        // §21.3.2.26 Math.pow(base, exponent). Step 1. Set base to
+        // §21.3.2.27 Math.pow(base, exponent). Step 1. Set base to
         // ? ToNumber(base). Step 2. Set exponent to ? ToNumber(exponent).
         // Step 3. Return Number::exponentiate(base, exponent).
         MathFn::Pow => {
@@ -212,7 +249,7 @@ pub(super) fn call(it: &mut Interp<'_, '_>, f: MathFn, args: &[Value]) -> Comple
             let exponent = to_number(it, arg(args, 1))?;
             exponentiate(base, exponent)
         }
-        // §21.3.2.19 Math.imul(x, y). Step 1. Let a be ℝ(? ToUint32(x)).
+        // §21.3.2.20 Math.imul(x, y). Step 1. Let a be ℝ(? ToUint32(x)).
         // Step 2. Let b be ℝ(? ToUint32(y)). Step 3. Let product be
         // (a × b) modulo 2^32. Step 4. If product ≥ 2^31, product - 2^32.
         MathFn::Imul => {
@@ -263,36 +300,36 @@ fn unary(f: MathFn, n: f64) -> f64 {
         MathFn::Exp => n.exp(),
         // §21.3.2.15: NaN, zero, +∞ are n; -∞ is -1.
         MathFn::Expm1 => n.exp_m1(),
-        // §21.3.2.17 Math.f16round(x).
+        // §21.3.2.16 Math.f16round(x).
         MathFn::F16round => f16round(n),
-        // §21.3.2.16: not finite or integral is n; 0 < n < 1 is +0.
+        // §21.3.2.17: not finite or integral is n; 0 < n < 1 is +0.
         MathFn::Floor => n.floor(),
-        // §21.3.2.17 Math.fround(x). Step 2. If n is NaN, return NaN.
+        // §21.3.2.18 Math.fround(x). Step 2. If n is NaN, return NaN.
         // Step 3. If n is zero or infinite, return n. Step 4. Let n32 be
         // the result of converting n to IEEE 754-2019 binary32 using
         // roundTiesToEven. Step 5. Return n32 as binary64.
         MathFn::Fround => f64::from(n as f32),
-        // §21.3.2.20: NaN or +∞ is n; 1 is +0; zero is -∞; n < -0 is NaN.
+        // §21.3.2.21: NaN or +∞ is n; 1 is +0; zero is -∞; n < -0 is NaN.
         MathFn::Log => n.ln(),
-        // §21.3.2.21: NaN, zero, +∞ are n; -1 is -∞; n < -1 is NaN.
+        // §21.3.2.22: NaN, zero, +∞ are n; -1 is -∞; n < -1 is NaN.
         MathFn::Log1p => n.ln_1p(),
-        // §21.3.2.22: as `log`.
-        MathFn::Log10 => n.log10(),
         // §21.3.2.23: as `log`.
+        MathFn::Log10 => n.log10(),
+        // §21.3.2.24: as `log`.
         MathFn::Log2 => n.log2(),
         MathFn::Round => round(n),
         MathFn::Sign => sign(n),
-        // §21.3.2.30: NaN or zero is n; ±∞ is NaN.
+        // §21.3.2.31: NaN or zero is n; ±∞ is NaN.
         MathFn::Sin => n.sin(),
-        // §21.3.2.31: not finite or zero is n.
+        // §21.3.2.32: not finite or zero is n.
         MathFn::Sinh => n.sinh(),
-        // §21.3.2.32: NaN, zero, +∞ are n; n < -0 is NaN.
+        // §21.3.2.33: NaN, zero, +∞ are n; n < -0 is NaN.
         MathFn::Sqrt => n.sqrt(),
-        // §21.3.2.33: NaN or zero is n; ±∞ is NaN.
+        // §21.3.2.34: NaN or zero is n; ±∞ is NaN.
         MathFn::Tan => n.tan(),
-        // §21.3.2.34: NaN or zero is n; ±∞ is ±1.
+        // §21.3.2.35: NaN or zero is n; ±∞ is ±1.
         MathFn::Tanh => n.tanh(),
-        // §21.3.2.35: not finite or integral is n; 0 < n < 1 is +0,
+        // §21.3.2.36: not finite or integral is n; 0 < n < 1 is +0,
         // -1 < n < 0 is -0.
         MathFn::Trunc => n.trunc(),
         MathFn::Random
@@ -305,7 +342,7 @@ fn unary(f: MathFn, n: f64) -> f64 {
     }
 }
 
-/// Steps 3-5 of Math.max (§21.3.2.24).
+/// Steps 3-5 of Math.max (§21.3.2.25).
 fn max(coerced: &[f64]) -> f64 {
     // Step 3. Let highest be -∞.
     let mut highest = f64::NEG_INFINITY;
@@ -325,7 +362,7 @@ fn max(coerced: &[f64]) -> f64 {
     highest
 }
 
-/// Steps 3-5 of Math.min (§21.3.2.25).
+/// Steps 3-5 of Math.min (§21.3.2.26).
 fn min(coerced: &[f64]) -> f64 {
     // Step 3. Let lowest be +∞.
     let mut lowest = f64::INFINITY;
@@ -345,24 +382,25 @@ fn min(coerced: &[f64]) -> f64 {
     lowest
 }
 
-/// Steps 4-9 of Math.hypot (§21.3.2.18).
+/// Steps 3-7 of Math.hypot (§21.3.2.19).
 fn hypot(coerced: &[f64]) -> f64 {
-    // Step 5. For each element number of coerced, if number is +∞ or -∞,
+    // Step 3. For each element number of coerced, if number is +∞ or -∞,
     // return +∞.
     if coerced.iter().any(|n| n.is_infinite()) {
         return f64::INFINITY;
     }
-    // Step 6. For each element number of coerced: a. If number is NaN,
+    // Step 4. Let onlyZero be true. Step 5. For each element number of
+    // coerced: a. If number is NaN,
     // return NaN. b. If number is neither +0 nor -0, onlyZero is false.
     if coerced.iter().any(|n| n.is_nan()) {
         return f64::NAN;
     }
-    // Step 7. If onlyZero is true, return +0 (also for no arguments).
+    // Step 6. If onlyZero is true, return +0 (also for no arguments).
     let m = coerced.iter().fold(0.0_f64, |m, n| m.max(n.abs()));
     if m == 0.0 {
         return 0.0;
     }
-    // Step 8. The square root of the sum of squares,
+    // Step 7. The square root of the sum of squares,
     // implementation-approximated. Two arguments use the library's
     // correctly scaled hypot; more are scaled by the largest magnitude so
     // the squares neither overflow nor underflow.
@@ -376,7 +414,7 @@ fn hypot(coerced: &[f64]) -> f64 {
     }
 }
 
-/// Math.round (§21.3.2.28) after Step 1.
+/// Math.round (§21.3.2.29) after Step 1.
 fn round(n: f64) -> f64 {
     // Step 2. If n is not finite or n is an integral Number, return n.
     if !n.is_finite() || n.fract() == 0.0 {
@@ -395,7 +433,7 @@ fn round(n: f64) -> f64 {
     }
 }
 
-/// Math.sign (§21.3.2.29) after Step 1.
+/// Math.sign (§21.3.2.30) after Step 1.
 fn sign(n: f64) -> f64 {
     // Step 2. If n is NaN, +0 or -0, return n.
     if n.is_nan() || n == 0.0 {
@@ -447,7 +485,7 @@ fn atanh(n: f64) -> f64 {
     n.atanh()
 }
 
-/// Math.f16round (§21.3.2.17) after Step 1: n rounded to the nearest
+/// Math.f16round (§21.3.2.16) after Step 1: n rounded to the nearest
 /// IEEE 754 binary16 value (ties to even), as a Number. Rounds once,
 /// straight from binary64, so there is no double-rounding error.
 fn f16round(n: f64) -> f64 {
@@ -486,6 +524,11 @@ mod tests {
             assert_eq!(MathFn::from_index(i as u32), Some(*f));
         }
         assert_eq!(MathFn::from_index(FUNCTIONS.len() as u32), None);
+        // Every built-in's index round-trips, Math ones included.
+        let math = FUNCTIONS.iter().map(|f| Builtin::Math(f.0));
+        for b in super::super::BUILTINS.iter().copied().chain(math) {
+            assert_eq!(Builtin::from_index(b.index()), Some(b));
+        }
     }
 
     #[test]
