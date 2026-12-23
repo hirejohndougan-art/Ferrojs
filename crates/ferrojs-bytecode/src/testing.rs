@@ -681,6 +681,24 @@ impl OpCtx for ToyCtx {
     fn rt_create_rest(&mut self) -> Completion {
         self.fail()
     }
+    fn rt_get_iterator(&mut self, _v: Value) -> Result<(Value, Value), Thrown> {
+        self.fail()
+    }
+    fn rt_iterator_step(&mut self, _iter: Value, _next: Value) -> Result<Option<Value>, Thrown> {
+        self.fail()
+    }
+    fn rt_iterator_rest(&mut self, _iter: Value, _next: Value, _finished: bool) -> Completion {
+        self.fail()
+    }
+    fn rt_iterator_close(&mut self, _iter: Value, _on_throw: bool) -> Result<(), Thrown> {
+        self.fail()
+    }
+    fn rt_to_property_key(&mut self, _v: Value) -> Completion {
+        self.fail()
+    }
+    fn rt_copy_data_properties(&mut self, _src: Value, _excluded: Value) -> Completion {
+        self.fail()
+    }
     fn rt_new_object(&mut self) -> Completion {
         let i = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
         if i >= OBJECT_BIT {

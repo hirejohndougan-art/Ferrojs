@@ -2667,6 +2667,28 @@ impl OpCtx for Interp<'_, '_> {
     fn rt_create_rest(&mut self) -> Completion {
         self.create_rest()
     }
+    fn rt_get_iterator(&mut self, v: Value) -> Result<(Value, Value), Thrown> {
+        self.get_iterator(v)
+    }
+    fn rt_iterator_step(&mut self, iter: Value, next: Value) -> Result<Option<Value>, Thrown> {
+        self.iterator_step_value(iter, next)
+    }
+    fn rt_iterator_rest(&mut self, iter: Value, next: Value, finished: bool) -> Completion {
+        self.iterator_rest(iter, next, finished)
+    }
+    fn rt_iterator_close(&mut self, iter: Value, on_throw: bool) -> Result<(), Thrown> {
+        if on_throw {
+            self.iterator_close_on_throw(iter)
+        } else {
+            self.iterator_close(iter)
+        }
+    }
+    fn rt_to_property_key(&mut self, v: Value) -> Completion {
+        self.to_property_key_value(v)
+    }
+    fn rt_copy_data_properties(&mut self, src: Value, excluded: Value) -> Completion {
+        self.copy_data_properties(src, excluded)
+    }
     fn rt_new_object(&mut self) -> Completion {
         let tables = &mut *self.tables;
         let intr = self.intrinsics;

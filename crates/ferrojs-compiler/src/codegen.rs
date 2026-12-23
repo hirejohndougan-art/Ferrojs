@@ -45,7 +45,10 @@ use oxc_semantic::{ScopeFlags, ScopeId, Scoping, SymbolFlags, SymbolId};
 use oxc_span::GetSpan;
 
 use crate::synthetic::{FnSynth, Synthetic};
+
+mod destructure;
 use crate::{parse, Allocator, Goal, Parsed, SyntaxError};
+use destructure::{bound_identifiers, BindKind};
 
 /// One compiled function: its bytecode and what the frame and the
 /// verifier need to know about it (the future `FunctionTemplate`).
@@ -1004,7 +1007,7 @@ impl<'s> Gen<'s> {
             return;
         }
         for decl in &d.declarations {
-            if let BindingPattern::BindingIdentifier(id) = &decl.id {
+            for id in bound_identifiers(&decl.id) {
                 let sym = symbol_of(id);
                 if self.needs_tdz.contains(&sym) {
                     if let Some(&r) = self.locals.get(&sym) {
@@ -2122,14 +2125,19 @@ impl<'s> Gen<'s> {
         // The exception lands in a temporary; the parameter is bound once
         // the catch scope (and maybe its environment) exists.
         let exception = self.temp()?;
+        let mut pattern = None;
         let param = match &c.param {
             None => None,
-            Some(p) => {
-                let BindingPattern::BindingIdentifier(id) = &p.pattern else {
-                    return unsupported("destructuring catch parameters", p.span);
-                };
-                Some((symbol_of(id), id.name.as_str().to_owned()))
-            }
+            Some(p) => match &p.pattern {
+                BindingPattern::BindingIdentifier(id) => {
+                    Some((symbol_of(id), id.name.as_str().to_owned()))
+                }
+                // A pattern (task 1.12c), bound once the scopes exist.
+                other => {
+                    pattern = Some(other);
+                    None
+                }
+            },
         };
         let saved = self.save_env()?;
         let (start, end, handler, done) = (
@@ -2163,6 +2171,15 @@ impl<'s> Gen<'s> {
             }
             self.init_binding(sym, home, exception);
             name = Some(n);
+        }
+        if let Some(p) = pattern {
+            for id in bound_identifiers(p) {
+                let home = self.scoping.symbol_scope_id(symbol_of(id));
+                if home != body_scope && home != catch_scope {
+                    return unsupported("a catch parameter in an unexpected scope", c.span);
+                }
+            }
+            self.bind_pattern(p, exception, BindKind::Init)?;
         }
         let named = name.is_some();
         if let Some(n) = name {
@@ -2203,7 +2220,22 @@ impl<'s> Gen<'s> {
         }
         for decl in &d.declarations {
             let BindingPattern::BindingIdentifier(id) = &decl.id else {
-                return unsupported("destructuring", decl.span);
+                // A pattern (task 1.12c): the initializer into a
+                // temporary, then the pattern's names.
+                let init = decl
+                    .init
+                    .as_ref()
+                    .expect("a pattern declaration has an initializer");
+                let t = self.temp()?;
+                self.expr_to(init, t)?;
+                let kind = if d.kind == VariableDeclarationKind::Var {
+                    BindKind::Var
+                } else {
+                    BindKind::Init
+                };
+                self.bind_pattern(&decl.id, t, kind)?;
+                self.free(t);
+                continue;
             };
             if d.kind == VariableDeclarationKind::Var
                 && self.catch_names.iter().any(|n| n == id.name.as_str())
@@ -2807,8 +2839,18 @@ impl<'s> Gen<'s> {
         if let Some(m) = a.left.as_member_expression() {
             return self.assign_property(a, m, dst);
         }
+        if let Some(p) = a.left.as_assignment_target_pattern() {
+            // Destructuring assignment (task 1.12c): the value is the
+            // right side's.
+            let t = self.temp()?;
+            self.expr_to(&a.right, t)?;
+            self.assign_pattern(p, t)?;
+            self.asm.mov(dst, t);
+            self.free(t);
+            return Ok(());
+        }
         let AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left else {
-            return unsupported("assignment to a pattern", a.left.span());
+            return unsupported("this assignment target", a.left.span());
         };
         let t = self.write_target(id)?;
         match a.operator {
@@ -3433,7 +3475,7 @@ impl<'a> Visit<'a> for UseOrder<'_> {
     }
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
-        if let BindingPattern::BindingIdentifier(id) = &it.id {
+        for id in bound_identifiers(&it.id) {
             self.decl_end.insert(symbol_of(id), it.span.end);
         }
         walk::walk_variable_declarator(self, it);

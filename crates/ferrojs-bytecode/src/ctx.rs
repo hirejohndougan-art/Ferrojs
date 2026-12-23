@@ -454,6 +454,24 @@ pub trait OpCtx {
     /// A new array of the frame's arguments past its declared parameters.
     fn rt_create_rest(&mut self) -> Completion;
 
+    // Destructuring and iteration (task 1.12c).
+
+    /// GetIterator(`v`, sync): the iterator and its `next` method.
+    fn rt_get_iterator(&mut self, v: Value) -> Result<(Value, Value), Thrown>;
+    /// IteratorStepValue of (`iter`, `next`): `None` when it is done.
+    fn rt_iterator_step(&mut self, iter: Value, next: Value) -> Result<Option<Value>, Thrown>;
+    /// A new array of what (`iter`, `next`) still gives; empty if
+    /// `finished`.
+    fn rt_iterator_rest(&mut self, iter: Value, next: Value, finished: bool) -> Completion;
+    /// IteratorClose of `iter`, with a throw completion if `on_throw`
+    /// (then what `return` does is ignored).
+    fn rt_iterator_close(&mut self, iter: Value, on_throw: bool) -> Result<(), Thrown>;
+    /// ToPropertyKey(`v`), as a string or symbol value.
+    fn rt_to_property_key(&mut self, v: Value) -> Completion;
+    /// CopyDataProperties onto a new object: `src`'s own enumerable
+    /// properties except the keys in array `excluded`.
+    fn rt_copy_data_properties(&mut self, src: Value, excluded: Value) -> Completion;
+
     /// Stores a completion's value in `dst`, or reports the throw.
     #[inline]
     fn complete(&mut self, dst: Reg, c: Completion) -> Flow {

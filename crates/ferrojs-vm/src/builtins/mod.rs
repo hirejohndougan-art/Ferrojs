@@ -12,6 +12,7 @@
 //! methods) through [`Interp::call_value`] (task 1.13a, D-070); the
 //! abstract operations they share are in [`props`].
 
+mod destructure;
 mod error;
 pub(crate) mod iterator;
 mod objects;

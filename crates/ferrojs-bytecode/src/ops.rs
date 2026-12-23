@@ -1050,6 +1050,127 @@ define_ops! {
                 Err(Thrown) => Flow::Throw,
             }
         }
+
+    // Destructuring and iteration (task 1.12c, D-126).
+
+    /// GetIterator(`src`, sync): the iterator in `iter` and its `next`
+    /// method in `next` (the Iterator Record).
+    GetIterator(get_iterator) { iter: Reg, next: Reg, src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let v = cx.reg(src);
+            match cx.rt_get_iterator(v) {
+                Ok((i, n)) => {
+                    cx.set(iter, i);
+                    cx.set(next, n);
+                    Flow::Next
+                }
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// Unless `done` is true, IteratorStepValue of the record (`iter`,
+    /// `next`): its value in `dst`, `undefined` once it is done. `done`
+    /// becomes true when the iterator is done or the step throws (then no
+    /// IteratorClose may follow).
+    IteratorStep(iterator_step) { dst: Reg, iter: Reg, next: Reg, done: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            if cx.reg(done) == Value::TRUE {
+                cx.set(dst, Value::UNDEFINED);
+                return Flow::Next;
+            }
+            let (i, n) = (cx.reg(iter), cx.reg(next));
+            cx.set(done, Value::TRUE);
+            match cx.rt_iterator_step(i, n) {
+                Ok(Some(v)) => {
+                    cx.set(done, Value::FALSE);
+                    cx.set(dst, v);
+                    Flow::Next
+                }
+                Ok(None) => {
+                    cx.set(dst, Value::UNDEFINED);
+                    Flow::Next
+                }
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// A rest element: a new array of the values the record (`iter`,
+    /// `next`) still gives (none if `done` is true) in `dst`; `done`
+    /// becomes true.
+    IteratorRest(iterator_rest) { dst: Reg, iter: Reg, next: Reg, done: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (i, n) = (cx.reg(iter), cx.reg(next));
+            let finished = cx.reg(done) == Value::TRUE;
+            cx.set(done, Value::TRUE);
+            let c = cx.rt_iterator_rest(i, n, finished);
+            cx.complete(dst, c)
+        }
+
+    /// IteratorClose of iterator `iter` with a normal completion, unless
+    /// `done` is true.
+    IteratorClose(iterator_close) { iter: Reg, done: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            if cx.reg(done) == Value::TRUE {
+                return Flow::Next;
+            }
+            let i = cx.reg(iter);
+            match cx.rt_iterator_close(i, false) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// IteratorClose of iterator `iter` with a throw completion, unless
+    /// `done` is true: whatever `return` does is ignored (the code after
+    /// it rethrows).
+    IteratorCloseOnThrow(iterator_close_on_throw) { iter: Reg, done: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            if cx.reg(done) == Value::TRUE {
+                return Flow::Next;
+            }
+            let i = cx.reg(iter);
+            match cx.rt_iterator_close(i, true) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// RequireObjectCoercible(`src`): a `TypeError` for `undefined` and
+    /// `null` (an object pattern's value).
+    RequireObjectCoercible(require_object_coercible) { src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            if cx.reg(src).is_nullish() {
+                return cx.rt_throw_error(ErrorKind::NullishBase);
+            }
+            Flow::Next
+        }
+
+    /// `dst = ToPropertyKey(src)` (a computed key of an object pattern
+    /// with a rest property, which is converted once).
+    ToPropertyKey(to_property_key) { dst: Reg, src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let v = cx.reg(src);
+            let c = cx.rt_to_property_key(v);
+            cx.complete(dst, c)
+        }
+
+    /// An object pattern's rest property: a new object with the own
+    /// enumerable properties of `src` whose keys are not among the
+    /// elements of array `excluded` (CopyDataProperties).
+    CopyDataProperties(copy_data_properties) { dst: Reg, src: Reg, excluded: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (v, x) = (cx.reg(src), cx.reg(excluded));
+            let c = cx.rt_copy_data_properties(v, x);
+            cx.complete(dst, c)
+        }
     $($extra)*
 }
     };
