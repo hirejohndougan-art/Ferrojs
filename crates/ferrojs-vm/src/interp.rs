@@ -1645,27 +1645,46 @@ impl Interp<'_, '_> {
     /// Sets (`attrs` `None`: OrdinarySet) or defines the global object's
     /// property `key` (an atom offset) to `v`.
     fn global_put(&mut self, key: u32, v: Value, attrs: Option<Attrs>) -> Result<(), Thrown> {
+        self.global_put_strict(key, v, attrs, None)
+    }
+
+    /// [`Interp::global_put`]; for an assignment (`attrs` `None`),
+    /// `strict` says what a refusal does: a `TypeError` in strict code,
+    /// nothing in sloppy code (`undefined = 1`, task 1.13d). `None` keeps
+    /// the old clean failure.
+    fn global_put_strict(
+        &mut self,
+        key: u32,
+        v: Value,
+        attrs: Option<Attrs>,
+        strict: Option<bool>,
+    ) -> Result<(), Thrown> {
         let object = &self.globals.object;
         let done = self.s.scope(|n| {
             let nogc = n.nogc();
             let o = n.root(object.get(nogc));
             let k = n.root(nogc.handle::<JsString>(key).expect("names are live atoms"));
             let Some(v) = rooted(n, v) else {
-                return Ok(false);
+                return Ok(None);
             };
             match attrs {
-                // A setter (none on the global object yet) is refused
-                // until task 1.8e calls it.
-                None => object::set(n, o, k, v).map(|r| r == SetResult::Done(true)),
-                Some(a) => object::define(n, o, k, v, a),
+                // A setter is refused until the global object can call
+                // one (none is made there yet).
+                None => object::set(n, o, k, v).map(|r| match r {
+                    SetResult::Done(ok) => Some(ok),
+                    SetResult::Setter(_) => None,
+                }),
+                Some(a) => object::define(n, o, k, v, a).map(Some),
             }
         });
-        match done {
-            Ok(true) => Ok(()),
-            // Refused (nothing on the global object is non-writable yet)
-            // or a value no property can hold.
-            Ok(false) => self.fail(),
-            Err(_) => Err(self.out_of_memory()),
+        match (done, strict) {
+            (Ok(Some(true)), _) => Ok(()),
+            // A non-writable global (NaN, Infinity, undefined since 1.13d).
+            (Ok(Some(false)), Some(false)) => Ok(()),
+            (Ok(Some(false)), Some(true)) => Err(self.error(ErrorKind::PropertyRefused)),
+            // Refused, a setter, or a value no property can hold.
+            (Ok(_), _) => self.fail(),
+            (Err(_), _) => Err(self.out_of_memory()),
         }
     }
 
@@ -2427,7 +2446,7 @@ impl OpCtx for Interp<'_, '_> {
         }
         // Sloppy code creates a configurable property (an implicit
         // global).
-        self.global_put(key, v, None)
+        self.global_put_strict(key, v, None, Some(strict))
     }
     fn rt_declare_global(&mut self, name: Value, kind: GlobalKind) -> Result<(), Thrown> {
         let (key, units) = self.name_key(name)?;
