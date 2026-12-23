@@ -176,13 +176,13 @@ pub(crate) fn make_intrinsics(
 }
 
 /// A property key while the intrinsics are made.
-enum Key<'k> {
+pub(super) enum Key<'k> {
     Name(&'k str),
     Symbol(Value),
 }
 
 /// Defines property `key` of `o` with the descriptor `desc` makes.
-fn define_symbol_or_name(
+pub(super) fn define_symbol_or_name(
     s: &mut Scope<'_>,
     tables: &mut Tables,
     o: &Global<Object>,

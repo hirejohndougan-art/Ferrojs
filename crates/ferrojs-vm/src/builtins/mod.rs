@@ -17,6 +17,7 @@ mod array_iter;
 mod array_sort;
 mod error;
 mod function;
+mod json;
 mod number_format;
 mod objects;
 mod primitives;
@@ -179,9 +180,11 @@ pub(crate) enum Builtin {
     StringTrim,
     StringTrimEnd,
     StringTrimStart,
+    JsonParse,
+    JsonStringify,
 }
 
-const BUILTINS: [Builtin; 126] = [
+const BUILTINS: [Builtin; 128] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -308,6 +311,8 @@ const BUILTINS: [Builtin; 126] = [
     Builtin::StringTrim,
     Builtin::StringTrimEnd,
     Builtin::StringTrimStart,
+    Builtin::JsonParse,
+    Builtin::JsonStringify,
 ];
 
 impl Builtin {
@@ -633,6 +638,7 @@ pub(crate) fn call(
         | Builtin::StringTrim
         | Builtin::StringTrimEnd
         | Builtin::StringTrimStart => string_methods::call(it, b, this, args),
+        Builtin::JsonParse | Builtin::JsonStringify => json::call(it, b, args),
         _ => objects::call(it, b, callee, this, args, new_target),
     };
     it.pop_temps(mark);
@@ -801,7 +807,8 @@ pub(crate) fn make_intrinsics(
 }
 
 /// Installs the built-in globals on the new global object `global`: the
-/// error constructors, `String`, `Object` and `Array`.
+/// error constructors, `String`, `Object`, `Array`, `Symbol`, `JSON` and
+/// the primitives' constructors and functions.
 pub(crate) fn install_globals(
     s: &mut Scope<'_>,
     tables: &mut Tables,
@@ -836,7 +843,9 @@ pub(crate) fn install_globals(
     define_value(s, tables, global, "Array", array, METHOD)?;
     let sym = intr.symbols.as_ref().ok_or(())?;
     let v = value_of(&sym.constructor, s);
-    define_value(s, tables, global, "Symbol", v, METHOD)
+    define_value(s, tables, global, "Symbol", v, METHOD)?;
+    // `JSON` (§25.5; task 1.13i).
+    json::install(s, tables, intr, global)
 }
 
 /// A new error object (with \[\[ErrorData\]\]) whose prototype is the
