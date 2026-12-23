@@ -65,10 +65,31 @@ const VARS: usize = 4;
 const FUNCS: usize = 3;
 /// Property names used in object literals and accesses.
 const PROPS: &[&str] = &["p0", "p1", "p2", "length", "x"];
-const STRINGS: &[&str] = &["", "a", "bc", "0", "1.5", "p1", "hello world", "\u{e9}\u{4e2d}"];
+const STRINGS: &[&str] = &[
+    "",
+    "a",
+    "bc",
+    "0",
+    "1.5",
+    "p1",
+    "hello world",
+    "\u{e9}\u{4e2d}",
+];
 const NUMBERS: &[&str] = &[
-    "0", "1", "-1", "2", "7", "0.5", "-0", "1e21", "2147483647", "-2147483648", "4294967296",
-    "NaN", "Infinity", "3.25",
+    "0",
+    "1",
+    "-1",
+    "2",
+    "7",
+    "0.5",
+    "-0",
+    "1e21",
+    "2147483647",
+    "-2147483648",
+    "4294967296",
+    "NaN",
+    "Infinity",
+    "3.25",
 ];
 
 /// Generation never fails; `Result` keeps the `?`s short.
@@ -168,8 +189,8 @@ impl Gen<'_> {
             0..=3 => self.atom(s)?,
             4 | 5 => {
                 let op = self.pick(&[
-                    "+", "+", "-", "*", "/", "%", "<", ">=", "===", "!==", "==", "!=", "&",
-                    "|", "^", "<<", ">>", ">>>", "&&", "||", "??", "**",
+                    "+", "+", "-", "*", "/", "%", "<", ">=", "===", "!==", "==", "!=", "&", "|",
+                    "^", "<<", ">>", ">>>", "&&", "||", "??", "**",
                 ])?;
                 self.out.push('(');
                 self.expr(inner)?;
@@ -476,7 +497,8 @@ impl Gen<'_> {
                 if !finally || self.r.ratio(1, 2) {
                     self.out.push_str("catch (e) { print('caught', typeof e); ");
                     if self.r.ratio(1, 2) {
-                        self.out.push_str("print(e instanceof Error ? e.message : e); ");
+                        self.out
+                            .push_str("print(e instanceof Error ? e.message : e); ");
                     }
                     self.out.push_str("} ");
                 }
@@ -569,7 +591,10 @@ impl Gen<'_> {
 /// What one run did, in a form that compares exactly (NaN included).
 #[derive(Debug, PartialEq)]
 enum Run {
-    Done { printed: Vec<String>, end: String },
+    Done {
+        printed: Vec<String>,
+        end: String,
+    },
     /// Timing- or size-dependent: not compared.
     Skip(&'static str),
 }
