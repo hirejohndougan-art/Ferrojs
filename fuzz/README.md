@@ -8,6 +8,7 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 | `value_bits` | Any 64 bits through `Value::from_bits_checked`: accepted bits decode and re-encode to the same bits |
 | `bytecode_verify` | Any bytes through the bytecode verifier: no panics; accepted code disassembles, re-encodes to the same instructions, and runs on the toy context without panicking |
 | `value_roundtrip` | Every constructor's output is accepted by the checked decoder and decodes to what went in; `Value::number` keeps value, sign of zero and the right int32/double form |
+| `object_model` | Random named-property operations (get, set, define with partial data and accessor descriptors, delete, prevent extensions) and element operations (get, set, delete, array length) on `ferrojs-vm` objects with prototype chains, checked against a Rust model of the spec algorithms; keys reach dictionary mode, indices reach sparse stores, and fresh strings held only by the heap catch missed tracer edges |
 
 ## Running
 

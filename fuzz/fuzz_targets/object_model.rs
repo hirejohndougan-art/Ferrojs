@@ -1,4 +1,4 @@
-//! Ordinary objects against a plain Rust model (side task, D-125): a
+//! Ordinary objects against a plain Rust model (side task): a
 //! random sequence of named-property operations (\[\[Get\]\], \[\[Set\]\],
 //! \[\[DefineOwnProperty\]\] with partial data and accessor descriptors,
 //! \[\[Delete\]\], \[\[PreventExtensions\]\]) and indexed-property
