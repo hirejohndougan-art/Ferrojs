@@ -1783,3 +1783,80 @@ planning document and gets logged here as each is implemented.
   the end, wasting Actions minutes on the private repo, D-026); a
   `timeout-minutes` or retry for the macOS job (runner capacity is
   GitHub's side; re-running is enough).
+
+## D-105 Classes: a class environment holds home objects, the inner name and field keys
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.12e (lane E,
+  branch `hold/1.12e`, not merged: merge hold).
+- **Choice:** every class evaluation pushes an environment for the class
+  scope. After the scope's captured bindings it has synthetic slots: the
+  two home objects (prototype, constructor), the instance field
+  initializer, a declaration's inner name binding, and one slot per
+  computed field key. `super`, the class's own name inside its body and
+  field keys are environment reads, so function objects keep the D-057
+  layout (no \[\[HomeObject\]\] word). Class constructors are closures whose
+  template has a `ClassKind` (none, base, derived); `call()` and
+  `call_accessor()` refuse them with a `TypeError`. New ops (at the end of
+  the list): `CreateClass`, `DefineMethod` (methods, getters, setters and
+  fields, non-enumerable except fields, optional SetFunctionName from a
+  computed key), `GetPrototypeOf`, `GetSuper`, `SetSuper`,
+  `SuperConstruct`, `SuperConstructForward`, `BindThis`. Runtime code is in
+  `interp/class.rs`, compiler code in `codegen/class.rs`.
+- **Why:** no change to the function object layout or the heap; the
+  compiler already reaches outer bindings through environments.
+- **Rejected:** a second internal word for \[\[HomeObject\]\] and
+  \[\[Fields\]\] (every function gets bigger, and layout changes ripple into
+  the call path); hidden properties (visible to reflection later).
+
+## D-106 `super()` is a construct with the running `new.target`
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.12e.
+- **Choice:** `super(args)` compiles to `LoadClosure`, `GetPrototypeOf`
+  (GetSuperConstructor, before the arguments), the arguments,
+  `SuperConstruct` (a `Construct` whose `new.target` is the frame's;
+  IsConstructor checked there), `BindThis`, then a call of the field
+  initializer. A derived default constructor uses `SuperConstructForward`,
+  which passes the frame's own arguments without iterating them.
+  OrdinaryCreateFromConstructor reads `new.target`'s `prototype`.
+- **Rejected:** spread-based default constructors (spread is 1.12b, and the
+  spec no longer iterates there).
+
+## D-107 Derived constructors: `this` starts as the TDZ marker; the result is checked on return
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.12e.
+- **Choice:** a derived constructor's frame starts with the TDZ marker in
+  its `this` slot (`this_value()` maps an undecodable slot to the marker);
+  `this` reads add `CheckInitialized`. On a return to a construct
+  (`CONSTRUCT` flag) of a non-object from a derived constructor, the
+  dispatch loop applies \[\[Construct\]\] steps 10–14; a throw there pops
+  the frame first and unwinds from the call site, so the constructor's
+  own handlers don't catch it. Derived constructors make no tail calls.
+- **Rejected:** checking in compiled code at every `return` (wrong with
+  `finally`, and the throw would be catchable inside the constructor).
+
+## D-108 Fields and static blocks are synthetic methods
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.12e.
+- **Choice:** one synthetic function defines every instance field on
+  `this` (DefineField, in order); a base constructor calls it at entry
+  (before parameter defaults), a derived one after `super()`. Each static
+  field and static block is a function called once with `this` = the
+  class, after the class binding is initialized. Field functions have no
+  semantic scope: they are compiled with the class scope as a "virtual"
+  scope, and every reference in a field initializer counts as captured.
+  `ClassStaticBlock` scopes are function boundaries for the analysis.
+  Computed field keys go through ToString at definition time.
+- **Rejected:** inlining field initializers into each constructor (the
+  default and explicit constructors would each carry a copy, and the
+  references would need two compilations).
+
+## D-109 NamedEvaluation for declarations; what classes leave unsupported
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.12e.
+- **Choice:** `var/let/const x = <anonymous function, arrow or class>`
+  names the value `x` (anonymous classes in object literals and fields
+  too). Refused cleanly: private names, auto-accessors, decorators,
+  generator/async methods, spread in `super(...)`, `super` in arrows and
+  object-literal methods, `super.x++`, `delete super.x`, methods and
+  accessors under array-index keys (the elements store has no attributes
+  or accessors, D-040), object computed keys (ToPrimitive, 1.13).
+- **Known gaps (review):** SetFunctionName from a computed field key runs
+  after an anonymous class value is made, so it overwrites a static
+  `name` member; `super[k] = v` reads the super base after `v` and
+  compound forms run ToPropertyKey twice (unobservable until object keys
+  and `setPrototypeOf` exist); each field define re-interns its key.

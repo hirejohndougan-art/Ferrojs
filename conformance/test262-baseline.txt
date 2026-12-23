@@ -4300,6 +4300,8 @@ language/expressions/class/static-gen-method-param-dflt-yield.js:default
 language/expressions/class/static-gen-method-param-dflt-yield.js:strict
 language/expressions/class/static-init-await-binding.js:default
 language/expressions/class/static-init-await-binding.js:strict
+language/expressions/class/static-init-await-reference.js:default
+language/expressions/class/static-init-await-reference.js:strict
 language/expressions/class/static-method-param-dflt-yield.js:default
 language/expressions/class/static-method-param-dflt-yield.js:strict
 language/expressions/class/subclass-builtins/subclass-Error.js:default
@@ -5605,6 +5607,10 @@ language/expressions/function/scope-paramsbody-var-close.js:default
 language/expressions/function/scope-paramsbody-var-close.js:strict
 language/expressions/function/scope-paramsbody-var-open.js:default
 language/expressions/function/scope-paramsbody-var-open.js:strict
+language/expressions/function/static-init-await-binding.js:default
+language/expressions/function/static-init-await-binding.js:strict
+language/expressions/function/static-init-await-reference.js:default
+language/expressions/function/static-init-await-reference.js:strict
 language/expressions/function/use-strict-with-non-simple-param.js:default
 language/expressions/function/use-strict-with-non-simple-param.js:strict
 language/expressions/generators/array-destructuring-param-strict-body.js:default
@@ -6483,6 +6489,8 @@ language/expressions/object/identifier-shorthand-protected-invalid-strict-mode.j
 language/expressions/object/identifier-shorthand-public-invalid-strict-mode.js:default
 language/expressions/object/identifier-shorthand-static-init-await-invalid.js:default
 language/expressions/object/identifier-shorthand-static-init-await-invalid.js:strict
+language/expressions/object/identifier-shorthand-static-init-await-valid.js:default
+language/expressions/object/identifier-shorthand-static-init-await-valid.js:strict
 language/expressions/object/identifier-shorthand-static-invalid-strict-mode.js:default
 language/expressions/object/identifier-shorthand-yield-invalid-strict-mode.js:default
 language/expressions/object/let-non-strict-access.js:default
@@ -6699,6 +6707,14 @@ language/expressions/object/method-definition/private-name-early-error-set-metho
 language/expressions/object/method-definition/private-name-early-error-set-method.js:strict
 language/expressions/object/method-definition/setter-use-strict-with-non-simple-param.js:default
 language/expressions/object/method-definition/setter-use-strict-with-non-simple-param.js:strict
+language/expressions/object/method-definition/static-init-await-binding-accessor.js:default
+language/expressions/object/method-definition/static-init-await-binding-accessor.js:strict
+language/expressions/object/method-definition/static-init-await-binding-normal.js:default
+language/expressions/object/method-definition/static-init-await-binding-normal.js:strict
+language/expressions/object/method-definition/static-init-await-reference-accessor.js:default
+language/expressions/object/method-definition/static-init-await-reference-accessor.js:strict
+language/expressions/object/method-definition/static-init-await-reference-normal.js:default
+language/expressions/object/method-definition/static-init-await-reference-normal.js:strict
 language/expressions/object/method-definition/use-strict-with-non-simple-param.js:default
 language/expressions/object/method-definition/use-strict-with-non-simple-param.js:strict
 language/expressions/object/method-definition/yield-as-logical-or-expression.js:default
@@ -10900,6 +10916,8 @@ language/statements/class/static-init-arguments-label.js:default
 language/statements/class/static-init-arguments-label.js:strict
 language/statements/class/static-init-await-binding-invalid.js:default
 language/statements/class/static-init-await-binding-invalid.js:strict
+language/statements/class/static-init-await-binding-valid.js:default
+language/statements/class/static-init-await-binding-valid.js:strict
 language/statements/class/static-init-expr-new-target.js:default
 language/statements/class/static-init-expr-new-target.js:strict
 language/statements/class/static-init-expr-this.js:default
@@ -11089,6 +11107,8 @@ language/statements/const/global-use-before-initialization-in-prior-statement.js
 language/statements/const/redeclaration-error-from-within-strict-mode-function-const.js:default
 language/statements/const/static-init-await-binding-invalid.js:default
 language/statements/const/static-init-await-binding-invalid.js:strict
+language/statements/const/static-init-await-binding-valid.js:default
+language/statements/const/static-init-await-binding-valid.js:strict
 language/statements/const/syntax/block-scope-syntax-const-declarations-mixed-with-without-initialiser.js:default
 language/statements/const/syntax/block-scope-syntax-const-declarations-mixed-with-without-initialiser.js:strict
 language/statements/const/syntax/block-scope-syntax-const-declarations-mixed-without-with-initialiser.js:default
@@ -12123,6 +12143,8 @@ language/statements/function/scope-paramsbody-var-open.js:default
 language/statements/function/scope-paramsbody-var-open.js:strict
 language/statements/function/static-init-await-binding-invalid.js:default
 language/statements/function/static-init-await-binding-invalid.js:strict
+language/statements/function/static-init-await-binding-valid.js:default
+language/statements/function/static-init-await-binding-valid.js:strict
 language/statements/function/use-strict-with-non-simple-param.js:default
 language/statements/function/use-strict-with-non-simple-param.js:strict
 language/statements/generators/array-destructuring-param-strict-body.js:default
@@ -12356,6 +12378,8 @@ language/statements/let/global-use-before-initialization-in-prior-statement.js:s
 language/statements/let/redeclaration-error-from-within-strict-mode-function.js:default
 language/statements/let/static-init-await-binding-invalid.js:default
 language/statements/let/static-init-await-binding-invalid.js:strict
+language/statements/let/static-init-await-binding-valid.js:default
+language/statements/let/static-init-await-binding-valid.js:strict
 language/statements/let/syntax/identifier-let-allowed-as-lefthandside-expression-strict.js:strict
 language/statements/let/syntax/identifier-let-disallowed-as-boundname.js:default
 language/statements/let/syntax/identifier-let-disallowed-as-boundname.js:strict
@@ -12781,6 +12805,8 @@ language/statements/try/scope-catch-param-lex-close.js:default
 language/statements/try/scope-catch-param-lex-close.js:strict
 language/statements/try/static-init-await-binding-invalid.js:default
 language/statements/try/static-init-await-binding-invalid.js:strict
+language/statements/try/static-init-await-binding-valid.js:default
+language/statements/try/static-init-await-binding-valid.js:strict
 language/statements/try/tco-catch-finally.js:strict
 language/statements/try/tco-catch.js:strict
 language/statements/try/tco-finally.js:strict
@@ -12924,6 +12950,8 @@ language/statements/variable/id-arguments-strict.js:strict
 language/statements/variable/id-eval-strict.js:strict
 language/statements/variable/static-init-await-binding-invalid.js:default
 language/statements/variable/static-init-await-binding-invalid.js:strict
+language/statements/variable/static-init-await-binding-valid.js:default
+language/statements/variable/static-init-await-binding-valid.js:strict
 language/statements/while/S12.6.2_A1.js:default
 language/statements/while/S12.6.2_A1.js:strict
 language/statements/while/S12.6.2_A10.js:default
