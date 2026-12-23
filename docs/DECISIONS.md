@@ -1783,3 +1783,51 @@ planning document and gets logged here as each is implemented.
   the end, wasting Actions minutes on the private repo, D-026); a
   `timeout-minutes` or retry for the macOS job (runner capacity is
   GitHub's side; re-running is enough).
+
+## D-120 `Math` as one built-in variant; `Math.random` through the host
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13h, lane H (held
+  on branch `hold/1.13h`, not merged).
+- **Choice:** `Math` (ECMA-262 §21.3) lives in
+  `crates/ferrojs-vm/src/builtins/math.rs`: an ordinary object
+  (prototype `Object.prototype`) with the eight constants (not
+  writable, enumerable or configurable) and 36 functions (writable,
+  configurable, not enumerable), installed as global `Math` (writable,
+  configurable). The functions are one `Builtin::Math(MathFn)` variant,
+  stored in the internal word at index `0x100 + MathFn` (`MATH_BASE`,
+  with a compile-time check that the other built-ins stay below it), so
+  `Builtin`'s main list doesn't grow by 36 entries and later namespaces
+  can take their own range the same way. The interpreter gets a `host`
+  field (the `Vm`'s `Box<dyn Host>`, D-041) and `Math.random` returns
+  `host.random()`. Transcendental functions use Rust's `f64` methods
+  (the spec allows implementation-approximated results), with explicit
+  special values where the spec fixes them (`acosh(1)` is +0, `atanh(±1)`
+  is ±∞, ...). `Math.round` uses `n - floor(n) >= 0.5`, which is exact;
+  `Math.f16round` rounds once from binary64 (ties to even) instead of
+  through binary32, so it has no double-rounding error; `max`, `min` and
+  `hypot` coerce every argument before looking at any, on the Rust stack
+  for up to 8 arguments.
+- **Rejected:** a `libm` dependency for bit-identical results on every
+  platform (not needed by the spec or Test262; the diff corpus prints
+  only results every libm gets right); 36 new entries in `Builtin` (a long
+  list in a shared file for one namespace); keeping a generator in the
+  engine (D-041 puts randomness in the host).
+- **Left:** `Math[@@toStringTag]` (symbols, 1.13c); ToNumber of objects
+  (ToPrimitive, 1.13d: an object argument fails cleanly, throwing
+  `undefined`); `Math.sumPrecise` (ES2026, iterates its argument: needs
+  iterators); BigInt and Symbol arguments need a TypeError branch in
+  `math::to_number` once those values exist.
+
+## D-121 Built-in objects get all their slots inline; fuzz heap 16 chunks
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13h.
+- **Choice:** the heap gives each small-cell size class its own chunk
+  (D-022), so engine setup uses about one 256 KiB chunk per size class
+  it touches. Adding 44 properties one by one grew `Math`'s out-of-line
+  storage through several size classes: setup needed 9 chunks instead of
+  6, and the `run_script` fuzz target (8 chunks) failed to start. `Math`
+  is now made with one inline slot per property (one cell; setup needs 8
+  chunks), and the fuzz target's heap is 16 chunks (4 MiB), since every
+  built-in task adds size classes. Later built-in objects should be made
+  the same way (inline slots for their known properties).
+- **Rejected:** keeping 8 chunks (setup would fill it exactly, and the
+  next built-in would break the fuzz run); shrinking the size-class
+  scheme (a GC design change, D-062).
