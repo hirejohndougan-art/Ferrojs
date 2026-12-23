@@ -4565,6 +4565,8 @@ built-ins/String/prototype/substring/S15.5.4.15_A7.js:default
 built-ins/String/prototype/substring/S15.5.4.15_A7.js:strict
 built-ins/String/prototype/substring/S15.5.4.15_A9.js:default
 built-ins/String/prototype/substring/S15.5.4.15_A9.js:strict
+built-ins/String/prototype/toLocaleLowerCase/Final_Sigma_U180E.js:default
+built-ins/String/prototype/toLocaleLowerCase/Final_Sigma_U180E.js:strict
 built-ins/String/prototype/toLocaleLowerCase/S15.5.4.17_A11.js:default
 built-ins/String/prototype/toLocaleLowerCase/S15.5.4.17_A11.js:strict
 built-ins/String/prototype/toLocaleLowerCase/S15.5.4.17_A1_T1.js:default
@@ -4601,6 +4603,8 @@ built-ins/String/prototype/toLocaleLowerCase/S15.5.4.17_A9.js:default
 built-ins/String/prototype/toLocaleLowerCase/S15.5.4.17_A9.js:strict
 built-ins/String/prototype/toLocaleLowerCase/special_casing.js:default
 built-ins/String/prototype/toLocaleLowerCase/special_casing.js:strict
+built-ins/String/prototype/toLocaleLowerCase/special_casing_conditional.js:default
+built-ins/String/prototype/toLocaleLowerCase/special_casing_conditional.js:strict
 built-ins/String/prototype/toLocaleLowerCase/supplementary_plane.js:default
 built-ins/String/prototype/toLocaleLowerCase/supplementary_plane.js:strict
 built-ins/String/prototype/toLocaleUpperCase/S15.5.4.19_A11.js:default
@@ -4641,6 +4645,8 @@ built-ins/String/prototype/toLocaleUpperCase/special_casing.js:default
 built-ins/String/prototype/toLocaleUpperCase/special_casing.js:strict
 built-ins/String/prototype/toLocaleUpperCase/supplementary_plane.js:default
 built-ins/String/prototype/toLocaleUpperCase/supplementary_plane.js:strict
+built-ins/String/prototype/toLowerCase/Final_Sigma_U180E.js:default
+built-ins/String/prototype/toLowerCase/Final_Sigma_U180E.js:strict
 built-ins/String/prototype/toLowerCase/S15.5.4.16_A11.js:default
 built-ins/String/prototype/toLowerCase/S15.5.4.16_A11.js:strict
 built-ins/String/prototype/toLowerCase/S15.5.4.16_A1_T1.js:default
@@ -4677,6 +4683,8 @@ built-ins/String/prototype/toLowerCase/S15.5.4.16_A9.js:default
 built-ins/String/prototype/toLowerCase/S15.5.4.16_A9.js:strict
 built-ins/String/prototype/toLowerCase/special_casing.js:default
 built-ins/String/prototype/toLowerCase/special_casing.js:strict
+built-ins/String/prototype/toLowerCase/special_casing_conditional.js:default
+built-ins/String/prototype/toLowerCase/special_casing_conditional.js:strict
 built-ins/String/prototype/toLowerCase/supplementary_plane.js:default
 built-ins/String/prototype/toLowerCase/supplementary_plane.js:strict
 built-ins/String/prototype/toUpperCase/S15.5.4.18_A11.js:default

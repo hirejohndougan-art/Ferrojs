@@ -129,6 +129,8 @@ const STRING_METHOD_CASES: &[&[&str]] = &[
     // Review round 2.
     &["var s = ''; for (var i = 0; i < 3000; i++) s += String.fromCharCode(97 + i % 3); var n = 0; for (var j = 0; j < 3000; j++) n += s.charCodeAt(j) + s.slice(j, j + 2).length + s.indexOf('c', j) + (s.startsWith('ab', j) ? 1 : 0) + (s.endsWith('ca', j) ? 1 : 0) + (s.includes('bca', j) ? 1 : 0); var result = n + s.substring(5, 2) + s.substr(-4, 2) + s.indexOf('abcabca', 100);"],
     &["var log = ''; var p = { valueOf: function () { log += 'p'; return 1; } }; var q = { toString: function () { log += 'q'; return 'b'; } }; var r = 'abc'.slice(p, 2) + 'abc'.indexOf(q, p) + 'abc'.startsWith(q, p) + 'abc'.substr(p, p); var result = r + log;"],
+    // Review round 3.
+    &["var s = 'x'.repeat(200) + 'ab' + 'x'.repeat(100) + 'abcde'; var r = ''; for (var p = 0; p < 320; p += 7) r += s.indexOf('ab', p) + ',' + s.indexOf('abcde', p) + ',' + s.includes('xab', p) + ';'; var result = r + s.slice(10, 150).length + s.substring(300).length;"],
 ];
 
 #[test]

@@ -1995,3 +1995,37 @@ planning document and gets logged here as each is implemented.
   matched it against Node on about 330,000 outputs.
 - **Rejected:** Rust's own rounding (half to even); a hand-written
   bignum Steele-White/Grisu (more code for the same results).
+
+## D-076 String methods on code units, read in place for string receivers
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13e (lane A,
+  held for John's merge).
+- **Choice:** `String.fromCharCode`, `String.fromCodePoint` and the
+  `String.prototype` methods that need no RegExp (`at`, `charAt`,
+  `charCodeAt`, `codePointAt`, `concat`, `endsWith`, `includes`,
+  `indexOf`, `isWellFormed`, `lastIndexOf`, `padEnd`, `padStart`,
+  `repeat`, `slice`, `split` with string separators and object
+  separators' `@@split`, `startsWith`, `substr`, `substring`, the case
+  mappings, `toWellFormed`, `trim*`, with `trimLeft`/`trimRight` the same
+  functions as `trimStart`/`trimEnd`) work on UTF-16 code units
+  (`builtins/string_methods.rs`). For a string receiver the index and
+  position methods convert their arguments first (ToString of a string
+  can't be observed), flatten a rope once and read the cell in place
+  (bulk copies for long ranges, a short in-place window before a long
+  search). Searches are linear (Knuth-Morris-Pratt past four units).
+  Case mapping is Rust's full Unicode mapping per code point (lone
+  surrogates kept); Final_Sigma uses a Case_Ignorable range table from
+  the UCD (version 16.0, Unicode License v3) and Cased derived from the
+  standard library. Too-long results are RangeErrors. U+0085 is no
+  longer JS whitespace (it is Cc, not Zs; StringToNumber and trim).
+- **Why:** code units are what the spec defines; reading in place keeps
+  per-character loops linear.
+- **Rejected:** a Unicode-properties dependency (one table is enough);
+  building the methods on Rust `String` (loses lone surrogates).
+- **Known gaps:** RegExp methods, `normalize`, `localeCompare`, the HTML
+  methods, `String.raw` and `@@iterator` fail cleanly; Case_Ignorable is
+  Unicode 16 while the mappings follow the standard library's version
+  (17 now, about 45 code points); methods other than the in-place ones
+  copy the receiver once per call; `toLocale*Case` ignore locales.
+- **Review:** three Critic rounds; all findings fixed (Final_Sigma and
+  quadratic scans, receiver copies, rope reads, NEL, bulk reads); the
+  round-3 fixes had no fourth review.

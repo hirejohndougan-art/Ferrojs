@@ -75,6 +75,8 @@ pub(super) fn call(it: &mut Interp<'_, '_>, b: Builtin, this: Value, args: &[Val
 /// reading its units in place instead of copying it (the this value is
 /// a primitive in a register, so it stays reachable).
 fn unit_method(it: &mut Interp<'_, '_>, b: Builtin, this: Value, pos: Value) -> Completion {
+    // Reachable whoever called (a register today; kept anyway).
+    keep(it, this)?;
     let rel = to_integer_or_infinity(it, pos)?;
     // A rope is flattened once, so reading a unit doesn't copy it.
     it.flatten_value(this);
@@ -119,9 +121,15 @@ fn unit_of(it: &Interp<'_, '_>, this: Value, i: usize) -> u16 {
     crate::string::unit_at(nogc, cell, i as u32).expect("below the length")
 }
 
-/// Units `a..b` of string `this` (flat).
+/// Units `a..b` of string `this` (flat): unit by unit for a short
+/// range, else one bulk copy (much cheaper per unit).
 fn range_of(it: &Interp<'_, '_>, this: Value, a: usize, b: usize) -> Vec<u16> {
-    (a..b).map(|i| unit_of(it, this, i)).collect()
+    if b - a <= 32 {
+        return (a..b).map(|i| unit_of(it, this, i)).collect();
+    }
+    let nogc = it.s.nogc();
+    let cell = it.string_cell_of(this).expect("a string");
+    crate::string::units(nogc, cell)[a..b].to_vec()
 }
 
 /// Position-taking methods on a string `this`, reading it in place
@@ -129,6 +137,8 @@ fn range_of(it: &Interp<'_, '_>, this: Value, a: usize, b: usize) -> Vec<u16> {
 /// arguments convert first (the same observable order); the receiver is
 /// a primitive in a register, reachable and unchanged meanwhile.
 fn in_place(it: &mut Interp<'_, '_>, b: Builtin, this: Value, a0: Value, a1: Value) -> Completion {
+    // Reachable whoever called (a register today; kept anyway).
+    keep(it, this)?;
     let cell_len = |it: &Interp<'_, '_>| {
         let nogc = it.s.nogc();
         crate::string::len(nogc, it.string_cell_of(this).expect("a string")) as f64
@@ -204,14 +214,21 @@ fn in_place(it: &mut Interp<'_, '_>, b: Builtin, this: Value, a0: Value, a1: Val
                         Some(pos)
                     } else if n > total || pos > total - n {
                         None
-                    } else if n <= 4 {
-                        // Short needles: scan in place, stopping at the
-                        // first match.
-                        (pos..=total - n)
-                            .find(|&i| (0..n).all(|k| unit_of(it, this, i + k) == search[k]))
                     } else {
-                        let tail = range_of(it, this, pos, total);
-                        index_of(&tail, &search, 0).map(|i| i + pos)
+                        // A first window in place (an early match costs no
+                        // copy), then one bulk copy of the rest.
+                        let window_end = (pos + 64).min(total - n);
+                        let near = (pos..=window_end)
+                            .find(|&i| (0..n).all(|k| unit_of(it, this, i + k) == search[k]));
+                        match near {
+                            Some(i) => Some(i),
+                            None if window_end == total - n => None,
+                            None => {
+                                let from = window_end + 1;
+                                let tail = range_of(it, this, from, total);
+                                index_of(&tail, &search, 0).map(|i| i + from)
+                            }
+                        }
                     }
                 }
             };
