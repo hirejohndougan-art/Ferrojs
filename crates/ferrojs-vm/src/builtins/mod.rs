@@ -18,6 +18,7 @@ mod objects;
 mod primitives;
 mod props;
 mod string;
+mod string_methods;
 mod symbol;
 mod unfinished;
 
@@ -109,9 +110,37 @@ pub(crate) enum Builtin {
     NumberProtoToLocaleString,
     StringProtoToString,
     StringProtoValueOf,
+    StringFromCharCode,
+    StringFromCodePoint,
+    StringAt,
+    StringCharAt,
+    StringCharCodeAt,
+    StringCodePointAt,
+    StringConcat,
+    StringEndsWith,
+    StringIncludes,
+    StringIndexOf,
+    StringIsWellFormed,
+    StringLastIndexOf,
+    StringPadEnd,
+    StringPadStart,
+    StringRepeat,
+    StringSlice,
+    StringSplit,
+    StringStartsWith,
+    StringSubstr,
+    StringSubstring,
+    StringToLocaleLowerCase,
+    StringToLocaleUpperCase,
+    StringToLowerCase,
+    StringToUpperCase,
+    StringToWellFormed,
+    StringTrim,
+    StringTrimEnd,
+    StringTrimStart,
 }
 
-const BUILTINS: [Builtin; 64] = [
+const BUILTINS: [Builtin; 92] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -176,6 +205,34 @@ const BUILTINS: [Builtin; 64] = [
     Builtin::NumberProtoToLocaleString,
     Builtin::StringProtoToString,
     Builtin::StringProtoValueOf,
+    Builtin::StringFromCharCode,
+    Builtin::StringFromCodePoint,
+    Builtin::StringAt,
+    Builtin::StringCharAt,
+    Builtin::StringCharCodeAt,
+    Builtin::StringCodePointAt,
+    Builtin::StringConcat,
+    Builtin::StringEndsWith,
+    Builtin::StringIncludes,
+    Builtin::StringIndexOf,
+    Builtin::StringIsWellFormed,
+    Builtin::StringLastIndexOf,
+    Builtin::StringPadEnd,
+    Builtin::StringPadStart,
+    Builtin::StringRepeat,
+    Builtin::StringSlice,
+    Builtin::StringSplit,
+    Builtin::StringStartsWith,
+    Builtin::StringSubstr,
+    Builtin::StringSubstring,
+    Builtin::StringToLocaleLowerCase,
+    Builtin::StringToLocaleUpperCase,
+    Builtin::StringToLowerCase,
+    Builtin::StringToUpperCase,
+    Builtin::StringToWellFormed,
+    Builtin::StringTrim,
+    Builtin::StringTrimEnd,
+    Builtin::StringTrimStart,
 ];
 
 impl Builtin {
@@ -398,6 +455,34 @@ pub(crate) fn call(
         | Builtin::NumberProtoToLocaleString
         | Builtin::StringProtoToString
         | Builtin::StringProtoValueOf => primitives::call(it, b, this, args, new_target),
+        Builtin::StringSplit => string_methods::split(it, this, args),
+        Builtin::StringFromCharCode
+        | Builtin::StringFromCodePoint
+        | Builtin::StringAt
+        | Builtin::StringCharAt
+        | Builtin::StringCharCodeAt
+        | Builtin::StringCodePointAt
+        | Builtin::StringConcat
+        | Builtin::StringEndsWith
+        | Builtin::StringIncludes
+        | Builtin::StringIndexOf
+        | Builtin::StringIsWellFormed
+        | Builtin::StringLastIndexOf
+        | Builtin::StringPadEnd
+        | Builtin::StringPadStart
+        | Builtin::StringRepeat
+        | Builtin::StringSlice
+        | Builtin::StringStartsWith
+        | Builtin::StringSubstr
+        | Builtin::StringSubstring
+        | Builtin::StringToLocaleLowerCase
+        | Builtin::StringToLocaleUpperCase
+        | Builtin::StringToLowerCase
+        | Builtin::StringToUpperCase
+        | Builtin::StringToWellFormed
+        | Builtin::StringTrim
+        | Builtin::StringTrimEnd
+        | Builtin::StringTrimStart => string_methods::call(it, b, this, args),
         _ => objects::call(it, b, callee, this, args, new_target),
     };
     it.pop_temps(mark);

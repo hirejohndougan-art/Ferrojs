@@ -260,6 +260,7 @@ pub(crate) fn make_intrinsics(
     ] {
         define_value(s, tables, &number, name, Value::number(x), Attrs(0))?;
     }
+    super::string_methods::install(s, tables, intr, &string, &string_prototype)?;
     let mut globals = Vec::new();
     for (b, name, length) in [
         (Builtin::ParseFloat, "parseFloat", 1),
