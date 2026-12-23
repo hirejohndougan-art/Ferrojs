@@ -320,7 +320,7 @@ fn species_create(
     let k = PropKey::Name(it.intrinsics.constructor.get(it.s.nogc()).offset());
     let mut c = get(it, original, k, original)?;
     // Step 4 (one realm). Step 5. If C is an Object, set C to
-    // ? Get(C, @@species); null becomes undefined.
+    // ? Get(C, @@species) (a null result would become undefined).
     if object_of(it, c).is_some() {
         c = if inherits_array_species(it, c) {
             c
@@ -367,6 +367,12 @@ impl Present {
         Present(keys)
     }
 
+    /// The first present index after `k`.
+    fn next_after(&self, k: f64) -> Option<f64> {
+        let i = self.0.partition_point(|&x| f64::from(x) <= k);
+        self.0.get(i).map(|&x| f64::from(x))
+    }
+
     /// The steps `k` in `lo..hi` that touch a present index: step `k`
     /// touches `k + d` for each `d` in `offsets`. Ascending.
     fn steps(&self, offsets: &[f64], lo: f64, hi: f64) -> Vec<f64> {
@@ -397,12 +403,25 @@ fn loop_steps(it: &Interp<'_, '_>, o: Value, offsets: &[f64], lo: f64, hi: f64) 
     if lo + min_d < 0.0 || hi - 1.0 + max_d >= NAME_KEYS_FROM {
         return Steps::All(lo, hi);
     }
+    if mostly_dense(it, o, hi - lo) {
+        return Steps::All(lo, hi);
+    }
     let p = Present::new(it, o, lo + min_d, hi + max_d);
     // Not worth it for a dense range.
     if (p.0.len() as f64) * (offsets.len() as f64) >= hi - lo {
         return Steps::All(lo, hi);
     }
     Steps::Few(p.steps(offsets, lo, hi))
+}
+
+/// Whether `o`'s own store is dense with room for at least half of a
+/// loop of `steps` steps: then skipping can't pay for finding the
+/// present indices, and every step is taken.
+fn mostly_dense(it: &Interp<'_, '_>, o: Value, steps: f64) -> bool {
+    let nogc = it.s.nogc();
+    object_of(it, o)
+        .and_then(|obj| elements::dense_capacity(nogc, obj))
+        .is_some_and(|cap| 2.0 * f64::from(cap) >= steps)
 }
 
 /// The steps of a loop ([`loop_steps`]).
@@ -794,14 +813,26 @@ fn join(it: &mut Interp<'_, '_>, this: Value, separator: Value) -> Completion {
         }
         let element = get_index(it, o, k)?;
         if element.is_undefined() && k < NAME_KEYS_FROM && !has_index(it, o, k) {
-            // A hole: jump to the next present index (or the end).
+            // A hole: find the next present index (or the end).
             let hi = len.min(NAME_KEYS_FROM);
-            let p = present.get_or_insert_with(|| Present::new(it, o, 0.0, hi));
-            let next =
-                p.0.iter()
-                    .map(|&i| f64::from(i))
-                    .find(|&i| i > k)
-                    .unwrap_or(hi);
+            let next = match &present {
+                Some(p) => p.next_after(k).unwrap_or(hi),
+                None => {
+                    // Since script code ran: probe a short run of holes
+                    // first, and find every present index only for a
+                    // long one.
+                    let mut i = k + 1.0;
+                    while i < hi && i < k + 64.0 && !has_index(it, o, i) {
+                        i += 1.0;
+                    }
+                    if i < hi && i >= k + 64.0 {
+                        let p = present.insert(Present::new(it, o, 0.0, hi));
+                        p.next_after(k).unwrap_or(hi)
+                    } else {
+                        i
+                    }
+                }
+            };
             // Indices k+1 .. next are holes: their separators only.
             let skipped = next - k - 1.0;
             if skipped > 0.0 && !sep.is_empty() {
@@ -816,11 +847,15 @@ fn join(it: &mut Interp<'_, '_>, this: Value, separator: Value) -> Completion {
             continue;
         }
         if !element.is_nullish() {
+            let mark = it.temps_mark();
             if object_of(it, element).is_some() {
-                // Its toString or valueOf may change O.
+                // Its toString or valueOf may change O; it stays
+                // reachable while they run.
                 present = None;
+                keep(it, element)?;
             }
             let s = props::to_string(it, element)?;
+            it.pop_temps(mark);
             r.extend_from_slice(&s);
         }
         if r.len() > MAX_STRING_UNITS {
@@ -966,6 +1001,9 @@ fn mirrored_steps(it: &Interp<'_, '_>, o: Value, len: f64, middle: f64) -> Steps
     if len > NAME_KEYS_FROM {
         return Steps::All(0.0, middle);
     }
+    if mostly_dense(it, o, middle) {
+        return Steps::All(0.0, middle);
+    }
     let p = Present::new(it, o, 0.0, len);
     if p.0.len() as f64 >= middle {
         return Steps::All(0.0, middle);
@@ -1022,6 +1060,9 @@ fn move_elements(
     by: f64,
     descending: bool,
 ) -> Result<(), Thrown> {
+    if hi - lo > 16.0 && move_in_store(it, o, lo, hi, by, descending)? {
+        return Ok(());
+    }
     let mut step = 0;
     for from in loop_steps(it, o, &[0.0, by], lo, hi).iter(descending) {
         poll(it, &mut step)?;
@@ -1039,6 +1080,92 @@ fn move_elements(
         }
     }
     Ok(())
+}
+
+/// [`move_elements`] for a dense array whose prototypes have no
+/// elements: the moves happen inside its store ([`elements::move_dense`]),
+/// which is what the steps would do one by one, since nothing can observe
+/// them. A move up first takes its top step the slow way, which grows the
+/// store and the length to fit. `false` if it doesn't apply (nothing
+/// done).
+fn move_in_store(
+    it: &mut Interp<'_, '_>,
+    o: Value,
+    lo: f64,
+    hi: f64,
+    by: f64,
+    descending: bool,
+) -> Result<bool, Thrown> {
+    if hi > NAME_KEYS_FROM || hi - 1.0 + by >= NAME_KEYS_FROM || lo + by < 0.0 {
+        return Ok(false);
+    }
+    let Some(obj) = object_of(it, o) else {
+        return Ok(false);
+    };
+    let nogc = it.s.nogc();
+    if !elements::is_array(nogc, obj) || elements::dense_capacity(nogc, obj).is_none() {
+        return Ok(false);
+    }
+    let mut proto = props::prototype_value(it, o);
+    while let Some(p) = object_of(it, proto) {
+        if !elements::keys(it.s.nogc(), p).is_empty() {
+            return Ok(false);
+        }
+        proto = props::prototype_value(it, proto);
+    }
+    let mut hi = hi;
+    if descending && by > 0.0 {
+        // The top step: Set (or delete) at hi - 1 + by.
+        let from = hi - 1.0;
+        if has_index(it, o, from) {
+            let mark = it.temps_mark();
+            let v = get_index(it, o, from)?;
+            keep(it, v)?;
+            set_index(it, o, from + by, v)?;
+            it.pop_temps(mark);
+        } else {
+            delete_index(it, o, from + by)?;
+            // A delete doesn't grow the length: the general path.
+            return move_rest_down(it, o, lo, from, by);
+        }
+        hi = from;
+    }
+    let obj = object_of(it, o).expect("an object");
+    if elements::move_dense(it.s.nogc(), obj, lo as u32, hi as u32, by as i64) {
+        return Ok(true);
+    }
+    if descending && by > 0.0 {
+        // Refused after the top step: the rest the slow way.
+        return move_rest_down(it, o, lo, hi, by);
+    }
+    // Refused with nothing done: the caller takes the general path.
+    Ok(false)
+}
+
+/// The remaining steps `lo..hi` (descending) of a move up the slow way;
+/// `true`: the move is done.
+fn move_rest_down(
+    it: &mut Interp<'_, '_>,
+    o: Value,
+    lo: f64,
+    hi: f64,
+    by: f64,
+) -> Result<bool, Thrown> {
+    let mut step = 0;
+    for from in loop_steps(it, o, &[0.0, by], lo, hi).iter(true) {
+        poll(it, &mut step)?;
+        let to = from + by;
+        if has_index(it, o, from) {
+            let mark = it.temps_mark();
+            let v = get_index(it, o, from)?;
+            keep(it, v)?;
+            set_index(it, o, to, v)?;
+            it.pop_temps(mark);
+        } else {
+            delete_index(it, o, to)?;
+        }
+    }
+    Ok(true)
 }
 
 /// `Array.prototype.slice(start, end)` (§23.1.3.28).

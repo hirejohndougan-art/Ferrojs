@@ -216,9 +216,9 @@ fn too_many_spread_arguments_are_a_range_error() {
 
 #[test]
 fn array_prototype_names_fail_cleanly_until_they_exist() {
-    // 1.13f and 1.13g add the methods; until then reading one must not
-    // answer `undefined`.
-    for name in ["push", "map", "join", "sort"] {
+    // 1.13g adds the callback methods (1.13f added `push`, `join` and
+    // the rest); until then reading one must not answer `undefined`.
+    for name in ["map", "sort", "forEach"] {
         for base in [
             "[]",
             "(function () { function P() {} P.prototype = []; return new P(); })()",

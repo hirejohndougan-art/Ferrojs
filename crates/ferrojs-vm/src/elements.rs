@@ -715,6 +715,56 @@ pub(crate) fn append_in_place(nogc: NoGc<'_>, o: Gc<'_, Object>, v: Value) -> bo
     true
 }
 
+/// The capacity of `o`'s store if it is dense (`None` for a sparse or
+/// missing store): a cheap upper bound on its element count.
+pub(crate) fn dense_capacity(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Option<u32> {
+    let e = store(nogc, o)?;
+    (!is_sparse(nogc, e)).then(|| cap_of(nogc, e))
+}
+
+/// Moves the slots `lo..hi` of array `o`'s dense store by `by` in place
+/// (holes included, so a hole deletes its target), in the order that
+/// reads each slot before it is overwritten: the element-moving loop of
+/// `shift`, `unshift` and `splice` when nothing can observe it. Refused
+/// (`false`, nothing changed) unless `o` is an extensible array with a
+/// writable length and a dense store holding every source and target
+/// below its length and capacity, and no non-writable element exists anywhere. The caller makes
+/// sure no prototype has an element in the range.
+pub(crate) fn move_dense(nogc: NoGc<'_>, o: Gc<'_, Object>, lo: u32, hi: u32, by: i64) -> bool {
+    let Some(e) = store(nogc, o) else {
+        return false;
+    };
+    let len = i64::from(nogc.read_u32(e, LENGTH));
+    let (first, last) = (i64::from(lo) + by, i64::from(hi) - 1 + by);
+    if lo >= hi {
+        return true;
+    }
+    if !is_array(nogc, o)
+        || is_sparse(nogc, e)
+        || nogc.read_u64(e, 0) & LENGTH_READONLY != 0
+        || NON_WRITABLE_MADE.load(Ordering::Relaxed)
+        || !object::is_extensible(nogc, o)
+        || first < 0
+        || last >= len
+        || i64::from(hi) > i64::from(cap_of(nogc, e))
+        || last >= i64::from(cap_of(nogc, e))
+    {
+        return false;
+    }
+    let mut copy = |i: u32| {
+        let bits = nogc.read_u64(e, DATA + 8 * i);
+        let referent = crate::value_ref(bits).and_then(|r| nogc.handle::<()>(r));
+        let to = (i64::from(i) + by) as u32;
+        nogc.write_value_bits(e, DATA + 8 * to, bits, referent);
+    };
+    if by < 0 {
+        (lo..hi).for_each(&mut copy);
+    } else {
+        (lo..hi).rev().for_each(&mut copy);
+    }
+    true
+}
+
 /// Adds `count` holes at the end of array `o`; `false` for a non-array,
 /// one whose `length` isn't writable, or past the largest array length.
 pub fn grow_length(nogc: NoGc<'_>, o: Gc<'_, Object>, count: u32) -> bool {
@@ -752,15 +802,19 @@ pub fn set_length(s: &mut Scope<'_>, o: Root<'_, Object>, len: u32) -> Result<bo
     // Step 17: delete from the end down, stopping above the highest
     // non-configurable element at or past the new length. Found first,
     // then everything above it goes in one pass.
-    let entries = entries(nogc, obj);
-    let stop = entries
-        .iter()
-        .rev()
-        .take_while(|x| x.0 >= len)
-        .find(|x| !x.2.contains(Attrs::CONFIGURABLE))
-        .map(|x| x.0);
-    let new_len = stop.map_or(len, |i| i + 1);
+    // A dense store's elements are all configurable: nothing stops it.
     let e = store(nogc, obj).expect("arrays have a store");
+    let stop = if is_sparse(nogc, e) {
+        entries(nogc, obj)
+            .iter()
+            .rev()
+            .take_while(|x| x.0 >= len)
+            .find(|x| !x.2.contains(Attrs::CONFIGURABLE))
+            .map(|x| x.0)
+    } else {
+        None
+    };
+    let new_len = stop.map_or(len, |i| i + 1);
     if is_sparse(nogc, e) {
         // Keep the entries below the new length, compacted in place.
         let count = nogc.read_u32(e, COUNT);
@@ -783,7 +837,8 @@ pub fn set_length(s: &mut Scope<'_>, o: Root<'_, Object>, len: u32) -> Result<bo
         }
         nogc.write_u32(e, COUNT, kept);
     } else {
-        for i in new_len..cap_of(nogc, e) {
+        // Slots at and past the old length are holes already.
+        for i in new_len..cap_of(nogc, e).min(old) {
             nogc.write_u64(e, DATA + 8 * i, hole());
         }
     }
