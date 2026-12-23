@@ -197,6 +197,22 @@ fn an_endless_job_chain_can_be_interrupted() {
 }
 
 #[test]
+fn built_ins_calling_built_ins_hit_the_depth_limit() {
+    // `catch` and `finally` call `then`, which here is the method
+    // itself: recursion through built-ins alone ends in a RangeError
+    // (review of 1.14), not a native stack overflow.
+    for stress in [false, true] {
+        let mut vm = Vm::new(options(stress)).unwrap();
+        let src = "var log = ''; \
+            var o = {}; o.then = Promise.prototype.catch; \
+            try { o.then(); } catch (e) { log += e.name; } \
+            var p = Promise.resolve(); p.then = Promise.prototype.finally; \
+            try { p.finally(); } catch (e) { log += ' ' + e.name; }";
+        assert_eq!(run(&mut vm, src), "RangeError RangeError");
+    }
+}
+
+#[test]
 fn executors_and_handlers_can_throw_anything() {
     // Primitives and objects thrown from script code called by built-ins
     // come back as the rejection reason, unchanged.

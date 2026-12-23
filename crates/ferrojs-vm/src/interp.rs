@@ -1745,13 +1745,15 @@ impl Interp<'_, '_> {
     /// reachable (in temporaries, [`Interp::push_temp`]): the callee can
     /// allocate.
     pub(crate) fn call_value(&mut self, callee: Value, this: Value, args: &[Value]) -> Completion {
-        if self.template_of(callee).is_some() {
-            return self.enter_frame(callee, this, args, false);
-        }
-        match self.call_host(callee, this, args)? {
-            Called::Native(v) => Ok(v),
-            Called::Frame => unreachable!("host calls run without a frame"),
-        }
+        self.nested(callee, args, |it| {
+            if it.template_of(callee).is_some() {
+                return it.enter_frame(callee, this, args, false);
+            }
+            match it.call_host(callee, this, args)? {
+                Called::Native(v) => Ok(v),
+                Called::Frame => unreachable!("host calls run without a frame"),
+            }
+        })
     }
 
     /// Construct(`callee`, `args`) from a built-in, `new.target` =
@@ -1760,21 +1762,57 @@ impl Interp<'_, '_> {
     /// it doesn't return an object); a built-in constructor runs
     /// directly. Anything else is a `TypeError`.
     pub(crate) fn construct_value(&mut self, callee: Value, args: &[Value]) -> Completion {
-        if let Some(t) = self.template_of(callee) {
-            if !self.templates[t as usize].constructor {
-                return Err(self.error(ErrorKind::NotAConstructor));
-            }
-            return self.enter_frame(callee, Value::UNDEFINED, args, true);
-        }
-        match builtin_of(self.s.nogc(), callee) {
-            Some(b) if b.is_constructor() => {
-                if let Flow::Throw = self.check_interrupt() {
-                    return Err(Thrown);
+        self.nested(callee, args, |it| {
+            if let Some(t) = it.template_of(callee) {
+                if !it.templates[t as usize].constructor {
+                    return Err(it.error(ErrorKind::NotAConstructor));
                 }
-                builtins::call(self, b, callee, Value::UNDEFINED, args, callee)
+                return it.enter_frame(callee, Value::UNDEFINED, args, true);
             }
-            _ => Err(self.error(ErrorKind::NotAConstructor)),
+            match builtin_of(it.s.nogc(), callee) {
+                Some(b) if b.is_constructor() => {
+                    if let Flow::Throw = it.check_interrupt() {
+                        return Err(Thrown);
+                    }
+                    builtins::call(it, b, callee, Value::UNDEFINED, args, callee)
+                }
+                _ => Err(it.error(ErrorKind::NotAConstructor)),
+            }
+        })
+    }
+
+    /// Runs `f`, a call from a built-in, one nesting level deeper (a
+    /// `RangeError` past [`MAX_NATIVE_DEPTH`], whatever the callee: a
+    /// built-in calling a built-in recurses on the Rust stack too), with
+    /// the callee and the arguments kept in temporaries for the call.
+    fn nested(
+        &mut self,
+        callee: Value,
+        args: &[Value],
+        f: impl FnOnce(&mut Self) -> Completion,
+    ) -> Completion {
+        if self.depth >= MAX_NATIVE_DEPTH {
+            return Err(self.error(ErrorKind::StackOverflow));
         }
+        let mark = self.temps_mark();
+        let kept = (|| {
+            self.push_temp(callee)?;
+            for &a in args {
+                self.push_temp(a)?;
+            }
+            Ok(())
+        })();
+        let r = match kept {
+            Ok(()) => {
+                self.depth += 1;
+                let r = f(self);
+                self.depth -= 1;
+                r
+            }
+            Err(t) => Err(t),
+        };
+        self.pop_temps(mark);
+        r
     }
 
     /// IsConstructor(`v`) (ECMA-262 §7.2.4).
@@ -1796,7 +1834,7 @@ impl Interp<'_, '_> {
     ) -> Completion {
         let t = self.template_of(callee).expect("a closure");
         let (fp, tmpl, top) = (self.fp, self.tmpl, self.stack.top.get());
-        if self.depth >= MAX_NATIVE_DEPTH || !self.fits(top, t, args.len() as u32) {
+        if !self.fits(top, t, args.len() as u32) {
             return Err(self.error(ErrorKind::StackOverflow));
         }
         if let Flow::Throw = self.check_interrupt() {
@@ -1811,7 +1849,6 @@ impl Interp<'_, '_> {
             this
         };
         let frame = self.stack.top.get();
-        self.depth += 1;
         let result = match self.push_frame(frame, callee, this, args, NO_CALLER, 0, 0) {
             Ok(()) => {
                 if construct {
@@ -1821,7 +1858,6 @@ impl Interp<'_, '_> {
             }
             Err(Thrown) => Err(Thrown),
         };
-        self.depth -= 1;
         self.fp = fp;
         self.tmpl = tmpl;
         self.stack.top.set(top);

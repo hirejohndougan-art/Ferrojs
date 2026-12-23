@@ -159,7 +159,7 @@ fn work((mut vm, t, n): (Vm, u32, i32)) -> Outcome {
     out
 }
 
-/// The workload, then the jobs it queued.
+// The workload, then the jobs it queued.
 #[cfg(target_os = "linux")]
 #[library_benchmark]
 #[bench::promise_chain_n(setup = promise_chain_n)]

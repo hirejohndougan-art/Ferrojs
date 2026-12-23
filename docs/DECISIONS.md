@@ -1829,7 +1829,10 @@ planning document and gets logged here as each is implemented.
   each in its own root scope. `Vm::run_script` doesn't run jobs; the
   embedding API's `Engine::run` runs the script, then the jobs (also
   after a script that threw, but not after termination or
-  out-of-memory), reporting the script's error first.
+  out-of-memory), reporting the first error and draining the rest of
+  the queue after a job's uncaught exception. Jobs still queued after
+  termination or out-of-memory run on the next `run_jobs` (the host
+  contract in `host.rs`).
 - **Rejected:** a queue inside the engine that ignores the host hook
   (D-008 makes job order the embedder's); the host owning job records
   (they hold heap references, D-041).

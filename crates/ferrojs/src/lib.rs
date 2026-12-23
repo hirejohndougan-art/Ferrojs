@@ -195,10 +195,11 @@ impl Engine {
 
     /// Compiles and runs `source` as a classic (non-module) script, then
     /// the jobs it queued (promise reactions) until there are none left.
-    /// The jobs run even if the script throws (its error is the one
-    /// returned). An exception a job doesn't catch ends the run like one
-    /// the script doesn't catch; the jobs after it stay queued for the
-    /// next run.
+    /// The jobs run even if the script throws; an exception a job
+    /// doesn't catch is reported like one the script doesn't catch, and
+    /// the other jobs still run. The first error is the one returned.
+    /// After termination or running out of memory the remaining jobs
+    /// stay queued for the next run.
     pub fn run(&mut self, source: &str) -> Result<(), Error> {
         let f = ferrojs_compiler::compile_script_source(source).map_err(|e| match e {
             CompileError::Syntax(errors) => {
@@ -231,9 +232,19 @@ impl Engine {
         if matches!(script, Err(Error::Terminated | Error::OutOfMemory)) {
             return script;
         }
-        let outcome = self.vm.run_jobs();
-        let jobs = self.finish(outcome);
-        script.and(jobs)
+        // A job's uncaught exception is reported (the first one, after
+        // the script's) and the rest of the queue still runs.
+        let mut first = script;
+        loop {
+            let outcome = self.vm.run_jobs();
+            let done = matches!(outcome, Outcome::Returned(_));
+            let jobs = self.finish(outcome);
+            let stop = matches!(jobs, Err(Error::Terminated | Error::OutOfMemory));
+            first = first.and(jobs);
+            if done || stop {
+                return first;
+            }
+        }
     }
 
     /// The result of a run that ended with `outcome`.

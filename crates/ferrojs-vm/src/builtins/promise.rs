@@ -34,12 +34,14 @@ use crate::host::JobId;
 use crate::interp::{cell_of, define_fixed, function_word, Interp, Intrinsics, Outcome};
 use crate::object::tag;
 use crate::shape::Attrs;
-use crate::{object, CellKind, Object, PropertyValue, RootedValue, Tables};
+use crate::{object, CellKind, JsString, Object, PropertyValue, RootedValue, Tables};
 
 /// `%Promise%` and `%Promise.prototype%`.
 pub(crate) struct PromiseIntrinsics {
     pub(crate) constructor: Global<Object>,
     pub(crate) prototype: Global<Object>,
+    /// The atom "then", looked up on every resolution with an object.
+    then: Global<JsString>,
 }
 
 // Internal slot tags (what kind of internal object it is) and their
@@ -142,9 +144,14 @@ pub(super) fn make_intrinsics(
     let _ = crate::string::atom(s, tables, "promise")
         .map_err(|_| ())?
         .bind(s.nogc());
+    let then = crate::string::atom(s, tables, "then")
+        .map_err(|_| ())?
+        .bind(s.nogc());
+    let then = s.nogc().global(then);
     Ok(PromiseIntrinsics {
         constructor,
         prototype,
+        then,
     })
 }
 
@@ -384,10 +391,26 @@ fn promise_prototype(it: &Interp<'_, '_>) -> u32 {
 
 /// Get(`o`, `key`) for an object `o`, running a getter if there is one.
 fn get(it: &mut Interp<'_, '_>, o: Value, key: &str) -> Completion {
-    let units: Vec<u16> = key.encode_utf16().collect();
-    // No property can have a key that isn't an atom.
-    let Some(k) = it.find_atom(&units).map(|a| a.offset()) else {
-        return Ok(Value::UNDEFINED);
+    let nogc = it.s.nogc();
+    let k = match key {
+        // The keys of the hot paths, without a table lookup.
+        "then" => {
+            let p = it
+                .intrinsics
+                .promise
+                .as_ref()
+                .expect("made with the intrinsics");
+            p.then.get(nogc).offset()
+        }
+        "constructor" => it.intrinsics.constructor.get(nogc).offset(),
+        _ => {
+            let units: Vec<u16> = key.encode_utf16().collect();
+            // No property can have a key that isn't an atom.
+            match it.find_atom(&units) {
+                Some(a) => a.offset(),
+                None => return Ok(Value::UNDEFINED),
+            }
+        }
     };
     match super::lookup(it, o, k) {
         None => Ok(Value::UNDEFINED),

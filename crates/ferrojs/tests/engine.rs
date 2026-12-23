@@ -150,3 +150,21 @@ fn the_interrupt_handle_terminates_a_running_script() {
     e.run("var ok = 1").unwrap();
     assert_eq!(e.global("ok"), Some(JsValue::Number(1.0)));
 }
+
+#[test]
+fn promise_jobs_run_after_the_script_even_one_that_throws() {
+    for mut e in engines() {
+        e.run("var log = 'a'; Promise.resolve().then(function () { log += 'c'; }); log += 'b';")
+            .unwrap();
+        assert_eq!(e.global("log"), Some(JsValue::String("abc".into())));
+        let err = e
+            .run("Promise.resolve().then(function () { log += 'd'; }); throw new TypeError('x');")
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Uncaught { name: Some(n), .. } if n == "TypeError"),
+            "{err:?}"
+        );
+        // The job the failing script queued still ran.
+        assert_eq!(e.global("log"), Some(JsValue::String("abcd".into())));
+    }
+}
