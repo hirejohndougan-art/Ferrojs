@@ -134,7 +134,7 @@ fn run() -> Result<ExitCode, String> {
         let source = std::fs::read_to_string(script)
             .map_err(|e| format!("can't read {}: {e}", script.display()))?;
         let header = parse_header(&source).map_err(|e| format!("{}: {e}", script.display()))?;
-        let mut check = |engine: &Path| match run_once(engine, script) {
+        let check = |engine: &Path| match run_once(engine, script) {
             Ok((out, _)) if out == header.expect => true,
             Ok((out, _)) => {
                 eprintln!(
