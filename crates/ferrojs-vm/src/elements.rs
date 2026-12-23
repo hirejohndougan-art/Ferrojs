@@ -317,6 +317,20 @@ pub fn set(
                 nogc.write_value_bits(e, at, bits, referent);
                 return Ok(true);
             }
+            // Appending at an array's end with room in the store: nothing
+            // on the chain can refuse it before a non-writable element
+            // exists (the checks below, in their cheapest form).
+            if index == nogc.read_u32(e, LENGTH)
+                && is_array(nogc, obj)
+                && nogc.read_u64(e, 0) & LENGTH_READONLY == 0
+                && !NON_WRITABLE_MADE.load(Ordering::Relaxed)
+                && object::is_extensible(nogc, obj)
+            {
+                let (bits, referent) = value.resolve(nogc);
+                nogc.write_value_bits(e, at, bits, referent);
+                nogc.write_u32(e, LENGTH, index + 1);
+                return Ok(true);
+            }
         }
     }
     match get_own_property(nogc, obj, index) {
