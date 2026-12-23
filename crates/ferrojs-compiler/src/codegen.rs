@@ -173,7 +173,7 @@ pub fn compile_function<'a>(parsed: &Parsed<'a>, func: &Function<'a>) -> CResult
     let compile = || {
         let scoping = parsed.semantic.scoping();
         let f = FnLike::function(func)?;
-        let scan = class::scan(&parsed.program);
+        let scan = class::scan(parsed.program);
         let mut an = Analysis::new(scoping, f.scope, global_scope(parsed), &scan);
         an.call_targets = parsed.call_targets.clone();
         compile_fn(&an, &f, None)
@@ -215,7 +215,7 @@ fn compile_whole_script(parsed: &Parsed<'_>) -> CResult<CompiledFunction> {
         return unsupported("modules", parsed.program.span);
     };
     let scoping = parsed.semantic.scoping();
-    let scan = class::scan(&parsed.program);
+    let scan = class::scan(parsed.program);
     let mut an = Analysis::new(scoping, scope, Some(scope), &scan);
     an.call_targets = parsed.call_targets.clone();
     let mut g = Gen::new(&an, scope);
@@ -1996,6 +1996,25 @@ impl<'s> Gen<'s> {
             let home = self.scoping.symbol_scope_id(sym);
             let loc = self.locate(sym, home, id.span)?;
             match (&decl.init, loc) {
+                // NamedEvaluation (`let f = function () {}`, `const C =
+                // class {}`): named after the binding (task 1.12e).
+                (Some(init), loc) if class::is_anonymous_function(init) => {
+                    let t = self.temp()?;
+                    self.property_value(init, Some(id.name.as_str()), false, t)?;
+                    match loc {
+                        Loc::Reg(r) => self.asm.mov(r, t),
+                        Loc::Env(slot) => self.asm.store_env(slot, t),
+                        Loc::Global {
+                            name,
+                            lexical: true,
+                        } => self.asm.init_global(name, t),
+                        Loc::Global { name, .. } if self.strict() => {
+                            self.asm.store_name_strict(name, t)
+                        }
+                        Loc::Global { name, .. } => self.asm.store_name(name, t),
+                    }
+                    self.free(t);
+                }
                 (Some(init), Loc::Reg(r)) => self.assign_local(r, sym, init)?,
                 (Some(init), Loc::Env(slot)) => {
                     let t = self.temp()?;

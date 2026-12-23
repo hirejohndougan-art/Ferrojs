@@ -104,7 +104,10 @@ fn errors_carry_their_kind_and_phase() {
         assert_eq!(err.name(), Some(name), "{src}: {err}");
         assert!(err.to_string().starts_with(&format!("Uncaught {name}: ")));
     }
-    assert!(matches!(e.run("class A {}"), Err(Error::Unsupported(_))));
+    assert!(matches!(
+        e.run("function* g() {}"),
+        Err(Error::Unsupported(_))
+    ));
     // The engine still works after every kind of failure.
     e.run("var after = 'fine'").unwrap();
     assert_eq!(e.global("after"), Some(JsValue::String("fine".into())));

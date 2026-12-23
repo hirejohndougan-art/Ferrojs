@@ -448,6 +448,9 @@ impl Gen<'_> {
                         let k = self.temp()?;
                         let e = p.key.as_expression().expect("a computed key");
                         self.expr_to(e, k)?;
+                        // ToPropertyKey now, at definition time (for the
+                        // primitive keys this engine handles: ToString).
+                        self.asm.to_string(k, k);
                         self.asm.store_env(
                             EnvSlot {
                                 depth: 0,
@@ -898,7 +901,7 @@ impl Gen<'_> {
 
 /// Whether `e` is an anonymous function definition (named after its
 /// field's key at run time).
-fn is_anonymous_function(e: &Expression<'_>) -> bool {
+pub(super) fn is_anonymous_function(e: &Expression<'_>) -> bool {
     match e.without_parentheses() {
         Expression::FunctionExpression(f) => f.id.is_none(),
         Expression::ArrowFunctionExpression(_) => true,
