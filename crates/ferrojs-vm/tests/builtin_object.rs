@@ -193,6 +193,15 @@ fn unfinished_builtins_fail_cleanly() {
         "var result = Object.getOwnPropertyNames(Object.prototype);",
         "var result = typeof Object.fromEntries;",
         "var result = 'groupBy' in Object;",
+        "var o = Object.create(function () {}); var result = typeof o.call;",
+        "var o = Object.create(function () {}); var result = String(o);",
+        "var result = typeof Object.create(Object).fromEntries;",
+        "var result = 'raw' in Object.create(String);",
+        "var src = {}; Object.defineProperty(src, '__proto__', { value: {}, enumerable: true }); var result = Object.assign({}, src);",
+        "var result = typeof toString;",
+        "var result = toString();",
+        "var g = (function () { return this; })(); var result = g.hasOwnProperty('Array');",
+        "var g = (function () { return this; })(); var result = Object.getOwnPropertyNames(g);",
     ] {
         let f = compile_script_source(src).unwrap();
         assert_eq!(

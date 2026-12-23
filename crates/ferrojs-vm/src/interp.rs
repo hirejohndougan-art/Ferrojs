@@ -1540,6 +1540,35 @@ impl Interp<'_, '_> {
     }
 
     /// The global object's own property `key` (an atom offset).
+    /// The global object as a value.
+    pub(crate) fn global_value(&self) -> Value {
+        Value::object(HeapRef(self.globals.object.get(self.s.nogc()).offset()))
+    }
+
+    /// Whether global name `units` (atom `key`), found on no binding or
+    /// own property of the global object, would resolve once the
+    /// built-ins are complete or through the global object's prototype
+    /// chain, which identifier lookup doesn't walk yet: a clean failure
+    /// rather than a `ReferenceError` or `undefined` (1.13a).
+    fn global_unfinished(&self, key: u32, units: &[u16]) -> bool {
+        let nogc = self.s.nogc();
+        let global = self.globals.object.get(nogc);
+        if let Some(k) = nogc.handle::<JsString>(key) {
+            let mut cur = object::prototype(nogc, global);
+            while let Some(p) = cur {
+                if object::get_own(nogc, p, k).is_some() {
+                    return true;
+                }
+                cur = object::prototype(nogc, p);
+            }
+        }
+        // The standard globals still to come are left alone here: a
+        // missing one stays a `ReferenceError` (or `undefined` for
+        // `typeof`), as before.
+        let _ = units;
+        false
+    }
+
     fn global_own(&self, key: u32) -> Option<(PropertyValue, Attrs)> {
         let nogc = self.s.nogc();
         object::get_own(nogc, self.globals.object.get(nogc), nogc.handle(key)?)
@@ -2271,6 +2300,7 @@ impl OpCtx for Interp<'_, '_> {
             Some((PropertyValue::Data(v), _)) => Ok(v),
             // Calling getters comes with task 1.8e.
             Some((PropertyValue::Accessor { .. }, _)) => self.fail(),
+            None if self.global_unfinished(key, &units) => self.fail(),
             None => Err(self.error(ErrorKind::UnresolvableReference)),
         }
     }
@@ -2290,6 +2320,9 @@ impl OpCtx for Interp<'_, '_> {
             return Ok(());
         }
         if strict && self.global_own(key).is_none() {
+            if self.global_unfinished(key, &units) {
+                return self.fail();
+            }
             return Err(self.error(ErrorKind::UnresolvableReference));
         }
         // Sloppy code creates a configurable property (an implicit
@@ -2445,6 +2478,7 @@ impl OpCtx for Interp<'_, '_> {
                 v
             }
             None => match self.global_own(key) {
+                None if self.global_unfinished(key, &units) => return self.fail(),
                 None => Value::UNDEFINED,
                 Some((PropertyValue::Data(v), _)) => v,
                 Some((PropertyValue::Accessor { .. }, _)) => return self.fail(),
@@ -2501,7 +2535,14 @@ impl OpCtx for Interp<'_, '_> {
                 // What the built-ins will have (1.13): found nowhere, or
                 // on Object.prototype, which they would shadow.
                 if !matches!(found, Some((_, false)))
-                    && builtins::unfinished_name(nogc, self.tables, self.intrinsics, obj, units)
+                    && builtins::unfinished_name(
+                        nogc,
+                        self.tables,
+                        self.intrinsics,
+                        self.global_value(),
+                        obj,
+                        units,
+                    )
                 {
                     return Ok(self.fail()?);
                 }
@@ -2685,7 +2726,8 @@ impl OpCtx for Interp<'_, '_> {
         let has = self.has(o, &key);
         if !has
             && matches!(&key, Key::Name(u)
-                if builtins::unfinished_name(self.s.nogc(), self.tables, self.intrinsics, obj, u))
+                if builtins::unfinished_name(
+                    self.s.nogc(), self.tables, self.intrinsics, self.global_value(), obj, u))
         {
             // Inherited from Object.prototype or Function.prototype once
             // their methods exist (1.13).

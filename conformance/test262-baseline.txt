@@ -51,8 +51,6 @@ built-ins/AsyncFunction/is-not-a-global.js:default
 built-ins/AsyncFunction/is-not-a-global.js:strict
 built-ins/Error/error-message-tostring-toprimitive.js:default
 built-ins/Error/error-message-tostring-toprimitive.js:strict
-built-ins/Error/length.js:default
-built-ins/Error/length.js:strict
 built-ins/Error/name.js:default
 built-ins/Error/name.js:strict
 built-ins/Error/prototype/S15.11.3.1_A4_T1.js:default
@@ -1755,8 +1753,6 @@ built-ins/Object/getOwnPropertyNames/S15.2.3.4_A1_T1.js:default
 built-ins/Object/getOwnPropertyNames/S15.2.3.4_A1_T1.js:strict
 built-ins/Object/getOwnPropertyNames/non-object-argument-invalid.js:default
 built-ins/Object/getOwnPropertyNames/non-object-argument-invalid.js:strict
-built-ins/Object/getOwnPropertySymbols/non-object-argument-invalid.js:default
-built-ins/Object/getOwnPropertySymbols/non-object-argument-invalid.js:strict
 built-ins/Object/getPrototypeOf/15.2.3.2-0-1.js:default
 built-ins/Object/getPrototypeOf/15.2.3.2-0-1.js:strict
 built-ins/Object/getPrototypeOf/15.2.3.2-0-2.js:default
@@ -2299,8 +2295,6 @@ built-ins/Object/seal/object-seal-returned-object-is-not-extensible.js:default
 built-ins/Object/seal/object-seal-returned-object-is-not-extensible.js:strict
 built-ins/Object/seal/object-seal-the-extension-of-o-is-prevented-already.js:default
 built-ins/Object/seal/object-seal-the-extension-of-o-is-prevented-already.js:strict
-built-ins/Object/seal/seal-arrowfunction.js:default
-built-ins/Object/seal/seal-arrowfunction.js:strict
 built-ins/Object/seal/seal-boolean-literal.js:default
 built-ins/Object/seal/seal-boolean-literal.js:strict
 built-ins/Object/seal/seal-error.js:default
@@ -8917,8 +8911,6 @@ language/expressions/property-accessors/S11.2.1_A3_T4.js:default
 language/expressions/property-accessors/S11.2.1_A3_T4.js:strict
 language/expressions/property-accessors/S11.2.1_A3_T5.js:default
 language/expressions/property-accessors/S11.2.1_A3_T5.js:strict
-language/expressions/property-accessors/S11.2.1_A4_T2.js:default
-language/expressions/property-accessors/S11.2.1_A4_T2.js:strict
 language/expressions/property-accessors/S8.12.3_A1.js:default
 language/expressions/property-accessors/S8.12.3_A1.js:strict
 language/expressions/property-accessors/S8.12.3_A2.js:default

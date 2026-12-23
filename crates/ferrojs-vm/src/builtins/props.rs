@@ -187,7 +187,8 @@ pub(crate) fn check_reflection(
         Some(LookupKey { name: Some(u), .. }) => Some(u.as_slice()),
         None => None,
     };
-    if super::unfinished_own(it.s.nogc(), it.tables, it.intrinsics, o, units) {
+    let global = it.global_value();
+    if super::unfinished_own(it.s.nogc(), it.tables, it.intrinsics, global, o, units) {
         return it.fail();
     }
     Ok(())
@@ -332,7 +333,14 @@ fn unfinished(it: &Interp<'_, '_>, base: Value, k: PropKey) -> bool {
         return false;
     };
     let units = crate::string::units(nogc, key);
-    super::unfinished_name(nogc, it.tables, it.intrinsics, base, &units)
+    super::unfinished_name(
+        nogc,
+        it.tables,
+        it.intrinsics,
+        it.global_value(),
+        base,
+        &units,
+    )
 }
 
 /// HasProperty (OrdinaryHasProperty, §10.1.7.1).
@@ -359,6 +367,11 @@ pub(crate) fn set(it: &mut Interp<'_, '_>, o: Value, k: PropKey, v: Value) -> Re
             None => {
                 cur = prototype_value(it, cur);
                 if cur.is_null() {
+                    // An accessor or method the built-ins will have
+                    // (`Object.prototype.__proto__`, ...) would decide.
+                    if unfinished(it, o, k) {
+                        return it.fail();
+                    }
                     break None;
                 }
             }

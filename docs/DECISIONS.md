@@ -1827,6 +1827,26 @@ planning document and gets logged here as each is implemented.
   `Object.prototype.toString`); the Annex B members of
   `Object.prototype` (`__proto__`, `__defineGetter__`, ...) and
   `Object.fromEntries` / `Object.groupBy` (iterators) are not there.
+  Lookups of, and reflection on, built-in members that don't exist yet
+  fail cleanly instead of answering wrongly (`builtins/unfinished.rs`):
+  `Array.prototype` and `Function.prototype` methods (which would
+  shadow `Object.prototype`'s), the `String` and `Object` constructors'
+  missing functions, Annex B members, and the global object's missing
+  standard globals in reflection (`hasOwn`, `getOwnPropertyNames`,
+  ...). A bare identifier found only on the global object's prototype
+  chain (`toString`) fails cleanly, since identifier lookup doesn't walk
+  that chain yet; a missing standard global (`parseInt`) is still a
+  `ReferenceError` as before.
+- **Review:** three Critic rounds. Round 1: CreateArrayFromList and
+  literals must not honour inherited elements, lookup keys interned as
+  atoms (leak), immutable `Object.prototype`, ArraySetLength error order,
+  unfinished names; round 2: a value not kept in `Object.values`,
+  reflection on unfinished built-ins, temporaries growing with property
+  count; round 3: unfinished names decided by the base instead of its
+  chain, OrdinarySet missing Annex B setters, global-object reflection.
+  All fixed; the round-3 fixes had no fourth review (the limit is three
+  rounds). Accepted and documented: sparse stores' linear lookup, the
+  400-deep nesting limit, dictionary mode after `setPrototypeOf`.
 
 ## D-071 Element attributes in sparse entries; new prototypes through dictionary mode
 - **Status:** Accepted (autopilot, 2026-12-22). Task 1.13a.
