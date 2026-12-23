@@ -2015,3 +2015,51 @@ planning document and gets logged here as each is implemented.
   rooted across script calls, unfinished well-known-symbol members on
   every path, user `@@toPrimitive` / `@@hasInstance`, toStringTag up
   the chain); the round-3 fixes had no fourth review.
+
+## D-126 Destructuring through bytecode iterator ops; array iterators as flagged objects
+- **Status:** Accepted (autopilot, 2026-12-23; task 1.12c, lane D taken
+  over, held for John's merge).
+- **Choice:** destructuring compiles to ordinary bytecode plus eight new
+  ops: `GetIterator` (the Iterator Record in two registers), `IteratorStep`
+  / `IteratorSkip` / `IteratorRest` (each with a `done` register that is
+  set before the step, so a throw from `next` leaves it true),
+  `IteratorClose`, `IteratorCloseOnThrow`, `RequireObjectCoercible`,
+  `ToPropertyKey` and `CopyDataProperties`. An array pattern's element
+  code is covered by an exception-table entry whose handler closes the
+  iterator unless `done` and rethrows (IteratorClose with a throw
+  completion); the normal path closes it after the range. Binding
+  patterns (declarations, catch, parameters) and assignment patterns
+  share one code path (`codegen/destructure.rs`). A function with a
+  destructuring parameter initializes every parameter name in order with
+  the TDZ marker first (the D-046 path); its arguments object is
+  unmapped. An array iterator is an ordinary object with header flag
+  `ARRAY_ITER` (bit 13), its kind in bits 14-15 and an internal word like
+  a mapped arguments object's: the iterated object (traced; 0 once done)
+  and the next index (`u32::MAX` while its closure runs, so a re-entrant
+  `next` is GeneratorValidate's `TypeError`). `Array.prototype` gets
+  `keys`, `values`, `entries` and `@@iterator`; arguments objects get
+  `@@iterator`. Spread now uses the iterator protocol, reading an array
+  directly only when that is unobservable (an array with
+  `Array.prototype` as prototype, no own `@@iterator`, and the original
+  `Array.prototype[@@iterator]` and `%ArrayIteratorPrototype%.next`).
+- **Benchmarks:** the baseline is re-measured in this commit. `arguments`
+  is about 13% slower (the spec's `@@iterator` own property on every
+  arguments object, now inline) and `arrays` about 10% (spread checks
+  that iterating an array is unobservable instead of ignoring
+  user-defined iterators, which was wrong). `array_grow` was 12% above
+  the estimated baseline before any 1.12c code: the merge of 1.12b with
+  1.13a/1.13c (the baseline was main plus each branch's change, an
+  estimate); 1.13f's append fast path (lane B) removes most of it once
+  the branches are combined.
+- **Rejected:** a desugaring into calls of the existing property and call
+  ops (no way to express the `done` flag's interplay with exceptions
+  without new ops anyway, and much larger bytecode); hidden symbol-keyed
+  properties for array iterator state (observable through
+  `Object.getOwnPropertySymbols`).
+- **Known gaps:** strings are not iterable until `%StringIteratorPrototype%`
+  (1.13e) and fail cleanly, as does `{...r} = "str"` (ToObject, 1.13d);
+  destructuring in `for-in`/`for-of` heads waits for those loops; a
+  parameter redeclared by `var` in a body whose parameters have closures
+  and patterns is unsupported; array patterns have no fast path like
+  spread's (an iterator and a result object per element); closures inside
+  catch-parameter patterns are unsupported.

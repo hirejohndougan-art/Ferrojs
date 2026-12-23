@@ -36,8 +36,9 @@ use crate::interp::{cell_of, rooted, Interp};
 use crate::shape::Attrs;
 use crate::{object, CellKind, Descriptor, Object, RootedValue};
 
-/// Inline slots of an arguments object: `length` and `callee`.
-const INLINE: u32 = 2;
+/// Inline slots of an arguments object: `length`, `callee` and
+/// @@iterator.
+const INLINE: u32 = 3;
 
 /// Writable and configurable, not enumerable (`length`, a mapped
 /// object's `callee`).
