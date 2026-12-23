@@ -73,14 +73,26 @@ fn logical_assignment_names_only_when_it_assigns() {
 
 #[test]
 fn non_identifier_or_non_anonymous_sources_stay_unnamed() {
-    check("var p; (p) = function () {}; var out = '[' + p.name + ']';", "[]");
-    check("var p; ((p)) ??= () => {}; var out = '[' + p.name + ']';", "[]");
-    check("var q; q = (0, function () {}); var out = '[' + q.name + ']';", "[]");
+    check(
+        "var p; (p) = function () {}; var out = '[' + p.name + ']';",
+        "[]",
+    );
+    check(
+        "var p; ((p)) ??= () => {}; var out = '[' + p.name + ']';",
+        "[]",
+    );
+    check(
+        "var q; q = (0, function () {}); var out = '[' + q.name + ']';",
+        "[]",
+    );
     check(
         "var a, b; a = b = function () {}; var out = a.name + b.name;",
         "bb",
     );
-    check("var o = {}; o.m = function () {}; var out = '[' + o.m.name + ']';", "[]");
+    check(
+        "var o = {}; o.m = function () {}; var out = '[' + o.m.name + ']';",
+        "[]",
+    );
 }
 
 #[test]

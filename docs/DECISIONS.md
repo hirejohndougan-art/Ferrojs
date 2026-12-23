@@ -1790,7 +1790,7 @@ planning document and gets logged here as each is implemented.
 - **Context:** `x = function () {}`, `x ||= () => {}` (also `&&=`, `??=`)
   and `function f(g = function () {})` left the function's `name` empty;
   the spec names it after the binding (13.15.2 steps 1.c and 5,
-  15.1.x SingleNameBinding). Object literal keys already did this
+  SingleNameBinding in 8.6.3). Object literal keys already did this
   (`property_value`). Task 1.12e names variable declarations, 1.12c
   destructuring defaults; no lane covers the two cases here.
 - **Decision:** reuse `property_value` (now also behind
