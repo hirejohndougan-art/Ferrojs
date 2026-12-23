@@ -17,8 +17,7 @@
 #![no_main]
 
 use ferrojs_bytecode::number::{
-    array_index_of_number, array_index_of_units, string_to_number, to_js_string,
-    MAX_ARRAY_INDEX,
+    array_index_of_number, array_index_of_units, string_to_number, to_js_string, MAX_ARRAY_INDEX,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -37,9 +36,10 @@ const SPEC_WHITESPACE: &[char] = &[
 /// (U+0085 NEL, U+180E, U+200B).
 const TOKENS: &[&str] = &[
     "0", "1", "7", "9", "a", "f", "F", "g", ".", "e", "E", "+", "-", "x", "X", "o", "O", "b", "B",
-    "0x", "0o", "0b", "Infinity", "infinity", "Inf", "NaN", "_", "00000000", "ffffffff", "11111111",
-    "99999999", " ", "\t", "\n", "\u{a0}", "\u{feff}", "\u{1680}", "\u{2000}", "\u{200a}",
-    "\u{2028}", "\u{3000}", "\u{85}", "\u{180e}", "\u{200b}", "\u{0}", "\u{663}", "\u{ff10}",
+    "0x", "0o", "0b", "Infinity", "infinity", "Inf", "NaN", "_", "00000000", "ffffffff",
+    "11111111", "99999999", " ", "\t", "\n", "\u{a0}", "\u{feff}", "\u{1680}", "\u{2000}",
+    "\u{200a}", "\u{2028}", "\u{3000}", "\u{85}", "\u{180e}", "\u{200b}", "\u{0}", "\u{663}",
+    "\u{ff10}",
 ];
 
 fn same(a: f64, b: f64) -> bool {
