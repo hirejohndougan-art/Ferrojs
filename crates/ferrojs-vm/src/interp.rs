@@ -2605,7 +2605,7 @@ impl OpCtx for Interp<'_, '_> {
                 Err(self.throw_error(ErrorType::Type, "cannot convert a symbol to a string"))
             }
             // An object through ToPrimitive (task 1.13d).
-            None if matches!(v.kind(), Kind::Object(_)) => self.to_string_slow(v),
+            None if matches!(v.kind(), Kind::Object(_)) => self.string_of_object(v),
             None => self.fail(),
         }
     }

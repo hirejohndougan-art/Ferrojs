@@ -197,24 +197,24 @@ pub(super) fn to_radix(x: f64, radix: u32) -> String {
             let digit = fraction.floor();
             frac_digits.push(digit as u8);
             fraction -= digit;
-            if fraction > 0.5 || (fraction == 0.5 && (digit as u8) & 1 == 1) {
-                if fraction + delta > 1.0 {
-                    // Round up, carrying into the integer part if needed.
-                    loop {
-                        match frac_digits.pop() {
-                            None => {
-                                integer += 1.0;
-                                break;
-                            }
-                            Some(d) if u32::from(d) + 1 < radix => {
-                                frac_digits.push(d + 1);
-                                break;
-                            }
-                            Some(_) => {}
+            if (fraction > 0.5 || (fraction == 0.5 && (digit as u8) & 1 == 1))
+                && fraction + delta > 1.0
+            {
+                // Round up, carrying into the integer part if needed.
+                loop {
+                    match frac_digits.pop() {
+                        None => {
+                            integer += 1.0;
+                            break;
                         }
+                        Some(d) if u32::from(d) + 1 < radix => {
+                            frac_digits.push(d + 1);
+                            break;
+                        }
+                        Some(_) => {}
                     }
-                    break;
                 }
+                break;
             }
             if fraction < delta {
                 break;

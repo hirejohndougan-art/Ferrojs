@@ -185,7 +185,6 @@ fn unfinished_builtins_fail_cleanly() {
         "var result = String(function () {});",
         "var result = (function () {}).constructor;",
         "var o = {}; var result = o.__proto__;",
-        "var result = Object.getOwnPropertyDescriptor(String, 'prototype');",
         "var result = Object.hasOwn(String, 'fromCharCode');",
         "var result = Object.hasOwn(Object.getPrototypeOf(function () {}), 'call');",
         "var result = Object.prototype.hasOwnProperty('__proto__');",

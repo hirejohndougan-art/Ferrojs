@@ -370,15 +370,13 @@ fn errors_match_node() {
 
 #[test]
 fn to_string_of_what_needs_script_code_fails_cleanly() {
-    // Built-ins call script functions since 1.13a (builtin_object.rs);
-    // wrapper objects and Function.prototype.toString come later
-    // (1.13d, 1.13b).
+    // Built-ins call script functions since 1.13a (builtin_object.rs)
+    // and wrapper objects exist since 1.13d; Function.prototype.toString
+    // and String's functions come later (1.13b, 1.13e).
     for src in [
         "var result = String(function () {});",
-        "var result = new String('a');",
-        "var result = String.prototype;",
         "var result = String.fromCharCode;",
-        "String.prototype.foo = 1;",
+        "var result = 'a'.charAt(0);",
     ] {
         let f = compile_script_source(src).unwrap();
         assert_eq!(

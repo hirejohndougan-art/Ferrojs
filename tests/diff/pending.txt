@@ -4,4 +4,3 @@
 # list. Never add a file to hide a regression: only files that never matched.
 # Format: <file>  # <why, and the task that fixes it>
 
-basics/arithmetic.js  # `Number.MAX_SAFE_INTEGER` (1.13d)

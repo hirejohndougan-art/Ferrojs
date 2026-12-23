@@ -152,13 +152,8 @@ pub(crate) fn make_intrinsics(
     // Boolean.prototype is a Boolean object whose value is false
     // (§20.3.3), Number.prototype a Number object for +0 (§21.1.3),
     // String.prototype a String object for "" (§22.1.3).
-    let bp = new_wrapper(s, tables, intr, op, Value::FALSE, None)?;
-    let np = new_wrapper(s, tables, intr, op, Value::from_i32(0), None)?;
-    let empty = crate::string::atom(s, tables, "")
-        .map_err(|_| ())?
-        .bind(s.nogc());
-    let ev = Value::string(HeapRef(empty.offset()));
-    let sp = new_wrapper(s, tables, intr, op, ev, Some(&[]))?;
+    // Each made into a Global at once: the next allocation could
+    // collect it otherwise.
     let global_of = |s: &mut Scope<'_>, v: Value| {
         let Kind::Object(HeapRef(r)) = v.kind() else {
             unreachable!("a wrapper object")
@@ -166,8 +161,17 @@ pub(crate) fn make_intrinsics(
         let o = s.nogc().handle::<Object>(r).expect("just made");
         s.nogc().global(o)
     };
-    let (boolean_prototype, number_prototype, string_prototype) =
-        (global_of(s, bp), global_of(s, np), global_of(s, sp));
+    let bp = new_wrapper(s, tables, intr, op, Value::FALSE, None)?;
+    let boolean_prototype = global_of(s, bp);
+    let np = new_wrapper(s, tables, intr, op, Value::from_i32(0), None)?;
+    let number_prototype = global_of(s, np);
+    // The empty atom lives as long as the engine.
+    let empty = crate::string::atom(s, tables, "")
+        .map_err(|_| ())?
+        .bind(s.nogc());
+    let ev = Value::string(HeapRef(empty.offset()));
+    let sp = new_wrapper(s, tables, intr, op, ev, Some(&[]))?;
+    let string_prototype = global_of(s, sp);
     let boolean = new_builtin(s, tables, intr, Builtin::Boolean, "Boolean", 1, None)?;
     let number = new_builtin(s, tables, intr, Builtin::Number, "Number", 1, None)?;
     let string = new_builtin(s, tables, intr, Builtin::String, "String", 1, None)?;
@@ -705,7 +709,7 @@ mod tests {
     #[test]
     fn parse_float_takes_the_longest_prefix() {
         for (s, want) in [
-            ("3.14abc", 3.14),
+            ("3.25abc", 3.25),
             ("  -0.5e3x", -500.0),
             (".5", 0.5),
             ("5.", 5.0),

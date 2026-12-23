@@ -10,7 +10,6 @@ use ferrojs_value::{Kind, Value};
 
 use super::Interp;
 use crate::builtins::convert::{self, Hint};
-use crate::builtins::ErrorType;
 
 /// Whether `v` needs a slow path: an object or a symbol (BigInts don't
 /// exist yet).
@@ -127,7 +126,7 @@ impl Interp<'_, '_> {
     }
 
     /// ToString of an object for a template literal.
-    pub(super) fn to_string_slow(&mut self, v: Value) -> Completion {
+    pub(super) fn string_of_object(&mut self, v: Value) -> Completion {
         let units = convert::to_string(self, v)?;
         self.make_string(&units)
     }
@@ -135,11 +134,5 @@ impl Interp<'_, '_> {
     /// ToObject of the sloppy `this` primitive.
     pub(super) fn box_this(&mut self, v: Value) -> Completion {
         convert::to_object(self, v)
-    }
-
-    /// A TypeError for a symbol where a string or number is needed.
-    #[allow(dead_code)]
-    pub(super) fn symbol_error(&mut self) -> Thrown {
-        self.throw_error(ErrorType::Type, "cannot convert a symbol")
     }
 }
