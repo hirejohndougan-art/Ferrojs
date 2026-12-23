@@ -401,9 +401,14 @@ impl Interp<'_, '_> {
                     let sym = self.intrinsics.symbols.as_ref().expect("made");
                     Value::object(HeapRef(sym.prototype.get(self.s.nogc()).offset()))
                 }
-                // String iterators (1.13e) and Number and Boolean
-                // prototypes (1.13d) don't exist yet.
-                None => return self.fail(),
+                // String iterators (1.13e) don't exist yet.
+                None if v.is_string() => return self.fail(),
+                // Number.prototype and Boolean.prototype (1.13d) have no
+                // own @@iterator: the lookup goes on to Object.prototype.
+                None => {
+                    let op = self.intrinsics.object_prototype.get(self.s.nogc());
+                    Value::object(HeapRef(op.offset()))
+                }
             },
         };
         let method = props::get(self, base, key, v)?;

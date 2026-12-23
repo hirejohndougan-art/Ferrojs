@@ -144,7 +144,7 @@ fn property_forms_not_supported_yet_are_refused() {
         "var o = {}; o?.f();",
         "var o = {}; delete o?.x;",
         "var x = 1; delete x;",
-        "var [a] = [1, 2];",
+        "for (var [a] in {}) ;",
         "var o = { [1n]: 1 };",
     ] {
         assert!(
