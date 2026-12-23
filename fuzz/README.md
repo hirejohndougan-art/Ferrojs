@@ -8,6 +8,7 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 | `value_bits` | Any 64 bits through `Value::from_bits_checked`: accepted bits decode and re-encode to the same bits |
 | `bytecode_verify` | Any bytes through the bytecode verifier: no panics; accepted code disassembles, re-encodes to the same instructions, and runs on the toy context without panicking |
 | `value_roundtrip` | Every constructor's output is accepted by the checked decoder and decodes to what went in; `Value::number` keeps value, sign of zero and the right int32/double form |
+| `gen_script` | Valid scripts generated from the input (bindings, operators, objects, functions, closures, `new`, loops, `try`/`throw`) run on a large heap, a small heap and under GC stress with the heap verifier: printed output and outcome must match, and compiler output must verify |
 
 ## Running
 

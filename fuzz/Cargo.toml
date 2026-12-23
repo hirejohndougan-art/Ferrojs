@@ -66,3 +66,10 @@ path = "fuzz_targets/run_script.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "gen_script"
+path = "fuzz_targets/gen_script.rs"
+test = false
+doc = false
+bench = false
