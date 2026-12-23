@@ -560,7 +560,7 @@ fn op(u: &mut Unstructured<'_>) -> ArbResult<Op> {
         },
         17 => Op::SetLength {
             o: o(u)?,
-            len: index(u)?.min(elements::MAX_INDEX + 1),
+            len: index(u)?,
         },
         _ => Op::Collect,
     })
