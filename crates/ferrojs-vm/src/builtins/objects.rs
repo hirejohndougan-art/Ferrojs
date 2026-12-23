@@ -48,14 +48,16 @@ pub(super) fn call(
             // ? ToPropertyKey(P).
             let obj = to_object(it, arg(0))?;
             let key = props::to_lookup_key(it, arg(1))?;
+            props::check_reflection(it, obj, Some(&key))?;
             // Steps 3-4.
-            let desc = key.and_then(|key| get_own_property(it, obj, key));
+            let desc = key.key.and_then(|key| get_own_property(it, obj, key));
             from_property_descriptor(it, desc)
         }
         Builtin::ObjectGetOwnPropertyDescriptors => descriptors(it, arg(0)),
         Builtin::ObjectGetOwnPropertyNames => {
             // GetOwnPropertyKeys(O, string) (§20.1.2.11.1).
             let obj = to_object(it, arg(0))?;
+            props::check_reflection(it, obj, None)?;
             let keys = own_property_keys(it, obj);
             keys_array(it, &keys)
         }
@@ -68,7 +70,8 @@ pub(super) fn call(
             // Steps 1-3.
             let obj = to_object(it, arg(0))?;
             let key = props::to_lookup_key(it, arg(1))?;
-            Ok(Value::from_bool(key.is_some_and(|key| {
+            props::check_reflection(it, obj, Some(&key))?;
+            Ok(Value::from_bool(key.key.is_some_and(|key| {
                 get_own_property(it, obj, key).is_some()
             })))
         }
@@ -97,8 +100,10 @@ pub(super) fn call(
             // ? ToObject(this value). Step 3. HasOwnProperty(O, P).
             let key = props::to_lookup_key(it, arg(0))?;
             let o = to_object(it, this)?;
+            props::check_reflection(it, o, Some(&key))?;
             Ok(Value::from_bool(
-                key.is_some_and(|key| get_own_property(it, o, key).is_some()),
+                key.key
+                    .is_some_and(|key| get_own_property(it, o, key).is_some()),
             ))
         }
         Builtin::ObjectProtoIsPrototypeOf => is_prototype_of(it, this, arg(0)),
@@ -106,8 +111,10 @@ pub(super) fn call(
             // Steps 1-2.
             let key = props::to_lookup_key(it, arg(0))?;
             let o = to_object(it, this)?;
+            props::check_reflection(it, o, Some(&key))?;
             // Steps 3-4.
             let enumerable = key
+                .key
                 .and_then(|key| get_own_property(it, o, key))
                 .is_some_and(|(_, a)| a.contains(Attrs::ENUMERABLE));
             Ok(Value::from_bool(enumerable))
@@ -174,9 +181,12 @@ fn assign(it: &mut Interp<'_, '_>, target: Value, sources: &[Value]) -> Completi
                 let units = it.text(source).unwrap_or_default();
                 for (i, &u) in units.iter().enumerate() {
                     let v = it.make_string(&[u])?;
+                    let mark = it.temps_mark();
                     keep(it, v)?;
                     let i = u32::try_from(i).expect("strings are shorter than 2^32");
-                    props::set_or_throw(it, to, PropKey::Index(i), v)?;
+                    let done = props::set_or_throw(it, to, PropKey::Index(i), v);
+                    it.pop_temps(mark);
+                    done?;
                 }
                 continue;
             }
@@ -196,10 +206,13 @@ fn assign(it: &mut Interp<'_, '_>, target: Value, sources: &[Value]) -> Completi
             if enumerable {
                 // Step 3a.iii.2.a. Let propValue be ? Get(from, nextKey).
                 let v = get(it, from, key, from)?;
+                let mark = it.temps_mark();
                 keep(it, v)?;
                 // Step 3a.iii.2.b. Perform ? Set(to, nextKey, propValue,
                 // true).
-                props::set_or_throw(it, to, key, v)?;
+                let done = props::set_or_throw(it, to, key, v);
+                it.pop_temps(mark);
+                done?;
             }
         }
     }
@@ -296,15 +309,19 @@ enum Collect {
 
 /// `Object.keys`, `Object.values` and `Object.entries` (§20.1.2.18,
 /// §20.1.2.23, §20.1.2.5): EnumerableOwnProperties (§7.3.23) as an
-/// array.
+/// array. The result array is made first and filled as it goes, so it
+/// keeps what it holds reachable (no temporary per property).
 fn enumerable_own(it: &mut Interp<'_, '_>, o: Value, kind: Collect) -> Completion {
     // Step 1. Let obj be ? ToObject(O).
     let obj = to_object(it, o)?;
-    // Step 2. Let results be a new empty List.
-    let mut results: Vec<Value> = Vec::new();
+    // Step 2. Let results be a new empty List (here the array).
+    let out = create_array(it, &[])?;
+    keep(it, out)?;
+    let mut n = 0u32;
     // Steps 1 and 3 for the elements first, in one pass over the store:
     // they are data properties, and nothing below runs script code until
-    // the named keys, so they can't change meanwhile.
+    // the named keys, so they can't change meanwhile (each value stays
+    // reachable through the array once appended).
     let nogc = it.s.nogc();
     let elems = crate::interp::cell_of::<Object>(nogc, obj, CellKind::Object)
         .map(|o| elements::entries(nogc, o))
@@ -313,17 +330,8 @@ fn enumerable_own(it: &mut Interp<'_, '_>, o: Value, kind: Collect) -> Completio
         if !attrs.contains(Attrs::ENUMERABLE) {
             continue;
         }
-        let k = key_value(it, PropKey::Index(i))?;
-        keep(it, k)?;
-        results.push(match kind {
-            Collect::Keys => k,
-            Collect::Values => v,
-            Collect::Entries => {
-                let entry = create_array(it, &[k, v])?;
-                keep(it, entry)?;
-                entry
-            }
-        });
+        let item = collect_item(it, PropKey::Index(i), v, kind)?;
+        append(it, out, &mut n, item)?;
     }
     // EnumerableOwnProperties step 1. Let ownKeys be
     // ? O.[[OwnPropertyKeys]]() (the named ones; no script has run).
@@ -340,46 +348,63 @@ fn enumerable_own(it: &mut Interp<'_, '_>, o: Value, kind: Collect) -> Completio
         if !enumerable {
             continue;
         }
-        let k = key_value(it, key)?;
-        keep(it, k)?;
-        if kind == Collect::Keys {
-            // Step 3a.ii.1. Append key.
-            results.push(k);
-            continue;
-        }
-        // Step 3a.ii.2.a. Let value be ? Get(O, key).
-        let v = get(it, obj, key, obj)?;
-        keep(it, v)?;
-        if kind == Collect::Values {
-            // Step 3a.ii.2.b. Append value.
-            results.push(v);
+        // Step 3a.ii.2.a. Let value be ? Get(O, key) (not for keys).
+        let v = if kind == Collect::Keys {
+            Value::UNDEFINED
         } else {
-            // Step 3a.ii.2.c. Let entry be CreateArrayFromList(« key,
-            // value »).
-            let entry = create_array(it, &[k, v])?;
-            keep(it, entry)?;
-            results.push(entry);
-        }
+            get(it, obj, key, obj)?
+        };
+        let mark = it.temps_mark();
+        keep(it, v)?;
+        let item = collect_item(it, key, v, kind)?;
+        append(it, out, &mut n, item)?;
+        it.pop_temps(mark);
     }
-    // CreateArrayFromList(results).
-    create_array(it, &results)
+    Ok(out)
+}
+
+/// What EnumerableOwnProperties appends for `key` with `value`: the key
+/// (step 3a.ii.1), the value (3a.ii.2.b) or CreateArrayFromList(« key,
+/// value ») (3a.ii.2.c). `value` must be reachable.
+fn collect_item(it: &mut Interp<'_, '_>, key: PropKey, value: Value, kind: Collect) -> Completion {
+    if kind == Collect::Values {
+        return Ok(value);
+    }
+    let k = key_value(it, key)?;
+    if kind == Collect::Keys {
+        return Ok(k);
+    }
+    let mark = it.temps_mark();
+    keep(it, k)?;
+    let entry = create_array(it, &[k, value]);
+    it.pop_temps(mark);
+    entry
+}
+
+/// Appends `v` to the new array `out` at index `*n`.
+fn append(it: &mut Interp<'_, '_>, out: Value, n: &mut u32, v: Value) -> Result<(), Thrown> {
+    create_data_property_or_throw(it, out, PropKey::Index(*n), v)?;
+    *n += 1;
+    Ok(())
 }
 
 /// The keys of an object as an array of strings.
 fn keys_array(it: &mut Interp<'_, '_>, keys: &[PropKey]) -> Completion {
-    let mut names = Vec::with_capacity(keys.len());
+    let out = create_array(it, &[])?;
+    keep(it, out)?;
+    let mut n = 0u32;
     for &k in keys {
         let v = key_value(it, k)?;
-        keep(it, v)?;
-        names.push(v);
+        append(it, out, &mut n, v)?;
     }
-    create_array(it, &names)
+    Ok(out)
 }
 
 /// `Object.getOwnPropertyDescriptors(O)` (§20.1.2.9).
 fn descriptors(it: &mut Interp<'_, '_>, o: Value) -> Completion {
     // Step 1. Let obj be ? ToObject(O).
     let obj = to_object(it, o)?;
+    props::check_reflection(it, obj, None)?;
     // Step 2. Let ownKeys be ? obj.[[OwnPropertyKeys]]().
     let keys = own_property_keys(it, obj);
     // Step 3. Let descriptors be OrdinaryObjectCreate(%Object.prototype%).
@@ -392,12 +417,14 @@ fn descriptors(it: &mut Interp<'_, '_>, o: Value) -> Completion {
     for key in keys {
         // Step 4a-b.
         let desc = get_own_property(it, obj, key);
+        let mark = it.temps_mark();
         let d = from_property_descriptor(it, desc)?;
         // Step 4c. If descriptor is not undefined, perform
         // ! CreateDataPropertyOrThrow(descriptors, key, descriptor).
         if !d.is_undefined() {
             create_data_property_or_throw(it, out, key, d)?;
         }
+        it.pop_temps(mark);
     }
     // Step 5. Return descriptors.
     Ok(out)

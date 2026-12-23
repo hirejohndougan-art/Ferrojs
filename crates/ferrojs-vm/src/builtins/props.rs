@@ -144,18 +144,53 @@ pub(crate) fn to_property_key(it: &mut Interp<'_, '_>, v: Value) -> Result<PropK
 /// ToPropertyKey(`v`) for a key that is only looked up: `None` if it is
 /// a string no atom exists for, which no object has as a property (so
 /// lookups don't intern every key they see).
-pub(crate) fn to_lookup_key(it: &mut Interp<'_, '_>, v: Value) -> Result<Option<PropKey>, Thrown> {
+pub(crate) fn to_lookup_key(it: &mut Interp<'_, '_>, v: Value) -> Result<LookupKey, Thrown> {
     if let Some(i) = v.as_int32() {
         if let Ok(i) = u32::try_from(i) {
-            return Ok(Some(PropKey::Index(i)));
+            return Ok(LookupKey {
+                key: Some(PropKey::Index(i)),
+                name: None,
+            });
         }
     }
     let key = to_primitive(it, v, Hint::String)?;
     let units = to_string(it, key)?;
     Ok(match number::array_index_of_units(&units) {
-        Some(i) => Some(PropKey::Index(i)),
-        None => it.find_atom(&units).map(|a| PropKey::Name(a.offset())),
+        Some(i) => LookupKey {
+            key: Some(PropKey::Index(i)),
+            name: None,
+        },
+        None => LookupKey {
+            key: it.find_atom(&units).map(|a| PropKey::Name(a.offset())),
+            name: Some(units),
+        },
     })
+}
+
+/// A key from [`to_lookup_key`]: the property key if any object can
+/// have it, and the name's text (not for indices).
+pub(crate) struct LookupKey {
+    pub(crate) key: Option<PropKey>,
+    name: Option<Vec<u16>>,
+}
+
+/// Fails cleanly if reflecting on `o`'s own property `k` (all its own
+/// keys for `None`) would see a built-in property that doesn't exist
+/// yet ([`super::unfinished_own`]).
+pub(crate) fn check_reflection(
+    it: &mut Interp<'_, '_>,
+    o: Value,
+    k: Option<&LookupKey>,
+) -> Result<(), Thrown> {
+    let units = match k {
+        Some(LookupKey { name: None, .. }) => return Ok(()),
+        Some(LookupKey { name: Some(u), .. }) => Some(u.as_slice()),
+        None => None,
+    };
+    if super::unfinished_own(it.s.nogc(), it.tables, it.intrinsics, o, units) {
+        return it.fail();
+    }
+    Ok(())
 }
 
 /// ToPrimitive(`v`, `hint`) (§7.1.1) without `@@toPrimitive`, which

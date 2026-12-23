@@ -1,93 +1,215 @@
 //! Names of built-in properties that don't exist yet (task 1.13a): a
 //! lookup that would find one of them once its task lands must fail
 //! cleanly now instead of answering `undefined`, `false` or what
-//! `Object.prototype` has under that name.
+//! `Object.prototype` has under that name, and reflection on the
+//! objects that will hold them must too.
 
 use ferrojs_core::{Gc, NoGc};
 use ferrojs_value::{HeapRef, Value};
 
 use super::Builtin;
 use crate::interp::{builtin_of, cell_of, function_word, Intrinsics};
-use crate::{object, CellKind, Object};
-
-/// `Function.prototype`'s properties (1.13b).
-const FUNCTION_PROTOTYPE_NAMES: [&str; 7] = [
-    "apply",
-    "arguments",
-    "bind",
-    "call",
-    "caller",
-    "constructor",
-    "toString",
-];
+use crate::{object, CellKind, Object, Tables};
 
 /// `Array.prototype`'s properties (1.13f, 1.13g).
-const ARRAY_PROTOTYPE_NAMES: [&str; 39] = [
-    "at",
-    "concat",
-    "constructor",
-    "copyWithin",
-    "entries",
-    "every",
-    "fill",
-    "filter",
-    "find",
-    "findIndex",
-    "findLast",
-    "findLastIndex",
-    "flat",
-    "flatMap",
-    "forEach",
-    "includes",
-    "indexOf",
-    "join",
-    "keys",
-    "lastIndexOf",
-    "map",
-    "pop",
-    "push",
-    "reduce",
-    "reduceRight",
-    "reverse",
-    "shift",
-    "slice",
-    "some",
-    "sort",
-    "splice",
-    "toLocaleString",
-    "toReversed",
-    "toSorted",
-    "toSpliced",
-    "toString",
-    "unshift",
-    "values",
-    "with",
-];
+const ARRAY: u8 = 1;
+/// `Function.prototype`'s (1.13b).
+const FUNCTION: u8 = 2;
+/// The `String` constructor's own (1.13e).
+const STRING: u8 = 4;
+/// The `Object` constructor's that need iterators or symbols (1.13c).
+const OBJECT: u8 = 8;
+/// `Object.prototype`'s Annex B members.
+const ANNEX_B: u8 = 16;
 
-/// The `String` constructor's own properties (1.13e).
-const STRING_CONSTRUCTOR_NAMES: [&str; 4] = ["fromCharCode", "fromCodePoint", "prototype", "raw"];
-
-/// `Object.prototype`'s Annex B properties.
-const OBJECT_PROTOTYPE_ANNEX_B: [&str; 5] = [
-    "__proto__",
-    "__defineGetter__",
-    "__defineSetter__",
-    "__lookupGetter__",
-    "__lookupSetter__",
-];
-
-fn listed(names: &[&str], units: &[u16]) -> bool {
-    names
-        .iter()
-        .any(|n| n.encode_utf16().eq(units.iter().copied()))
+/// Which unfinished lists name `units` (a bit per list; 0 for most keys,
+/// decided without allocating).
+fn class(units: &[u16]) -> u8 {
+    let mut buf = [0u8; 24];
+    if units.len() > buf.len() {
+        return 0;
+    }
+    for (b, &u) in buf.iter_mut().zip(units) {
+        match u8::try_from(u) {
+            Ok(c) if c.is_ascii() => *b = c,
+            _ => return 0,
+        }
+    }
+    let Ok(name) = std::str::from_utf8(&buf[..units.len()]) else {
+        return 0;
+    };
+    match name {
+        "__defineGetter__" => ANNEX_B,
+        "__defineSetter__" => ANNEX_B,
+        "__lookupGetter__" => ANNEX_B,
+        "__lookupSetter__" => ANNEX_B,
+        "__proto__" => ANNEX_B,
+        "apply" => FUNCTION,
+        "arguments" => FUNCTION,
+        "at" => ARRAY,
+        "bind" => FUNCTION,
+        "call" => FUNCTION,
+        "caller" => FUNCTION,
+        "concat" => ARRAY,
+        "constructor" => ARRAY | FUNCTION,
+        "copyWithin" => ARRAY,
+        "entries" => ARRAY,
+        "every" => ARRAY,
+        "fill" => ARRAY,
+        "filter" => ARRAY,
+        "find" => ARRAY,
+        "findIndex" => ARRAY,
+        "findLast" => ARRAY,
+        "findLastIndex" => ARRAY,
+        "flat" => ARRAY,
+        "flatMap" => ARRAY,
+        "forEach" => ARRAY,
+        "fromCharCode" => STRING,
+        "fromCodePoint" => STRING,
+        "fromEntries" => OBJECT,
+        "getOwnPropertySymbols" => OBJECT,
+        "groupBy" => OBJECT,
+        "includes" => ARRAY,
+        "indexOf" => ARRAY,
+        "join" => ARRAY,
+        "keys" => ARRAY,
+        "lastIndexOf" => ARRAY,
+        "map" => ARRAY,
+        "pop" => ARRAY,
+        "prototype" => STRING,
+        "push" => ARRAY,
+        "raw" => STRING,
+        "reduce" => ARRAY,
+        "reduceRight" => ARRAY,
+        "reverse" => ARRAY,
+        "shift" => ARRAY,
+        "slice" => ARRAY,
+        "some" => ARRAY,
+        "sort" => ARRAY,
+        "splice" => ARRAY,
+        "toLocaleString" => ARRAY,
+        "toReversed" => ARRAY,
+        "toSorted" => ARRAY,
+        "toSpliced" => ARRAY,
+        "toString" => ARRAY | FUNCTION,
+        "unshift" => ARRAY,
+        "values" => ARRAY,
+        "with" => ARRAY,
+        _ => 0,
+    }
 }
 
-/// Whether `proto` lacks own property `units` (a missing atom means it
-/// has none).
-fn lacks(nogc: NoGc<'_>, atoms: &crate::Tables, proto: Gc<'_, Object>, units: &[u16]) -> bool {
-    match atoms.atoms.get(units) {
-        Some(k) => object::get_own(nogc, proto, k.get(nogc)).is_none(),
+/// Every name of the lists in `bits`.
+const ALL: &[(&str, u8)] = &[
+    ("__defineGetter__", ANNEX_B),
+    ("__defineSetter__", ANNEX_B),
+    ("__lookupGetter__", ANNEX_B),
+    ("__lookupSetter__", ANNEX_B),
+    ("__proto__", ANNEX_B),
+    ("apply", FUNCTION),
+    ("arguments", FUNCTION),
+    ("at", ARRAY),
+    ("bind", FUNCTION),
+    ("call", FUNCTION),
+    ("caller", FUNCTION),
+    ("concat", ARRAY),
+    ("constructor", ARRAY | FUNCTION),
+    ("copyWithin", ARRAY),
+    ("entries", ARRAY),
+    ("every", ARRAY),
+    ("fill", ARRAY),
+    ("filter", ARRAY),
+    ("find", ARRAY),
+    ("findIndex", ARRAY),
+    ("findLast", ARRAY),
+    ("findLastIndex", ARRAY),
+    ("flat", ARRAY),
+    ("flatMap", ARRAY),
+    ("forEach", ARRAY),
+    ("fromCharCode", STRING),
+    ("fromCodePoint", STRING),
+    ("fromEntries", OBJECT),
+    ("getOwnPropertySymbols", OBJECT),
+    ("groupBy", OBJECT),
+    ("includes", ARRAY),
+    ("indexOf", ARRAY),
+    ("join", ARRAY),
+    ("keys", ARRAY),
+    ("lastIndexOf", ARRAY),
+    ("map", ARRAY),
+    ("pop", ARRAY),
+    ("prototype", STRING),
+    ("push", ARRAY),
+    ("raw", STRING),
+    ("reduce", ARRAY),
+    ("reduceRight", ARRAY),
+    ("reverse", ARRAY),
+    ("shift", ARRAY),
+    ("slice", ARRAY),
+    ("some", ARRAY),
+    ("sort", ARRAY),
+    ("splice", ARRAY),
+    ("toLocaleString", ARRAY),
+    ("toReversed", ARRAY),
+    ("toSorted", ARRAY),
+    ("toSpliced", ARRAY),
+    ("toString", ARRAY | FUNCTION),
+    ("unshift", ARRAY),
+    ("values", ARRAY),
+    ("with", ARRAY),
+];
+
+/// Whether `holder` lacks own property `units` (no atom means none).
+fn lacks(nogc: NoGc<'_>, tables: &Tables, holder: Gc<'_, Object>, units: &[u16]) -> bool {
+    match tables.atoms.get(units) {
+        Some(k) => object::get_own(nogc, holder, k.get(nogc)).is_none(),
         None => true,
+    }
+}
+
+/// The list whose properties object `o` will hold, if it is one of the
+/// unfinished built-in objects.
+fn holder_list(nogc: NoGc<'_>, intr: &Intrinsics, o: Value) -> u8 {
+    let is =
+        |g: &ferrojs_core::gc::Global<Object>| o == Value::object(HeapRef(g.get(nogc).offset()));
+    if is(&intr.array_prototype) {
+        ARRAY
+    } else if is(&intr.function_prototype) {
+        FUNCTION
+    } else if is(&intr.object_prototype) {
+        ANNEX_B
+    } else {
+        match builtin_of(nogc, o) {
+            Some(Builtin::String) => STRING,
+            Some(Builtin::Object) => OBJECT,
+            _ => 0,
+        }
+    }
+}
+
+/// Whether reflecting on object `o`'s own property `units` (or, for
+/// `None`, on all its own keys) would see a built-in property that
+/// doesn't exist yet.
+pub(crate) fn unfinished_own(
+    nogc: NoGc<'_>,
+    tables: &Tables,
+    intr: &Intrinsics,
+    o: Value,
+    units: Option<&[u16]>,
+) -> bool {
+    let list = holder_list(nogc, intr, o);
+    if list == 0 {
+        return false;
+    }
+    let Some(obj) = cell_of::<Object>(nogc, o, CellKind::Object) else {
+        return false;
+    };
+    match units {
+        Some(u) => class(u) & list != 0 && lacks(nogc, tables, obj, u),
+        None => ALL.iter().any(|&(n, bits)| {
+            let u: Vec<u16> = n.encode_utf16().collect();
+            bits & list != 0 && lacks(nogc, tables, obj, &u)
+        }),
     }
 }
 
@@ -97,35 +219,40 @@ fn lacks(nogc: NoGc<'_>, atoms: &crate::Tables, proto: Gc<'_, Object>, units: &[
 /// `Object.prototype`, which those properties would shadow.
 pub(crate) fn unfinished_name(
     nogc: NoGc<'_>,
-    tables: &crate::Tables,
+    tables: &Tables,
     intr: &Intrinsics,
     base: Value,
     units: &[u16],
 ) -> bool {
-    if listed(&OBJECT_PROTOTYPE_ANNEX_B, units) {
+    let bits = class(units);
+    if bits == 0 {
+        return false;
+    }
+    if bits & ANNEX_B != 0 {
         return true;
     }
-    if builtin_of(nogc, base) == Some(Builtin::String) && listed(&STRING_CONSTRUCTOR_NAMES, units) {
-        return true;
-    }
-    let fp = intr.function_prototype.get(nogc);
-    if function_word(nogc, base).is_some()
-        && listed(&FUNCTION_PROTOTYPE_NAMES, units)
-        && lacks(nogc, tables, fp, units)
+    let builtin = builtin_of(nogc, base);
+    if (bits & STRING != 0 && builtin == Some(Builtin::String))
+        || (bits & OBJECT != 0 && builtin == Some(Builtin::Object))
     {
         return true;
     }
-    if !listed(&ARRAY_PROTOTYPE_NAMES, units) {
+    if bits & FUNCTION != 0
+        && function_word(nogc, base).is_some()
+        && lacks(nogc, tables, intr.function_prototype.get(nogc), units)
+    {
+        return true;
+    }
+    if bits & ARRAY == 0 {
         return false;
     }
     let ap = intr.array_prototype.get(nogc);
     if !lacks(nogc, tables, ap, units) {
         return false;
     }
-    let ap = Value::object(HeapRef(ap.offset()));
     let mut cur = cell_of::<Object>(nogc, base, CellKind::Object);
     while let Some(o) = cur {
-        if Value::object(HeapRef(o.offset())) == ap {
+        if o.offset() == ap.offset() {
             return true;
         }
         cur = object::prototype(nogc, o);
