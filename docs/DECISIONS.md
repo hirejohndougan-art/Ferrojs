@@ -1865,3 +1865,153 @@ planning document and gets logged here as each is implemented.
 - **Rejected:** pushing spread values straight onto the frame stack
   (later arguments can run calls that need the space above the frame); a
   separate argument-list cell kind (an array does the job).
+## D-070 Built-ins call script code through nested entry frames
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.13a (lane A,
+  held for John's merge).
+- **Choice:** a built-in calls a function with `Interp::call_value`: a
+  closure runs in a new entry frame (no caller) pushed above everything
+  on the frame stack, by a nested run of the dispatch loop that returns
+  when that frame returns or throws; a built-in or host function runs
+  directly. Values a built-in still needs after a call or an allocation
+  are kept reachable as temporaries pushed on the frame stack
+  (`push_temp`, `props::keep`); `builtins::call` drops each built-in's
+  temporaries when it returns. At most 400 such calls nest (each nests
+  the dispatch loop on the Rust stack); deeper is a `RangeError`, like a
+  full frame stack. Built-in-to-built-in calls count too, so a
+  `toString` that is `toLocaleString` ends in a `RangeError`, not a
+  native stack overflow. The code is the same text as lane 1.14's
+  (D-111 on `hold/1.14`), so whichever lane merges first carries it and
+  the other merges without a design conflict.
+  With it, OrdinaryToPrimitive, ToPropertyKey and ToString of objects,
+  getters and setters in built-ins, and InstallErrorCause's getter work;
+  `Error.prototype.toString` no longer needs its own recursion limit.
+  This task adds `Object` (constructor, 20 functions) and
+  `Object.prototype`'s six methods, the abstract operations in
+  `builtins/props.rs` (property keys as indices or atoms,
+  \[\[GetOwnProperty\]\], \[\[DefineOwnProperty\]\] with an array's
+  `length`, OrdinarySet, To/FromPropertyDescriptor, ...), and
+  `Intrinsics::array_prototype` (same text as lane 1.12b's).
+- **Why:** many built-ins need to call script code (1.13b, 1.13d,
+  1.13g, 1.14); a nested loop keeps the interpreter as it is, and frame
+  stack temporaries reuse the collector's existing root.
+- **Rejected:** continuation-style built-ins that return to the
+  dispatch loop for each call (every built-in becomes a state machine);
+  rooting through `Scope` handles across calls (a nested run borrows the
+  scope mutably).
+- **Known gaps:** ToObject of booleans, numbers and strings fails
+  cleanly until wrappers exist (1.13d), except where no wrapper can be
+  observed (`Object.assign` sources, `Object.defineProperties`'s
+  argument, `Object.prototype.toString`'s tag); `@@toPrimitive` and
+  `@@toStringTag` wait for symbols (1.13c); arrays and functions fail
+  cleanly in OrdinaryToPrimitive while `Array.prototype.toString` and
+  `Function.prototype.toString` are missing (they would otherwise reach
+  `Object.prototype.toString`); the Annex B members of
+  `Object.prototype` (`__proto__`, `__defineGetter__`, ...) and
+  `Object.fromEntries` / `Object.groupBy` (iterators) are not there.
+  Lookups of, and reflection on, built-in members that don't exist yet
+  fail cleanly instead of answering wrongly (`builtins/unfinished.rs`):
+  `Array.prototype` and `Function.prototype` methods (which would
+  shadow `Object.prototype`'s), the `String` and `Object` constructors'
+  missing functions, Annex B members, and the global object's missing
+  standard globals in reflection (`hasOwn`, `getOwnPropertyNames`,
+  ...). A bare identifier found only on the global object's prototype
+  chain (`toString`) fails cleanly, since identifier lookup doesn't walk
+  that chain yet; a missing standard global (`parseInt`) is still a
+  `ReferenceError` as before.
+- **Review:** three Critic rounds. Round 1: CreateArrayFromList and
+  literals must not honour inherited elements, lookup keys interned as
+  atoms (leak), immutable `Object.prototype`, ArraySetLength error order,
+  unfinished names; round 2: a value not kept in `Object.values`,
+  reflection on unfinished built-ins, temporaries growing with property
+  count; round 3: unfinished names decided by the base instead of its
+  chain, OrdinarySet missing Annex B setters, global-object reflection.
+  All fixed; the round-3 fixes had no fourth review (the limit is three
+  rounds). Accepted and documented: sparse stores' linear lookup, the
+  400-deep nesting limit, dictionary mode after `setPrototypeOf`.
+
+## D-071 Element attributes in sparse entries; new prototypes through dictionary mode
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.13a.
+- **Choice:** an element with attributes other than writable,
+  enumerable and configurable turns its store sparse; each sparse entry
+  keeps the attributes it lacks in its spare 32-bit word (0 is plain),
+  so dense stores stay plain and unchanged. `elements::define_property`
+  validates data descriptors (ValidateAndApplyPropertyDescriptor),
+  `set_integrity` seals or freezes every element, `set` and `delete`
+  honour the attributes, and `set_length` follows ArraySetLength (stops
+  above a non-configurable element; a `LENGTH_READONLY` header flag for
+  a non-writable `length`, kept when the store is replaced). Accessor
+  elements don't exist yet: defining one fails cleanly. `set` checks
+  inherited non-writable elements (OrdinarySetWithOwnDescriptor) only
+  once any non-writable element has been made in the process (a hint
+  that only turns on), which keeps appends as fast as before.
+  `object::set_prototype` moves the object to dictionary mode and writes
+  the prototype into its own shape; `Object.create` makes objects with
+  their prototype directly.
+- **Why:** freeze, seal and `defineProperty` on indices are common;
+  per-entry attributes need no new cell kind and no change to the dense
+  fast paths. Prototype changes are rare, and dictionary shapes are
+  already per object.
+- **Rejected:** an attribute byte per dense slot (cost on every dense
+  read and write for a rare case); store-wide sealed/frozen flags on
+  dense stores (a second representation to keep in step; may come back
+  if frozen arrays turn out to be hot, since sparse lookup is linear,
+  D-040); a shape transition per prototype change (shape trees keyed by
+  prototype would grow without bound).
+
+## D-072 Benchmark baseline for a populated Object.prototype; fuzz heap of 16 chunks
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.13a.
+- **Choice:** baseline rewritten. Adding a named property now scans
+  `Object.prototype`'s seven properties for an inherited setter or
+  read-only property, where it was empty: `scaling/many_props_*`
+  +4.7–5.1%. `scaling/index_grow_*` +3.1% (the extensibility check reads
+  the shape once more, then the hint load). `interp/properties` −1.7%,
+  the rest within 0.8%. Every real script has these properties, so this
+  is the honest cost (as in D-064). The `run_script` fuzz target's heap
+  goes from 8 to 16 chunks (4 MiB): the new intrinsics take three more
+  size-class chunks, and engine setup no longer fit in 2 MiB.
+- **Rejected:** a key table for `Object.prototype`'s shape below
+  `TABLE_MIN` (D-064 found hashed lookups slower than short scans);
+  leaving `Object.prototype` empty until a cache exists.
+
+## D-073 Symbols: their own cells, keyed by identity in shapes
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13c (lane A,
+  held for John's merge). Inside D-001 (symbols already had their
+  `OtherKind` tag) and D-060 (keys hashed by offset).
+- **Choice:** a symbol is a `Symbol` cell (kind 13: header, description
+  value), valued `Value::other(Symbol, cell)`. Symbols are property keys
+  by identity: their cell goes where an atom goes in shapes, key tables
+  and dictionaries, which compare and hash by offset; the object model's
+  key parameters stay typed `JsString`, a symbol cell is cast to it
+  (`symbol::key_cell`) and listings tell them apart by the kind byte.
+  `RootedValue::Symbol` roots one. `Symbol.for`'s registry is in
+  `Tables` (strong, with a set of offsets for `keyFor`). Built-ins: the
+  `Symbol` constructor, `for`, `keyFor`, the 13 well-known symbols,
+  `Symbol.prototype` (`toString`, `valueOf`, `description`,
+  `@@toPrimitive`, `@@toStringTag`), `Object.getOwnPropertySymbols`,
+  `@@toStringTag` in `Object.prototype.toString`, `@@toPrimitive` in
+  the built-ins' ToPrimitive, `String(symbol)`. The interpreter gets
+  symbol keys (`o[sym]`, literals, accessors, `in`, `delete`), symbol
+  bases for reads (`sym.description`, Symbol.prototype with the symbol
+  as receiver), and TypeErrors for a symbol in `+` and templates.
+  `instanceof` fails cleanly when a `@@hasInstance` would be called.
+  Members still to come (`Function.prototype[@@hasInstance]`,
+  `Array.prototype[@@iterator]`, `[@@unscopables]`) fail cleanly on
+  read, write, define, delete and reflection.
+- **Why:** reusing the offset-keyed shape machinery needs no new key
+  representation; a cast at one boundary is cheaper than making every
+  object-model function generic.
+- **Rejected:** symbols as specially flagged string cells (a string
+  API would accept them silently); a separate symbol-keyed property
+  table per object (a second lookup on every miss).
+- **Known gaps:** wrapper objects (`Object(sym)`), the interpreter's
+  own ToPrimitive, ToNumber and loose equality of symbols, writes and
+  deletes on symbol bases (1.13d); host functions see a symbol as an
+  object; computed-key function names are `""` (as for string keys).
+  Shape transitions are strong (Phase 1), so a fresh symbol used as a
+  key on fresh objects is never collected and lengthens the root
+  shape's sibling scan, as distinct computed string keys already do;
+  weak transitions (Phase 5) fix both.
+- **Review:** three Critic rounds, all findings fixed (symbol keys
+  rooted across script calls, unfinished well-known-symbol members on
+  every path, user `@@toPrimitive` / `@@hasInstance`, toStringTag up
+  the chain); the round-3 fixes had no fourth review.

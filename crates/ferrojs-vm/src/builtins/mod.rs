@@ -8,33 +8,35 @@
 //! and works on the heap directly; it runs to completion without a frame
 //! (task 1.10c, D-064).
 //!
-//! Built-ins can't call script functions yet. Where a spec algorithm
-//! would call one (a getter, a `toString` method written in JavaScript)
-//! the built-in fails cleanly, like the rest of the engine does for what
-//! it can't do yet.
+//! Built-ins call script functions (getters, setters, `toString`
+//! methods) through [`Interp::call_value`] (task 1.13a, D-070); the
+//! abstract operations they share are in [`props`].
 
 mod error;
+mod objects;
+mod props;
 mod string;
+mod symbol;
+mod unfinished;
+
+pub(crate) use symbol::{SymbolIntrinsics, WellKnown};
+pub(crate) use unfinished::{
+    unfinished_name, unfinished_own, unfinished_own_symbol, unfinished_symbol,
+};
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_core::gc::{Global, Scope};
-use ferrojs_value::{HeapRef, Kind, Value};
+use ferrojs_value::{HeapRef, Value};
 
 use crate::interp::{
-    builtin_of, cell_of, function_word, new_host_function, rooted, ErrorIntrinsics, Interp,
-    Intrinsics, MAX_STRING_UNITS,
+    new_host_function, rooted, ErrorIntrinsics, Interp, Intrinsics, MAX_STRING_UNITS,
 };
 use crate::shape::Attrs;
-use crate::{object, CellKind, JsString, Object, PropertyValue, RootedValue, Tables};
+use crate::{object, JsString, Object, PropertyValue, RootedValue, Tables};
 
 /// The high half of a built-in function object's internal word (a host
 /// function's is 0).
 pub(crate) const BUILTIN_TAG: u64 = 1 << 32;
-
-/// How deep ToString may recurse through `Error.prototype.toString`
-/// (an error whose `name` is itself an error, ...); deeper is a
-/// `RangeError`, like the call stack overflowing.
-const MAX_TO_STRING_DEPTH: u32 = 64;
 
 /// The built-in functions, by their index in the internal word.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,11 +51,46 @@ pub(crate) enum Builtin {
     UriError,
     ErrorToString,
     String,
+    Object,
+    ObjectAssign,
+    ObjectCreate,
+    ObjectDefineProperties,
+    ObjectDefineProperty,
+    ObjectEntries,
+    ObjectFreeze,
+    ObjectGetOwnPropertyDescriptor,
+    ObjectGetOwnPropertyDescriptors,
+    ObjectGetOwnPropertyNames,
+    ObjectGetPrototypeOf,
+    ObjectHasOwn,
+    ObjectIs,
+    ObjectIsExtensible,
+    ObjectIsFrozen,
+    ObjectIsSealed,
+    ObjectKeys,
+    ObjectPreventExtensions,
+    ObjectSeal,
+    ObjectSetPrototypeOf,
+    ObjectValues,
+    ObjectProtoHasOwnProperty,
+    ObjectProtoIsPrototypeOf,
+    ObjectProtoPropertyIsEnumerable,
+    ObjectProtoToLocaleString,
+    ObjectProtoToString,
+    ObjectProtoValueOf,
+    ObjectGetOwnPropertySymbols,
+    Symbol,
+    SymbolFor,
+    SymbolKeyFor,
+    SymbolProtoToString,
+    SymbolProtoValueOf,
+    SymbolProtoToPrimitive,
+    SymbolProtoDescription,
     /// %ThrowTypeError% (§10.2.4.1), task 1.12d.
     ThrowTypeError,
 }
 
-const BUILTINS: [Builtin; 10] = [
+const BUILTINS: [Builtin; 45] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -63,6 +100,41 @@ const BUILTINS: [Builtin; 10] = [
     Builtin::UriError,
     Builtin::ErrorToString,
     Builtin::String,
+    Builtin::Object,
+    Builtin::ObjectAssign,
+    Builtin::ObjectCreate,
+    Builtin::ObjectDefineProperties,
+    Builtin::ObjectDefineProperty,
+    Builtin::ObjectEntries,
+    Builtin::ObjectFreeze,
+    Builtin::ObjectGetOwnPropertyDescriptor,
+    Builtin::ObjectGetOwnPropertyDescriptors,
+    Builtin::ObjectGetOwnPropertyNames,
+    Builtin::ObjectGetPrototypeOf,
+    Builtin::ObjectHasOwn,
+    Builtin::ObjectIs,
+    Builtin::ObjectIsExtensible,
+    Builtin::ObjectIsFrozen,
+    Builtin::ObjectIsSealed,
+    Builtin::ObjectKeys,
+    Builtin::ObjectPreventExtensions,
+    Builtin::ObjectSeal,
+    Builtin::ObjectSetPrototypeOf,
+    Builtin::ObjectValues,
+    Builtin::ObjectProtoHasOwnProperty,
+    Builtin::ObjectProtoIsPrototypeOf,
+    Builtin::ObjectProtoPropertyIsEnumerable,
+    Builtin::ObjectProtoToLocaleString,
+    Builtin::ObjectProtoToString,
+    Builtin::ObjectProtoValueOf,
+    Builtin::ObjectGetOwnPropertySymbols,
+    Builtin::Symbol,
+    Builtin::SymbolFor,
+    Builtin::SymbolKeyFor,
+    Builtin::SymbolProtoToString,
+    Builtin::SymbolProtoValueOf,
+    Builtin::SymbolProtoToPrimitive,
+    Builtin::SymbolProtoDescription,
     Builtin::ThrowTypeError,
 ];
 
@@ -78,13 +150,77 @@ impl Builtin {
     /// Whether `new` may call it (ECMA-262 §10.3: built-in functions that
     /// aren't constructors have no \[\[Construct\]\]).
     pub(crate) fn is_constructor(self) -> bool {
-        !matches!(self, Builtin::ErrorToString | Builtin::ThrowTypeError)
+        matches!(
+            self,
+            Builtin::Error
+                | Builtin::EvalError
+                | Builtin::RangeError
+                | Builtin::ReferenceError
+                | Builtin::SyntaxError
+                | Builtin::TypeError
+                | Builtin::UriError
+                | Builtin::String
+                | Builtin::Object
+                | Builtin::Symbol
+        )
     }
 
     /// The error type of an error constructor.
     fn error_type(self) -> Option<ErrorType> {
         ERROR_TYPES.get(self as usize).copied()
     }
+
+    /// The built-ins installed as `Object`'s own functions, with their
+    /// names and `length`s (§20.1.2).
+    const OBJECT_FUNCTIONS: [(Builtin, &'static str, u32); 21] = [
+        (Builtin::ObjectAssign, "assign", 2),
+        (Builtin::ObjectCreate, "create", 2),
+        (Builtin::ObjectDefineProperties, "defineProperties", 2),
+        (Builtin::ObjectDefineProperty, "defineProperty", 3),
+        (Builtin::ObjectEntries, "entries", 1),
+        (Builtin::ObjectFreeze, "freeze", 1),
+        (
+            Builtin::ObjectGetOwnPropertyDescriptor,
+            "getOwnPropertyDescriptor",
+            2,
+        ),
+        (
+            Builtin::ObjectGetOwnPropertyDescriptors,
+            "getOwnPropertyDescriptors",
+            1,
+        ),
+        (Builtin::ObjectGetOwnPropertyNames, "getOwnPropertyNames", 1),
+        (
+            Builtin::ObjectGetOwnPropertySymbols,
+            "getOwnPropertySymbols",
+            1,
+        ),
+        (Builtin::ObjectGetPrototypeOf, "getPrototypeOf", 1),
+        (Builtin::ObjectHasOwn, "hasOwn", 2),
+        (Builtin::ObjectIs, "is", 2),
+        (Builtin::ObjectIsExtensible, "isExtensible", 1),
+        (Builtin::ObjectIsFrozen, "isFrozen", 1),
+        (Builtin::ObjectIsSealed, "isSealed", 1),
+        (Builtin::ObjectKeys, "keys", 1),
+        (Builtin::ObjectPreventExtensions, "preventExtensions", 1),
+        (Builtin::ObjectSeal, "seal", 1),
+        (Builtin::ObjectSetPrototypeOf, "setPrototypeOf", 2),
+        (Builtin::ObjectValues, "values", 1),
+    ];
+
+    /// `Object.prototype`'s methods (§20.1.3).
+    const OBJECT_PROTOTYPE_FUNCTIONS: [(Builtin, &'static str, u32); 6] = [
+        (Builtin::ObjectProtoHasOwnProperty, "hasOwnProperty", 1),
+        (Builtin::ObjectProtoIsPrototypeOf, "isPrototypeOf", 1),
+        (
+            Builtin::ObjectProtoPropertyIsEnumerable,
+            "propertyIsEnumerable",
+            1,
+        ),
+        (Builtin::ObjectProtoToLocaleString, "toLocaleString", 0),
+        (Builtin::ObjectProtoToString, "toString", 0),
+        (Builtin::ObjectProtoValueOf, "valueOf", 0),
+    ];
 }
 
 /// The error types (ECMA-262 §20.5): `Error` and the NativeErrors.
@@ -175,25 +311,39 @@ pub fn error_kind_info(k: ErrorKind) -> (&'static str, &'static str) {
     (ty.name(), message)
 }
 
-/// Runs built-in `b` with `this` and `args`; `new_target` is `undefined`
-/// for a call and the callee for `new`.
+/// Runs built-in `b` (the function object `callee`) with `this` and
+/// `args`; `new_target` is `undefined` for a call and the callee for
+/// `new`.
 pub(crate) fn call(
     it: &mut Interp<'_, '_>,
     b: Builtin,
+    callee: Value,
     this: Value,
     args: &[Value],
     new_target: Value,
 ) -> Completion {
-    match b {
+    // Temporaries the built-in pushes (props::keep) end with it.
+    let mark = it.temps_mark();
+    let result = match b {
         Builtin::ErrorToString => error::to_string(it, this),
         Builtin::String => string::call(it, args, new_target),
         // %ThrowTypeError% (§10.2.4.1): step 1.
         Builtin::ThrowTypeError => Err(it.error(ErrorKind::RestrictedProperty)),
-        _ => {
-            let ty = b.error_type().expect("the rest are error constructors");
+        _ if b.error_type().is_some() => {
+            let ty = b.error_type().expect("an error constructor");
             error::construct(it, ty, args, new_target)
         }
-    }
+        Builtin::Symbol
+        | Builtin::SymbolFor
+        | Builtin::SymbolKeyFor
+        | Builtin::SymbolProtoToString
+        | Builtin::SymbolProtoValueOf
+        | Builtin::SymbolProtoToPrimitive
+        | Builtin::SymbolProtoDescription => symbol::call(it, b, this, args, new_target),
+        _ => objects::call(it, b, callee, this, args, new_target),
+    };
+    it.pop_temps(mark);
+    result
 }
 
 /// A built-in function object for `b`, named `name`, with prototype
@@ -258,6 +408,25 @@ pub(crate) fn make_intrinsics(
     tables: &mut Tables,
     intr: &mut Intrinsics,
 ) -> Result<(), ()> {
+    // %Object% (§20.1.1) and Object.prototype's methods (§20.1.3); the
+    // global `Object` is read back from Object.prototype.constructor.
+    let object = new_builtin(s, tables, intr, Builtin::Object, "Object", 1, None)?;
+    let (ov, opv) = (value_of(&object, s), value_of(&intr.object_prototype, s));
+    // Object.prototype: not writable, enumerable or configurable
+    // (§20.1.2.21).
+    define_value(s, tables, &object, "prototype", opv, Attrs(0))?;
+    define_value(s, tables, &intr.object_prototype, "constructor", ov, METHOD)?;
+    for (b, name, length) in Builtin::OBJECT_FUNCTIONS {
+        let f = new_builtin(s, tables, intr, b, name, length, None)?;
+        let fv = value_of(&f, s);
+        define_value(s, tables, &object, name, fv, METHOD)?;
+    }
+    for (b, name, length) in Builtin::OBJECT_PROTOTYPE_FUNCTIONS {
+        let f = new_builtin(s, tables, intr, b, name, length, None)?;
+        let fv = value_of(&f, s);
+        define_value(s, tables, &intr.object_prototype, name, fv, METHOD)?;
+    }
+    intr.symbols = Some(symbol::make_intrinsics(s, tables, intr)?);
     for ty in ERROR_TYPES {
         // %Error.prototype% inherits from Object.prototype, the
         // NativeError prototypes from %Error.prototype%; %Error% is a
@@ -343,7 +512,21 @@ pub(crate) fn install_globals(
     }
     let f = new_builtin(s, tables, intr, Builtin::String, "String", 1, None)?;
     let v = value_of(&f, s);
-    define_value(s, tables, global, "String", v, METHOD)
+    define_value(s, tables, global, "String", v, METHOD)?;
+    // `Object`: Object.prototype.constructor, which nothing has changed
+    // yet.
+    let object = {
+        let nogc = s.nogc();
+        let key = intr.constructor.get(nogc);
+        match object::get_own(nogc, intr.object_prototype.get(nogc), key) {
+            Some((PropertyValue::Data(v), _)) => v,
+            _ => return Err(()),
+        }
+    };
+    define_value(s, tables, global, "Object", object, METHOD)?;
+    let sym = intr.symbols.as_ref().ok_or(())?;
+    let v = value_of(&sym.constructor, s);
+    define_value(s, tables, global, "Symbol", v, METHOD)
 }
 
 /// A new error object (with \[\[ErrorData\]\]) whose prototype is the
@@ -390,82 +573,14 @@ pub(crate) fn new_error_object(
     })
 }
 
-/// Property `key` (an atom offset) of object `o` or its prototypes, if
-/// any.
-fn lookup(it: &Interp<'_, '_>, o: Value, key: u32) -> Option<PropertyValue> {
-    let nogc = it.s.nogc();
-    let key = nogc.handle::<JsString>(key)?;
-    let mut cur = cell_of::<Object>(nogc, o, CellKind::Object);
-    while let Some(obj) = cur {
-        if let Some((v, _)) = object::get_own(nogc, obj, key) {
-            return Some(v);
-        }
-        cur = object::prototype(nogc, obj);
-    }
-    None
-}
-
-/// Get(`o`, `key`) for an ordinary object `o` and a key that is never an
-/// array index or an array's `length`. A getter would have to run script
-/// code: a clean failure for now.
-fn get(it: &mut Interp<'_, '_>, o: Value, key: u32) -> Completion {
-    match lookup(it, o, key) {
-        None => Ok(Value::UNDEFINED),
-        Some(PropertyValue::Data(v)) => Ok(v),
-        Some(PropertyValue::Accessor { get, .. }) if get.is_undefined() => Ok(Value::UNDEFINED),
-        Some(PropertyValue::Accessor { .. }) => it.fail(),
-    }
-}
-
 /// The offset of atom global `g`.
 fn atom_of(it: &Interp<'_, '_>, g: &Global<JsString>) -> u32 {
     g.get(it.s.nogc()).offset()
 }
 
-/// ToString(`v`) (ECMA-262 §7.1.17) as code units. Objects go through
-/// ToPrimitive with hint string (§7.1.1; no symbols, so no
-/// `@@toPrimitive`) and OrdinaryToPrimitive (§7.1.1.1), which works
-/// only when the `toString` it finds is a built-in that needs no script
-/// code; the rest fails cleanly until built-ins can call script
-/// functions.
-fn to_string_units(it: &mut Interp<'_, '_>, v: Value, depth: u32) -> Result<Vec<u16>, Thrown> {
-    if !matches!(v.kind(), Kind::Object(_)) {
-        // Symbols (a TypeError) don't exist yet.
-        return match it.text(v) {
-            Some(units) => Ok(units),
-            None => it.fail(),
-        };
-    }
-    if depth >= MAX_TO_STRING_DEPTH {
-        return Err(it.error(ErrorKind::StackOverflow));
-    }
-    // OrdinaryToPrimitive(O, string). Step 1-2: "toString", then
-    // "valueOf".
-    // Step 3a.
-    let key = atom_of(it, &it.intrinsics.to_string);
-    let method = get(it, v, key)?;
-    // Step 3b.
-    if let Some(b) = builtin_of(it.s.nogc(), method) {
-        if b == Builtin::ErrorToString {
-            // Step 3b.i-ii: the result is a string.
-            return error::message_units(it, v, depth + 1);
-        }
-    }
-    if function_word(it.s.nogc(), method).is_some() {
-        // A script function (or a built-in this path can't run yet).
-        return it.fail();
-    }
-    if let Some(k) = it.find_atom(&"valueOf".encode_utf16().collect::<Vec<_>>()) {
-        let key = k.offset();
-        let method = get(it, v, key)?;
-        if function_word(it.s.nogc(), method).is_some() {
-            return it.fail();
-        }
-    }
-    // Step 4: a TypeError. Until Object.prototype has `toString` and
-    // `valueOf` (1.13a) every ordinary object ends up here, so this fails
-    // cleanly instead.
-    it.fail()
+/// ToString(`v`) (ECMA-262 §7.1.17) as code units.
+fn to_string_units(it: &mut Interp<'_, '_>, v: Value) -> Result<Vec<u16>, Thrown> {
+    props::to_string(it, v)
 }
 
 /// The string value of `units`, or a clean failure if it is too long.

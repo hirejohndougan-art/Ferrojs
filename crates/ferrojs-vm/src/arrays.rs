@@ -10,27 +10,13 @@
 //! [`Interp::array_spread`] once `Symbol.iterator` exists (1.13c).
 
 use ferrojs_bytecode::{CallSite, Completion, ErrorKind, Flow, OpCtx, Thrown};
-use ferrojs_core::NoGc;
 use ferrojs_value::{HeapRef, Value};
 
 use crate::interp::{cell_of, rooted, Interp};
-use crate::{elements, object, CellKind, Object};
+use crate::{elements, CellKind, Object};
 
 /// Steps of a long loop between interrupt checks (D-007).
 const INTERRUPT_EVERY: u32 = 1024;
-
-/// Whether `v` or an object on its prototype chain is an array, so that
-/// it inherits `Array.prototype`'s properties.
-pub(crate) fn inherits_from_array(nogc: NoGc<'_>, v: Value) -> bool {
-    let mut cur = cell_of::<Object>(nogc, v, CellKind::Object);
-    while let Some(o) = cur {
-        if elements::is_array(nogc, o) {
-            return true;
-        }
-        cur = object::prototype(nogc, o);
-    }
-    false
-}
 
 impl Interp<'_, '_> {
     /// ArrayCreate(0) with room for `cap` elements.

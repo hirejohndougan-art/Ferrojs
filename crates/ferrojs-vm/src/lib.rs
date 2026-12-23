@@ -52,6 +52,7 @@ pub mod native;
 pub mod object;
 pub mod shape;
 pub mod string;
+pub mod symbol;
 
 pub use builtins::error_kind_info;
 pub use native::{HostValue, NativeFn};
@@ -90,6 +91,8 @@ pub enum CellKind {
     /// The hashed key table of a large shared shape chain (task 1.8f,
     /// D-060).
     KeyTable = 12,
+    /// A symbol: its description (task 1.13c, D-073).
+    Symbol = 13,
 }
 
 impl CellKind {
@@ -107,6 +110,7 @@ impl CellKind {
             10 => Some(CellKind::Native),
             11 => Some(CellKind::Accessor),
             12 => Some(CellKind::KeyTable),
+            13 => Some(CellKind::Symbol),
             _ => None,
         }
     }
@@ -245,6 +249,10 @@ impl Trace for Tracer {
                 value_at(object::ACCESSOR_GET, edges);
                 value_at(object::ACCESSOR_SET, edges);
             }
+            CellKind::Symbol => {
+                assert!(symbol::SIZE <= size, "bad symbol");
+                value_at(symbol::DESCRIPTION, edges);
+            }
             CellKind::Slots => {
                 let cap = (header >> 32) as u32;
                 assert!(8 + 8 * cap <= size, "slots larger than their cell");
@@ -263,6 +271,12 @@ pub struct Tables {
     pub(crate) atoms: HashMap<Vec<u16>, Global<JsString>>,
     /// Root shapes by (prototype offset or 0, inline slot count).
     pub(crate) root_shapes: HashMap<(u32, u32), Global<Shape>>,
+    /// The GlobalSymbolRegistry of `Symbol.for` (task 1.13c): key to
+    /// symbol, live as long as the engine.
+    pub(crate) symbol_registry: HashMap<Vec<u16>, Global<symbol::Symbol>>,
+    /// The registry's symbols by cell offset (they never move or die),
+    /// for `Symbol.keyFor`.
+    pub(crate) registered_symbols: std::collections::HashSet<u32>,
 }
 
 impl Tables {
@@ -347,6 +361,8 @@ pub enum RootedValue<'s> {
     Primitive(Value),
     Object(Root<'s, Object>),
     String(Root<'s, JsString>),
+    /// A symbol (task 1.13c).
+    Symbol(Root<'s, symbol::Symbol>),
 }
 
 impl RootedValue<'_> {
@@ -367,6 +383,10 @@ impl RootedValue<'_> {
                     Value::object(ferrojs_value::HeapRef(g.offset())).to_bits(),
                     Some(g.cast()),
                 )
+            }
+            RootedValue::Symbol(r) => {
+                let g = r.get(nogc);
+                (symbol::value(g).to_bits(), Some(g.cast()))
             }
             RootedValue::String(r) => {
                 let g = r.get(nogc);

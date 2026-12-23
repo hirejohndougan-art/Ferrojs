@@ -3,9 +3,12 @@
 //! An object's integer-indexed properties live in its elements store,
 //! apart from its named properties: keys `0 ..= 2^32 - 2` (array
 //! indices). The interpreter and built-ins route such keys here; named
-//! keys never hold array indices. Elements are plain data properties
-//! (writable, enumerable, configurable); other attributes on elements
-//! come with frozen and sealed objects later.
+//! keys never hold array indices. Elements are data properties; in a
+//! dense store every element is plain (writable, enumerable,
+//! configurable). An element with other attributes (task 1.13a, D-071:
+//! `Object.defineProperty`, `freeze`, `seal`) turns the store sparse,
+//! where each entry keeps its own attributes. Accessor elements don't
+//! exist yet.
 //!
 //! The store is an `Elements` cell (kind 6):
 //!
@@ -15,8 +18,13 @@
 //! 12  count    sparse: entries in use
 //! 16  data     dense: `capacity` values, holes hold the internal
 //!              uninitialized marker; sparse: 16-byte entries of index
-//!              (u32, then 4 unused bytes) and value, in no order
+//!              (u32), attributes (u32, below) and value, in no order
 //! ```
+//!
+//! A sparse entry's attribute word holds the attributes it lacks
+//! (`NOT_WRITABLE`, `NOT_ENUMERABLE`, `NOT_CONFIGURABLE`), so 0 is a plain
+//! element. Header flag [`LENGTH_READONLY`] marks an array whose `length`
+//! is not writable (a frozen array).
 //!
 //! Dense stores grow by doubling. Writing at an index of twice the
 //! capacity plus 8 or more (or of 2^20 or more) turns the store sparse for
@@ -28,7 +36,10 @@ use ferrojs_core::gc::{Root, Scope};
 use ferrojs_core::{AllocError, Gc, NoGc, Unbound};
 use ferrojs_value::Value;
 
-use crate::object::{self, Object};
+use crate::object::{self, Descriptor, Object};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::shape::{self, Attrs};
 use crate::{CellKind, RootedValue, Tables};
 
 /// Type marker for elements cells.
@@ -40,6 +51,13 @@ pub const MAX_INDEX: u32 = u32::MAX - 1;
 pub(crate) const DENSE_LIMIT: u32 = 1 << 20;
 
 pub(crate) const SPARSE: u64 = 1 << 8;
+/// Header flag: the array's `length` is not writable.
+pub(crate) const LENGTH_READONLY: u64 = 1 << 9;
+/// Header flags a new store keeps from the one it replaces.
+const KEPT_FLAGS: u64 = LENGTH_READONLY;
+const NOT_WRITABLE: u32 = 1;
+const NOT_ENUMERABLE: u32 = 2;
+const NOT_CONFIGURABLE: u32 = 4;
 pub(crate) const LENGTH: u32 = 8;
 pub(crate) const COUNT: u32 = 12;
 pub(crate) const DATA: u32 = 16;
@@ -192,6 +210,100 @@ pub fn get_own(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> Option<Value> {
     Some(Value::from_bits_checked(bits).expect("elements hold valid values"))
 }
 
+/// The attributes of sparse entry `i` (a dense element is plain).
+fn entry_attrs(nogc: NoGc<'_>, e: Gc<'_, Elements>, i: u32) -> Attrs {
+    let not = nogc.read_u32(e, DATA + ENTRY * i + 4);
+    let mut a = Attrs(0);
+    for (bit, attr) in [
+        (NOT_WRITABLE, Attrs::WRITABLE),
+        (NOT_ENUMERABLE, Attrs::ENUMERABLE),
+        (NOT_CONFIGURABLE, Attrs::CONFIGURABLE),
+    ] {
+        if not & bit == 0 {
+            a = a.with(attr);
+        }
+    }
+    a
+}
+
+/// Whether a non-writable element has ever been made, in any engine of
+/// this process: until then no prototype can hold one, and [`set`] skips
+/// looking (a hint that only ever turns on, D-071).
+static NON_WRITABLE_MADE: AtomicBool = AtomicBool::new(false);
+
+/// The attribute word for `attrs` (a data property's).
+fn attr_word(attrs: Attrs) -> u32 {
+    if !attrs.contains(Attrs::WRITABLE) {
+        NON_WRITABLE_MADE.store(true, Ordering::Relaxed);
+    }
+    let mut not = 0;
+    for (bit, attr) in [
+        (NOT_WRITABLE, Attrs::WRITABLE),
+        (NOT_ENUMERABLE, Attrs::ENUMERABLE),
+        (NOT_CONFIGURABLE, Attrs::CONFIGURABLE),
+    ] {
+        if !attrs.contains(attr) {
+            not |= bit;
+        }
+    }
+    not
+}
+
+/// The own element at `index` and its attributes, if present.
+pub fn get_own_property(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> Option<(Value, Attrs)> {
+    let v = get_own(nogc, o, index)?;
+    let e = store(nogc, o).expect("an element has a store");
+    if !is_sparse(nogc, e) {
+        return Some((v, Attrs::DEFAULT));
+    }
+    let i = sparse_find(nogc, e, index).expect("an element of a sparse store");
+    Some((v, entry_attrs(nogc, e, i)))
+}
+
+/// Every own element with its value and attributes, ascending by
+/// index (one pass over the store, for callers that visit them all).
+pub fn entries(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Vec<(u32, Value, Attrs)> {
+    let Some(e) = store(nogc, o) else {
+        return Vec::new();
+    };
+    let value = |bits| Value::from_bits_checked(bits).expect("elements hold valid values");
+    if is_sparse(nogc, e) {
+        let mut v: Vec<(u32, Value, Attrs)> = (0..nogc.read_u32(e, COUNT))
+            .map(|i| {
+                let at = DATA + ENTRY * i;
+                (
+                    nogc.read_u32(e, at),
+                    value(nogc.read_u64(e, at + 8)),
+                    entry_attrs(nogc, e, i),
+                )
+            })
+            .collect();
+        v.sort_unstable_by_key(|x| x.0);
+        v
+    } else {
+        (0..cap_of(nogc, e))
+            .filter_map(|i| {
+                let bits = nogc.read_u64(e, DATA + 8 * i);
+                (bits != hole()).then(|| (i, value(bits), Attrs::DEFAULT))
+            })
+            .collect()
+    }
+}
+
+/// Whether array `o`'s `length` is writable (always for non-arrays'
+/// stores).
+pub fn length_writable(nogc: NoGc<'_>, o: Gc<'_, Object>) -> bool {
+    !matches!(store(nogc, o), Some(e) if nogc.read_u64(e, 0) & LENGTH_READONLY != 0)
+}
+
+/// Makes array `o`'s `length` non-writable.
+pub fn set_length_readonly(nogc: NoGc<'_>, o: Gc<'_, Object>) {
+    if let Some(e) = store(nogc, o) {
+        let h = nogc.read_u64(e, 0);
+        nogc.write_u32(e, 0, (h | LENGTH_READONLY) as u32);
+    }
+}
+
 /// \[\[Get\]\] for an index: own, then up the prototype chain.
 pub fn get(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> Value {
     let mut cur = Some(o.cast::<Object>());
@@ -228,10 +340,12 @@ pub fn keys(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Vec<u32> {
     }
 }
 
-/// \[\[Set\]\] for an index with the object as receiver (OrdinarySet, all
-/// elements being plain data properties): updates or adds an own
-/// element; adding needs an extensible object. Arrays grow their length
-/// past the index. Returns whether it succeeded.
+/// \[\[Set\]\] for an index with the object as receiver (OrdinarySet,
+/// all elements being data properties): updates an own writable element
+/// or adds one; adding needs an extensible object (and, past an array's
+/// end, a writable `length`). An inherited non-writable element refuses.
+/// Arrays grow their length past the index. Returns whether it
+/// succeeded.
 pub fn set(
     s: &mut Scope<'_>,
     o: Root<'_, Object>,
@@ -243,8 +357,67 @@ pub fn set(
     }
     let nogc = s.nogc();
     let obj = o.get(nogc);
-    if get_own(nogc, obj, index).is_none() && !object::is_extensible(nogc, obj) {
-        return Ok(false);
+    // Fast path: an existing element of a dense store (always plain).
+    if let Some(e) = store(nogc, obj) {
+        if !is_sparse(nogc, e) && index < cap_of(nogc, e) {
+            let at = DATA + 8 * index;
+            if nogc.read_u64(e, at) != hole() {
+                let (bits, referent) = value.resolve(nogc);
+                nogc.write_value_bits(e, at, bits, referent);
+                return Ok(true);
+            }
+        }
+    }
+    match get_own_property(nogc, obj, index) {
+        Some((_, attrs)) if !attrs.contains(Attrs::WRITABLE) => return Ok(false),
+        Some(_) => {}
+        None => {
+            let sh = object::shape(nogc, obj);
+            if !shape::is_extensible(nogc, sh) {
+                return Ok(false);
+            }
+            // OrdinarySetWithOwnDescriptor step 2: an inherited
+            // non-writable element decides. Only a sparse store can hold
+            // one, so dense and empty stores are passed over, and none
+            // can exist before the first non-writable element is made.
+            let mut proto = if NON_WRITABLE_MADE.load(Ordering::Relaxed) {
+                shape::prototype(nogc, sh)
+            } else {
+                None
+            };
+            while let Some(p) = proto {
+                if store(nogc, p).is_some_and(|e| is_sparse(nogc, e)) {
+                    if let Some((_, attrs)) = get_own_property(nogc, p, index) {
+                        if !attrs.contains(Attrs::WRITABLE) {
+                            return Ok(false);
+                        }
+                        break;
+                    }
+                } else if get_own(nogc, p, index).is_some() {
+                    break;
+                }
+                proto = object::prototype(nogc, p);
+            }
+            if is_array(nogc, obj) && index >= length(nogc, obj) && !length_writable(nogc, obj) {
+                return Ok(false);
+            }
+        }
+    }
+    put(s, o, index, value, None)
+}
+
+/// Stores `value` at `index` (making room), with `attrs` if given (a
+/// sparse store's entry; `None` keeps an existing entry's attributes and
+/// makes a new one plain). Arrays grow their length past the index.
+fn put(
+    s: &mut Scope<'_>,
+    o: Root<'_, Object>,
+    index: u32,
+    value: RootedValue<'_>,
+    attrs: Option<Attrs>,
+) -> Result<bool, AllocError> {
+    if attrs.is_some_and(|a| a != Attrs::DEFAULT) {
+        to_sparse(s, o)?;
     }
     make_room(s, o, index)?;
     let nogc = s.nogc();
@@ -257,10 +430,14 @@ pub fn set(
             None => {
                 let count = nogc.read_u32(e, COUNT);
                 nogc.write_u32(e, DATA + ENTRY * count, index);
+                nogc.write_u32(e, DATA + ENTRY * count + 4, 0);
                 nogc.write_u32(e, COUNT, count + 1);
                 count
             }
         };
+        if let Some(a) = attrs {
+            nogc.write_u32(e, DATA + ENTRY * i + 4, attr_word(a));
+        }
         nogc.write_value_bits(e, DATA + ENTRY * i + 8, bits, referent);
     } else {
         nogc.write_value_bits(e, DATA + 8 * index, bits, referent);
@@ -269,6 +446,135 @@ pub fn set(
         nogc.write_u32(e, LENGTH, index + 1);
     }
     Ok(true)
+}
+
+/// Turns the store sparse if it isn't (keeping every element, plain).
+fn to_sparse(s: &mut Scope<'_>, o: Root<'_, Object>) -> Result<(), AllocError> {
+    let nogc = s.nogc();
+    let obj = o.get(nogc);
+    match store(nogc, obj) {
+        Some(e) if is_sparse(nogc, e) => Ok(()),
+        _ => {
+            let live = keys(nogc, obj).len() as u32;
+            regrow(s, o, true, (live + 1).saturating_mul(2).max(8))
+        }
+    }
+}
+
+/// \[\[DefineOwnProperty\]\] for an index with a data descriptor
+/// (ValidateAndApplyPropertyDescriptor, ECMA-262 §10.1.6.3, steps for
+/// data properties): `value` and the attributes present replace the
+/// current ones; a new element needs an extensible object (and past an
+/// array's end, a writable `length`) and defaults absent fields to
+/// `undefined` / `false`. On a non-configurable element the descriptor
+/// can't make it configurable or change its enumerability, and on a
+/// non-writable one it can't make it writable or change the value
+/// (SameValue). Returns whether it succeeded. `desc` must not be an
+/// accessor descriptor (the caller turns those away).
+pub fn define_property(
+    s: &mut Scope<'_>,
+    o: Root<'_, Object>,
+    index: u32,
+    desc: Descriptor<'_>,
+) -> Result<bool, AllocError> {
+    assert!(!desc.is_accessor(), "elements are data properties");
+    if index > MAX_INDEX {
+        return Ok(false);
+    }
+    let nogc = s.nogc();
+    let obj = o.get(nogc);
+    let flag = |b: Option<bool>, a: Attrs| if b == Some(true) { a } else { Attrs(0) };
+    let Some((old, cur)) = get_own_property(nogc, obj, index) else {
+        // Step 2 (ValidateAndApply step 2): a new property.
+        if !object::is_extensible(nogc, obj) {
+            return Ok(false);
+        }
+        if is_array(nogc, obj) && index >= length(nogc, obj) && !length_writable(nogc, obj) {
+            return Ok(false);
+        }
+        let attrs = flag(desc.writable, Attrs::WRITABLE)
+            .with(flag(desc.enumerable, Attrs::ENUMERABLE))
+            .with(flag(desc.configurable, Attrs::CONFIGURABLE));
+        let value = desc
+            .value
+            .unwrap_or(RootedValue::Primitive(Value::UNDEFINED));
+        return put(s, o, index, value, Some(attrs));
+    };
+    // Step 5: a non-configurable element.
+    if !cur.contains(Attrs::CONFIGURABLE) {
+        if desc.configurable == Some(true)
+            || desc
+                .enumerable
+                .is_some_and(|e| e != cur.contains(Attrs::ENUMERABLE))
+        {
+            return Ok(false);
+        }
+        if !cur.contains(Attrs::WRITABLE) {
+            let differs = desc.value.is_some_and(|v| {
+                let v = Value::from_bits_checked(v.resolve(nogc).0).expect("valid value");
+                !object::same_value(nogc, v, old)
+            });
+            if desc.writable == Some(true) || differs {
+                return Ok(false);
+            }
+        }
+    }
+    // Step 6: replace the fields present.
+    let kept = |b: Option<bool>, a: Attrs| match b {
+        Some(b) => flag(Some(b), a),
+        None => Attrs(cur.0 & a.0),
+    };
+    let attrs = kept(desc.writable, Attrs::WRITABLE)
+        .with(kept(desc.enumerable, Attrs::ENUMERABLE))
+        .with(kept(desc.configurable, Attrs::CONFIGURABLE));
+    match desc.value {
+        Some(v) => put(s, o, index, v, Some(attrs)),
+        None if attrs == cur => Ok(true),
+        None => put_attrs(s, o, index, attrs),
+    }
+}
+
+/// Changes an existing element's attributes, keeping its value.
+fn put_attrs(
+    s: &mut Scope<'_>,
+    o: Root<'_, Object>,
+    index: u32,
+    attrs: Attrs,
+) -> Result<bool, AllocError> {
+    to_sparse(s, o)?;
+    let nogc = s.nogc();
+    let e = store(nogc, o.get(nogc)).expect("a sparse store");
+    let i = sparse_find(nogc, e, index).expect("an existing element");
+    nogc.write_u32(e, DATA + ENTRY * i + 4, attr_word(attrs));
+    Ok(true)
+}
+
+/// Makes every element non-configurable, and non-writable too if
+/// `freeze` (SetIntegrityLevel's steps for elements). The store turns
+/// sparse if it has any element.
+pub fn set_integrity(
+    s: &mut Scope<'_>,
+    o: Root<'_, Object>,
+    freeze: bool,
+) -> Result<(), AllocError> {
+    let nogc = s.nogc();
+    if keys(nogc, o.get(nogc)).is_empty() {
+        return Ok(());
+    }
+    to_sparse(s, o)?;
+    let nogc = s.nogc();
+    let e = store(nogc, o.get(nogc)).expect("a sparse store");
+    let extra = if freeze {
+        NON_WRITABLE_MADE.store(true, Ordering::Relaxed);
+        NOT_WRITABLE | NOT_CONFIGURABLE
+    } else {
+        NOT_CONFIGURABLE
+    };
+    for i in 0..nogc.read_u32(e, COUNT) {
+        let at = DATA + ENTRY * i + 4;
+        nogc.write_u32(e, at, nogc.read_u32(e, at) | extra);
+    }
+    Ok(())
 }
 
 /// Makes sure the store can take `index` (growing it, or turning it
@@ -323,6 +629,10 @@ fn regrow(
             0,
             CellKind::Elements as u64 | SPARSE | (new_cap as u64) << 32,
         );
+        for i in 0..new_cap {
+            nogc.write_u64(e, DATA + ENTRY * i, 0);
+            nogc.write_u64(e, DATA + ENTRY * i + 8, Value::UNDEFINED.to_bits());
+        }
         e.unbind()
     } else {
         alloc_dense(s, new_cap)?
@@ -331,19 +641,37 @@ fn regrow(
     let fresh = fresh.bind(nogc);
     let obj = o.get(nogc);
     if let Some(old) = store(nogc, obj) {
-        let entries: Vec<(u32, u64)> = keys(nogc, obj)
-            .into_iter()
-            .map(|i| {
-                let v = get_own(nogc, obj, i).expect("a key");
-                (i, v.to_bits())
-            })
-            .collect();
+        // Raw copies of the old entries: index, bits, attribute word.
+        let entries: Vec<(u32, u64, u32)> = if is_sparse(nogc, old) {
+            (0..nogc.read_u32(old, COUNT))
+                .map(|i| {
+                    let at = DATA + ENTRY * i;
+                    (
+                        nogc.read_u32(old, at),
+                        nogc.read_u64(old, at + 8),
+                        nogc.read_u32(old, at + 4),
+                    )
+                })
+                .collect()
+        } else {
+            (0..cap_of(nogc, old))
+                .filter_map(|i| {
+                    let bits = nogc.read_u64(old, DATA + 8 * i);
+                    (bits != hole()).then_some((i, bits, 0))
+                })
+                .collect()
+        };
+        debug_assert!(
+            sparse || entries.iter().all(|e| e.2 == 0),
+            "only plain elements go dense"
+        );
         // Initializing stores into a cell allocated just now need no
         // barrier referent (see `object::ensure_slot`).
-        for (n, &(index, bits)) in entries.iter().enumerate() {
+        for (n, &(index, bits, not)) in entries.iter().enumerate() {
             if sparse {
                 let at = DATA + ENTRY * n as u32;
                 nogc.write_u32(fresh, at, index);
+                nogc.write_u32(fresh, at + 4, not);
                 nogc.write_value_bits(fresh, at + 8, bits, None::<Gc<'_, ()>>);
             } else {
                 nogc.write_value_bits(fresh, DATA + 8 * index, bits, None::<Gc<'_, ()>>);
@@ -353,13 +681,17 @@ fn regrow(
             nogc.write_u32(fresh, COUNT, entries.len() as u32);
         }
         nogc.write_u32(fresh, LENGTH, nogc.read_u32(old, LENGTH));
+        let kept = nogc.read_u64(old, 0) & KEPT_FLAGS;
+        let h = nogc.read_u64(fresh, 0);
+        nogc.write_u32(fresh, 0, (h | kept) as u32);
     }
     nogc.write_ref(obj, object::ELEMENTS, Some(fresh));
     Ok(())
 }
 
-/// \[\[Delete\]\] for an index: removes the element (elements are
-/// configurable). Doesn't change an array's length.
+/// \[\[Delete\]\] for an index: removes the element unless it is
+/// non-configurable. Doesn't change an array's length. Returns whether
+/// the element is gone.
 pub fn delete(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> bool {
     if nogc.read_u64(o, 0) & object::ARGS_MAP != 0 {
         // A mapped arguments object stops aliasing the parameter (task
@@ -371,12 +703,17 @@ pub fn delete(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> bool {
     };
     if is_sparse(nogc, e) {
         if let Some(i) = sparse_find(nogc, e, index) {
+            if !entry_attrs(nogc, e, i).contains(Attrs::CONFIGURABLE) {
+                return false;
+            }
             // Move the last entry into the gap.
             let count = nogc.read_u32(e, COUNT);
             let last = count - 1;
             let idx = nogc.read_u32(e, DATA + ENTRY * last);
+            let not = nogc.read_u32(e, DATA + ENTRY * last + 4);
             let bits = nogc.read_u64(e, DATA + ENTRY * last + 8);
             nogc.write_u32(e, DATA + ENTRY * i, idx);
+            nogc.write_u32(e, DATA + ENTRY * i + 4, not);
             nogc.write_value_bits(e, DATA + ENTRY * i + 8, bits, None::<Gc<'_, ()>>);
             nogc.write_u64(e, DATA + ENTRY * last + 8, Value::UNDEFINED.to_bits());
             nogc.write_u32(e, COUNT, last);
@@ -432,18 +769,63 @@ pub fn grow_length(nogc: NoGc<'_>, o: Gc<'_, Object>, count: u32) -> bool {
     }
 }
 
-/// ArraySetLength for a plain new length: shrinking deletes the elements
-/// at and past it. Returns `false` for a non-array.
+/// ArraySetLength for a plain new length (ECMA-262 §10.4.2.4 steps
+/// 12-19 without the descriptor): refused if `length` isn't writable
+/// and would change; shrinking deletes the elements at and past it from
+/// the last down, stopping above a non-configurable one (the length
+/// then ends just past it, and the result is `false`). Returns `false`
+/// for a non-array.
 pub fn set_length(s: &mut Scope<'_>, o: Root<'_, Object>, len: u32) -> Result<bool, AllocError> {
     let nogc = s.nogc();
     let obj = o.get(nogc);
     if !is_array(nogc, obj) {
         return Ok(false);
     }
-    for i in keys(nogc, obj).into_iter().filter(|&i| i >= len) {
-        delete(nogc, obj, i);
+    let old = length(nogc, obj);
+    if len == old {
+        return Ok(true);
     }
+    if !length_writable(nogc, obj) {
+        return Ok(false);
+    }
+    // Step 17: delete from the end down, stopping above the highest
+    // non-configurable element at or past the new length. Found first,
+    // then everything above it goes in one pass.
+    let entries = entries(nogc, obj);
+    let stop = entries
+        .iter()
+        .rev()
+        .take_while(|x| x.0 >= len)
+        .find(|x| !x.2.contains(Attrs::CONFIGURABLE))
+        .map(|x| x.0);
+    let new_len = stop.map_or(len, |i| i + 1);
     let e = store(nogc, obj).expect("arrays have a store");
-    nogc.write_u32(e, LENGTH, len);
-    Ok(true)
+    if is_sparse(nogc, e) {
+        // Keep the entries below the new length, compacted in place.
+        let count = nogc.read_u32(e, COUNT);
+        let mut kept = 0;
+        for i in 0..count {
+            let at = DATA + ENTRY * i;
+            if nogc.read_u32(e, at) < new_len {
+                if kept != i {
+                    let to = DATA + ENTRY * kept;
+                    nogc.write_u32(e, to, nogc.read_u32(e, at));
+                    nogc.write_u32(e, to + 4, nogc.read_u32(e, at + 4));
+                    let bits = nogc.read_u64(e, at + 8);
+                    nogc.write_value_bits(e, to + 8, bits, None::<Gc<'_, ()>>);
+                }
+                kept += 1;
+            }
+        }
+        for i in kept..count {
+            nogc.write_u64(e, DATA + ENTRY * i + 8, Value::UNDEFINED.to_bits());
+        }
+        nogc.write_u32(e, COUNT, kept);
+    } else {
+        for i in new_len..cap_of(nogc, e) {
+            nogc.write_u64(e, DATA + 8 * i, hole());
+        }
+    }
+    nogc.write_u32(e, LENGTH, new_len);
+    Ok(stop.is_none())
 }
