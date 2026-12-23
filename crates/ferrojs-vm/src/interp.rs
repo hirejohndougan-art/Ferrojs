@@ -1171,7 +1171,7 @@ impl Interp<'_, '_> {
     /// copy one flat string instead of walking the tree. Best effort: if
     /// the allocation fails the rope stays and reads still walk it.
     #[inline(always)]
-    pub(crate) fn flatten(&mut self, v: Value) {
+    fn flatten(&mut self, v: Value) {
         if v.is_string() {
             self.flatten_string(v);
         }
@@ -1412,14 +1412,15 @@ impl Interp<'_, '_> {
                 false
             }
             Key::Name(units) => {
-                if is_length(units) && elements::is_array(nogc, o) {
-                    return true;
-                }
+                let length = is_length(units);
                 let Some(k) = self.find_atom(units) else {
                     return false;
                 };
                 let mut cur = Some(o.cast::<Object>());
                 while let Some(obj) = cur {
+                    if length && elements::is_array(nogc, obj) {
+                        return true;
+                    }
                     if object::get_own(nogc, obj, k).is_some() {
                         return true;
                     }
@@ -1737,6 +1738,9 @@ impl Interp<'_, '_> {
         let callee = self.reg(site.callee);
         let Some(t) = self.template_of(callee) else {
             // Bytecode functions first: host calls are the rare case.
+            if function_word(self.s.nogc(), callee).is_none() {
+                return Err(self.error(ErrorKind::NotCallable));
+            }
             let this = self.reg(site.this);
             let args = self.call_args(&site)?;
             return self.call_host(callee, this, &args);
@@ -1880,6 +1884,11 @@ impl Interp<'_, '_> {
         Ok((0..site.argc.0)
             .map(|i| self.reg(Reg(site.args.0 + i)))
             .collect())
+    }
+
+    /// The most arguments any call can pass: what the frame stack holds.
+    pub(crate) fn max_args(&self) -> u32 {
+        self.stack.capacity()
     }
 
     /// The arguments past the declared parameters (a rest parameter's).
@@ -2408,9 +2417,16 @@ impl OpCtx for Interp<'_, '_> {
                 if is_length(units) && elements::is_array(nogc, o) {
                     return Ok(Value::number(f64::from(elements::length(nogc, o))));
                 }
+                let length = is_length(units);
                 let found = self.find_atom(units).and_then(|k| {
                     let mut cur = Some(o.cast::<Object>());
                     while let Some(obj) = cur {
+                        // An array anywhere on the chain has its own
+                        // `length`.
+                        if length && elements::is_array(nogc, obj) {
+                            let l = f64::from(elements::length(nogc, obj));
+                            return Some(PropertyValue::Data(Value::number(l)));
+                        }
                         if let Some((v, _)) = object::get_own(nogc, obj, k) {
                             return Some(v);
                         }
@@ -2666,7 +2682,7 @@ fn missing_builtin(nogc: NoGc<'_>, base: Value, units: &[u16]) -> bool {
     };
     number::is_object_prototype_name(units)
         || (function_word(nogc, base).is_some() && is(&FUNCTION_PROTOTYPE_NAMES))
-        || (crate::arrays::is_array_value(nogc, base) && is(&ARRAY_PROTOTYPE_NAMES))
+        || (is(&ARRAY_PROTOTYPE_NAMES) && crate::arrays::inherits_from_array(nogc, base))
         // The `String` constructor's own properties come with 1.13e.
         || (builtin_of(nogc, base) == Some(Builtin::String) && is(&STRING_CONSTRUCTOR_NAMES))
 }

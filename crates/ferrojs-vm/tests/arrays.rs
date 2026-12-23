@@ -107,6 +107,9 @@ const LITERALS: &[&[&str]] = &[
     &[D, "var s = ''; function t(x) { s += x; return x; } var a = [t(1), t(2), , ...[t(3)], t(4)]; var result = s + d(a);"],
     &[D, "function f(x) { return [x, x = 2, x, x++, x]; } var result = d(f(1));"],
     &[D, "function f() { let x = [1]; x = [x, x]; return x; } var a = f(); var result = d(a[0]) + (a[0] === a[1]);"],
+    // An array as a prototype: its `length` is inherited.
+    &["function P() {} P.prototype = [1, 2]; var o = new P(); var result = o.length + '' + ('length' in o) + o[1] + (0 in o);"],
+    &["function P() {} P.prototype = [1, 2]; var o = new P(); o.length = 7; var result = o.length + '' + P.prototype.length;"],
     // A throw half way leaves the target as it was.
     &["function f() { let x = 1; try { x = [1, y]; } catch (e) { return x; } } var result = f();"],
     &[D, "function f(n) { let s = ''; for (let i = 0; i < n; i++) { const a = [i, , i * 2]; s += d(a); } return s; } var result = f(3);"],
@@ -216,11 +219,16 @@ fn array_prototype_names_fail_cleanly_until_they_exist() {
     // 1.13f and 1.13g add the methods; until then reading one must not
     // answer `undefined`.
     for name in ["push", "map", "join", "sort"] {
-        let mut vm = vm(false);
-        let f = compile_script_source(&format!("var result = [].{name};")).unwrap();
-        match vm.run_script(&f).unwrap() {
-            Outcome::Threw(v, None) => assert!(v.is_undefined(), "{name}"),
-            other => panic!("{name}: {other:?}"),
+        for base in [
+            "[]",
+            "(function () { function P() {} P.prototype = []; return new P(); })()",
+        ] {
+            let mut vm = vm(false);
+            let f = compile_script_source(&format!("var result = {base}.{name};")).unwrap();
+            match vm.run_script(&f).unwrap() {
+                Outcome::Threw(v, None) => assert!(v.is_undefined(), "{name}"),
+                other => panic!("{name}: {other:?}"),
+            }
         }
     }
 }
@@ -249,4 +257,42 @@ fn a_value_that_is_not_iterable_reports_its_kind() {
         vm.run_script(&f).unwrap(),
         Outcome::Threw(_, Some(ErrorKind::NotIterable))
     ));
+}
+
+/// Bytecode the compiler wouldn't make: a spread call whose argument array
+/// is billions of holes long is a RangeError before anything is copied
+/// (a TypeError for a callee that can't be called at all).
+#[test]
+fn a_huge_spread_argument_array_is_refused_early() {
+    use ferrojs_bytecode::{Assembler, Count, Reg};
+    for callable in [false, true] {
+        let mut f = compile_script_source("var r = String;").unwrap();
+        let mut asm = Assembler::new();
+        asm.new_array(Reg(0), Count(0));
+        asm.array_elide(Reg(0), Count(i32::MAX as u32));
+        asm.array_elide(Reg(0), Count(i32::MAX as u32));
+        if callable {
+            let name = f
+                .constants
+                .iter()
+                .position(|c| *c == ferrojs_compiler::Constant::String("String".into()));
+            let name = name.expect("the script names String") as u32;
+            asm.load_name(Reg(1), ferrojs_bytecode::Const(name));
+        } else {
+            asm.load_undefined(Reg(1));
+        }
+        asm.call_spread(Reg(2), Reg(1), Reg(1), Reg(0));
+        asm.ret(Reg(2));
+        f.code = asm.finish().unwrap();
+        f.registers = 3;
+        let want = if callable {
+            ErrorKind::StackOverflow
+        } else {
+            ErrorKind::NotCallable
+        };
+        match vm(false).run_script(&f).unwrap() {
+            Outcome::Threw(_, Some(kind)) => assert_eq!(kind, want),
+            other => panic!("{other:?}"),
+        }
+    }
 }

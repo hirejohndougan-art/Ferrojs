@@ -14,14 +14,22 @@ use ferrojs_core::NoGc;
 use ferrojs_value::{HeapRef, Value};
 
 use crate::interp::{cell_of, rooted, Interp};
-use crate::{elements, CellKind, Object};
+use crate::{elements, object, CellKind, Object};
 
 /// Steps of a long loop between interrupt checks (D-007).
 const INTERRUPT_EVERY: u32 = 1024;
 
-/// Whether `v` is an array.
-pub(crate) fn is_array_value(nogc: NoGc<'_>, v: Value) -> bool {
-    cell_of::<Object>(nogc, v, CellKind::Object).is_some_and(|o| elements::is_array(nogc, o))
+/// Whether `v` or an object on its prototype chain is an array, so that
+/// it inherits `Array.prototype`'s properties.
+pub(crate) fn inherits_from_array(nogc: NoGc<'_>, v: Value) -> bool {
+    let mut cur = cell_of::<Object>(nogc, v, CellKind::Object);
+    while let Some(o) = cur {
+        if elements::is_array(nogc, o) {
+            return true;
+        }
+        cur = object::prototype(nogc, o);
+    }
+    false
 }
 
 impl Interp<'_, '_> {
@@ -179,6 +187,10 @@ impl Interp<'_, '_> {
             return self.fail();
         };
         let len = elements::length(nogc, arr);
+        if len > self.max_args() {
+            // Before collecting: the length may be billions of holes.
+            return Err(self.error(ErrorKind::StackOverflow));
+        }
         Ok((0..len).map(|i| elements::get(nogc, arr, i)).collect())
     }
 }

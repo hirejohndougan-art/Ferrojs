@@ -254,7 +254,6 @@ fn everything_else_is_unsupported_not_miscompiled() {
         "function f(a = arguments) {}",
         "function f({ a }) {}",
         "function f() { let [a] = [1]; }",
-        "function f() { return [1]; }",
         "function f() { return () => this; }",
         "function f(o) { return o?.p; }",
         "function f() { try {} catch ({ e }) {} }",
