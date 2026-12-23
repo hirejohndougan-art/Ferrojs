@@ -89,6 +89,11 @@ pub const DEFAULT_STACK_SLOTS: u32 = 1 << 20;
 pub const HEADER: u32 = 8;
 /// Slots kept free above the deepest frame.
 const RESERVE: u32 = 64;
+
+/// How many built-in calls into script code may run one inside the
+/// other (each nests the interpreter on the Rust stack); deeper is a
+/// `RangeError`, like a full frame stack.
+const MAX_NATIVE_DEPTH: u32 = 64;
 /// The largest environment one `PushEnv` may make (verified bytecode can
 /// ask for 2^32 slots).
 pub const MAX_ENV_SLOTS: u32 = 1 << 16;
@@ -245,6 +250,8 @@ pub(crate) struct Intrinsics {
     /// The constructor and prototype of each error type, by
     /// [`ErrorType`] (task 1.10c).
     pub(crate) errors: Vec<ErrorIntrinsics>,
+    /// `%Promise%` and `%Promise.prototype%` (task 1.14).
+    pub(crate) promise: Option<builtins::PromiseIntrinsics>,
 }
 
 /// One error type's intrinsics: `%NativeError%` and
@@ -372,21 +379,59 @@ impl Vm {
     /// # Panics
     /// If `t` isn't a template index [`Vm::load`] returned.
     pub fn call_template(&mut self, t: u32, this: Value, args: &[Value]) -> Outcome {
+        self.enter(|it| {
+            let callee = match new_function(it.s, it.tables, it.intrinsics, it.templates, t, None) {
+                Ok(c) => c,
+                Err(()) => return Outcome::OutOfMemory,
+            };
+            it.tmpl = t;
+            it.run(callee, this, args)
+        })
+    }
+
+    /// Runs queued jobs (promise reactions, task 1.14) until the queue is
+    /// empty, in the order the host's [`next_job`](host::Host::next_job)
+    /// gives: ECMA-262 runs a job only when no other code is running, so
+    /// an embedder calls this after a script. `Returned(undefined)` once
+    /// the queue is empty; a job's uncaught exception, termination or
+    /// running out of memory stops early (the remaining jobs stay
+    /// queued). A job id the engine doesn't know is skipped.
+    pub fn run_jobs(&mut self) -> Outcome {
+        loop {
+            let Some(id) = self.host.next_job() else {
+                return Outcome::Returned(Value::UNDEFINED);
+            };
+            let Some(job) = self.tables.jobs.remove(&id.0) else {
+                continue;
+            };
+            let out = self.enter(|it| builtins::run_job(it, &job));
+            drop(job);
+            if !matches!(out, Outcome::Returned(_)) {
+                return out;
+            }
+        }
+    }
+
+    /// Jobs queued and not yet run.
+    pub fn pending_jobs(&self) -> usize {
+        self.tables.jobs.len()
+    }
+
+    /// Runs `f` with an interpreter over a fresh root scope (the
+    /// intrinsics and globals made first); the frame stack is back to
+    /// where it was afterwards.
+    fn enter(&mut self, f: impl for<'r, 's> FnOnce(&mut Interp<'r, 's>) -> Outcome) -> Outcome {
         let Vm {
             cx,
             tables,
             interp,
             interrupt,
-            ..
+            host,
         } = self;
         cx.scope(|s| {
             if prepare(s, tables, interp).is_err() {
                 return Outcome::OutOfMemory;
             }
-            let intrinsics = interp.intrinsics.as_ref().expect("made by prepare");
-            let Ok(callee) = new_function(s, tables, intrinsics, &interp.templates, t, None) else {
-                return Outcome::OutOfMemory;
-            };
             let stack = interp.stack.clone();
             let base_top = stack.top.get();
             let mut it = Interp {
@@ -399,14 +444,16 @@ impl Vm {
                 tables,
                 natives: &mut interp.natives,
                 interrupt: interrupt.as_ref(),
+                host: &mut **host,
                 fp: 0,
-                tmpl: t,
+                tmpl: 0,
+                depth: 0,
                 last_error: None,
                 terminating: false,
                 oom: false,
                 pending: None,
             };
-            let out = it.run(callee, this, args);
+            let out = f(&mut it);
             stack.top.set(base_top);
             out
         })
@@ -708,6 +755,7 @@ fn make_intrinsics(
         cause,
         to_string,
         errors: Vec::new(),
+        promise: None,
     };
     builtins::make_intrinsics(s, tables, &mut intrinsics)?;
     // Only once everything exists: a failed attempt leaves no dead entry.
@@ -982,8 +1030,13 @@ pub(crate) struct Interp<'r, 's> {
     pub(crate) tables: &'r mut Tables,
     natives: &'r mut Vec<NativeFn>,
     interrupt: &'r std::sync::atomic::AtomicBool,
+    /// The embedder's hooks: job order (task 1.14).
+    pub(crate) host: &'r mut dyn crate::host::Host,
     fp: u32,
     tmpl: u32,
+    /// How many built-in calls into script code ([`Interp::call_value`])
+    /// are running, one inside the other.
+    depth: u32,
     last_error: Option<ErrorKind>,
     terminating: bool,
     oom: bool,
@@ -1080,7 +1133,8 @@ impl Interp<'_, '_> {
             if let Flow::Throw = self.check_interrupt() {
                 return Err(Thrown);
             }
-            return builtins::call(self, b, this, args, Value::UNDEFINED).map(Called::Native);
+            return builtins::call(self, b, callee, this, args, Value::UNDEFINED)
+                .map(Called::Native);
         }
         Err(self.error(ErrorKind::NotCallable))
     }
@@ -1588,6 +1642,15 @@ impl Interp<'_, '_> {
             Ok(()) => {}
             Err(Thrown) => return self.uncaught(),
         }
+        match self.run_loop() {
+            Ok(v) => Outcome::Returned(v),
+            Err(Thrown) => self.uncaught(),
+        }
+    }
+
+    /// Runs the current frame, an entry frame (no caller), until it
+    /// returns (`Ok`) or throws out of it (`Err`, the exception pending).
+    fn run_loop(&mut self) -> Completion {
         let mut pc = 0usize;
         // The running function's code; replaced whenever the frame changes.
         let mut code = self.code();
@@ -1643,7 +1706,7 @@ impl Interp<'_, '_> {
                 Flow::Return(v) => {
                     let caller = self.slot(CALLER_FP);
                     if caller == NO_CALLER {
-                        return Outcome::Returned(v);
+                        return Ok(v);
                     }
                     let call_pc = self.slot(CALL_PC) as usize;
                     let info = self.slot(RETURN_INFO);
@@ -1667,14 +1730,156 @@ impl Interp<'_, '_> {
                         pc = target;
                         code = self.code();
                     }
-                    None => return self.uncaught(),
+                    None => return Err(Thrown),
                 },
                 Flow::Call | Flow::Accessor => unreachable!("handled above"),
             }
         }
     }
 
-    fn uncaught(&mut self) -> Outcome {
+    /// Calls `callee` with `this` and `args` from a built-in (task 1.14,
+    /// D-111): a closure runs in a new entry frame above everything on
+    /// the frame stack (temporaries included) until it returns or
+    /// throws; a built-in or host function runs directly. Anything else
+    /// is a `TypeError`. Values the caller needs afterwards must be kept
+    /// reachable (in temporaries, [`Interp::push_temp`]): the callee can
+    /// allocate.
+    pub(crate) fn call_value(&mut self, callee: Value, this: Value, args: &[Value]) -> Completion {
+        if self.template_of(callee).is_some() {
+            return self.enter_frame(callee, this, args, false);
+        }
+        match self.call_host(callee, this, args)? {
+            Called::Native(v) => Ok(v),
+            Called::Frame => unreachable!("host calls run without a frame"),
+        }
+    }
+
+    /// Construct(`callee`, `args`) from a built-in, `new.target` =
+    /// `callee` (task 1.14): an ordinary constructor runs like
+    /// [`Interp::call_value`] with a new object as `this` (its result if
+    /// it doesn't return an object); a built-in constructor runs
+    /// directly. Anything else is a `TypeError`.
+    pub(crate) fn construct_value(&mut self, callee: Value, args: &[Value]) -> Completion {
+        if let Some(t) = self.template_of(callee) {
+            if !self.templates[t as usize].constructor {
+                return Err(self.error(ErrorKind::NotAConstructor));
+            }
+            return self.enter_frame(callee, Value::UNDEFINED, args, true);
+        }
+        match builtin_of(self.s.nogc(), callee) {
+            Some(b) if b.is_constructor() => {
+                if let Flow::Throw = self.check_interrupt() {
+                    return Err(Thrown);
+                }
+                builtins::call(self, b, callee, Value::UNDEFINED, args, callee)
+            }
+            _ => Err(self.error(ErrorKind::NotAConstructor)),
+        }
+    }
+
+    /// IsConstructor(`v`) (ECMA-262 §7.2.4).
+    pub(crate) fn is_constructor(&self, v: Value) -> bool {
+        if let Some(t) = self.template_of(v) {
+            return self.templates[t as usize].constructor;
+        }
+        builtin_of(self.s.nogc(), v).is_some_and(Builtin::is_constructor)
+    }
+
+    /// Runs closure `callee` in a new entry frame at the top of the frame
+    /// stack; `construct` makes a new object from it for `this` first.
+    fn enter_frame(
+        &mut self,
+        callee: Value,
+        this: Value,
+        args: &[Value],
+        construct: bool,
+    ) -> Completion {
+        let t = self.template_of(callee).expect("a closure");
+        let (fp, tmpl, top) = (self.fp, self.tmpl, self.stack.top.get());
+        if self.depth >= MAX_NATIVE_DEPTH || !self.fits(top, t, args.len() as u32) {
+            return Err(self.error(ErrorKind::StackOverflow));
+        }
+        if let Flow::Throw = self.check_interrupt() {
+            return Err(Thrown);
+        }
+        let this = if construct {
+            // Kept in a temporary while the frame is written.
+            let o = self.create_from_constructor(callee)?;
+            self.push_temp(o)?;
+            o
+        } else {
+            this
+        };
+        let frame = self.stack.top.get();
+        self.depth += 1;
+        let result = match self.push_frame(frame, callee, this, args, NO_CALLER, 0, 0) {
+            Ok(()) => {
+                if construct {
+                    self.stack.put(self.fp + NEW_TARGET, callee.to_bits());
+                }
+                self.run_loop()
+            }
+            Err(Thrown) => Err(Thrown),
+        };
+        self.depth -= 1;
+        self.fp = fp;
+        self.tmpl = tmpl;
+        self.stack.top.set(top);
+        match result {
+            // A constructor's non-object result: the new object.
+            Ok(v) if construct && !matches!(v.kind(), Kind::Object(_)) => Ok(this),
+            r => r,
+        }
+    }
+
+    /// Pushes `v` on the frame stack above everything else, where the
+    /// collector sees it, until [`Interp::pop_temps`]; its index.
+    pub(crate) fn push_temp(&mut self, v: Value) -> Result<u32, Thrown> {
+        let top = self.stack.top.get();
+        if u64::from(top) + u64::from(RESERVE) >= u64::from(self.stack.capacity()) {
+            return Err(self.error(ErrorKind::StackOverflow));
+        }
+        self.stack.put(top, v.to_bits());
+        self.stack.top.set(top + 1);
+        Ok(top)
+    }
+
+    /// Temporary `i`'s value.
+    pub(crate) fn temp(&self, i: u32) -> Value {
+        Value::from_bits_checked(self.stack.get(i)).unwrap_or(Value::UNDEFINED)
+    }
+
+    /// The frame stack's top, to give to [`Interp::pop_temps`].
+    pub(crate) fn temps_mark(&self) -> u32 {
+        self.stack.top.get()
+    }
+
+    /// Drops the temporaries pushed since `mark`.
+    pub(crate) fn pop_temps(&mut self, mark: u32) {
+        debug_assert!(mark <= self.stack.top.get());
+        self.stack.top.set(mark);
+    }
+
+    /// The pending exception, taken (for a built-in that catches it), or
+    /// `None` if it can't be caught (termination, out of memory).
+    pub(crate) fn take_exception(&mut self) -> Option<Value> {
+        if self.terminating || self.oom {
+            return None;
+        }
+        let v = Value::from_bits_checked(self.stack.get(0)).unwrap_or(Value::UNDEFINED);
+        self.stack.put(0, Value::UNDEFINED.to_bits());
+        self.last_error = None;
+        Some(v)
+    }
+
+    /// Throws `v` from a built-in.
+    pub(crate) fn throw_value(&mut self, v: Value) -> Thrown {
+        self.last_error = None;
+        self.stack.put(0, v.to_bits());
+        Thrown
+    }
+
+    pub(crate) fn uncaught(&mut self) -> Outcome {
         if self.oom {
             Outcome::OutOfMemory
         } else if self.terminating {
@@ -1790,7 +1995,7 @@ impl Interp<'_, '_> {
                     let args: Vec<Value> = (0..site.argc.0)
                         .map(|i| self.reg(Reg(site.args.0 + i)))
                         .collect();
-                    return builtins::call(self, b, Value::UNDEFINED, &args, callee)
+                    return builtins::call(self, b, callee, Value::UNDEFINED, &args, callee)
                         .map(Called::Native);
                 }
                 // Host functions, non-constructor built-ins and

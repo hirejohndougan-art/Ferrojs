@@ -14,7 +14,10 @@
 //! it can't do yet.
 
 mod error;
+mod promise;
 mod string;
+
+pub(crate) use promise::{run_job, PromiseIntrinsics};
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_core::gc::{Global, Scope};
@@ -49,9 +52,31 @@ pub(crate) enum Builtin {
     UriError,
     ErrorToString,
     String,
+    Promise,
+    PromiseThen,
+    PromiseCatch,
+    PromiseFinally,
+    PromiseResolve,
+    PromiseReject,
+    PromiseWithResolvers,
+    PromiseTry,
+    /// A promise's resolve function (ECMA-262 §27.2.1.3.2).
+    ResolveFunction,
+    /// A promise's reject function (§27.2.1.3.1).
+    RejectFunction,
+    /// NewPromiseCapability's executor (§27.2.1.5 step 4).
+    CapabilityExecutor,
+    /// `finally`'s Then Finally function (§27.2.5.3 step 6a).
+    ThenFinally,
+    /// `finally`'s Catch Finally function (§27.2.5.3 step 6c).
+    CatchFinally,
+    /// Returns its captured value (§27.2.5.3 step 6a.iii).
+    ValueThunk,
+    /// Throws its captured value (§27.2.5.3 step 6c.iii).
+    Thrower,
 }
 
-const BUILTINS: [Builtin; 9] = [
+const BUILTINS: [Builtin; 24] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -61,6 +86,21 @@ const BUILTINS: [Builtin; 9] = [
     Builtin::UriError,
     Builtin::ErrorToString,
     Builtin::String,
+    Builtin::Promise,
+    Builtin::PromiseThen,
+    Builtin::PromiseCatch,
+    Builtin::PromiseFinally,
+    Builtin::PromiseResolve,
+    Builtin::PromiseReject,
+    Builtin::PromiseWithResolvers,
+    Builtin::PromiseTry,
+    Builtin::ResolveFunction,
+    Builtin::RejectFunction,
+    Builtin::CapabilityExecutor,
+    Builtin::ThenFinally,
+    Builtin::CatchFinally,
+    Builtin::ValueThunk,
+    Builtin::Thrower,
 ];
 
 impl Builtin {
@@ -75,7 +115,18 @@ impl Builtin {
     /// Whether `new` may call it (ECMA-262 §10.3: built-in functions that
     /// aren't constructors have no \[\[Construct\]\]).
     pub(crate) fn is_constructor(self) -> bool {
-        !matches!(self, Builtin::ErrorToString)
+        matches!(
+            self,
+            Builtin::Error
+                | Builtin::EvalError
+                | Builtin::RangeError
+                | Builtin::ReferenceError
+                | Builtin::SyntaxError
+                | Builtin::TypeError
+                | Builtin::UriError
+                | Builtin::String
+                | Builtin::Promise
+        )
     }
 
     /// The error type of an error constructor.
@@ -170,11 +221,13 @@ pub fn error_kind_info(k: ErrorKind) -> (&'static str, &'static str) {
     (ty.name(), message)
 }
 
-/// Runs built-in `b` with `this` and `args`; `new_target` is `undefined`
-/// for a call and the callee for `new`.
+/// Runs built-in `b` (the function object `callee`) with `this` and
+/// `args`; `new_target` is `undefined` for a call and the callee for
+/// `new`.
 pub(crate) fn call(
     it: &mut Interp<'_, '_>,
     b: Builtin,
+    callee: Value,
     this: Value,
     args: &[Value],
     new_target: Value,
@@ -182,6 +235,21 @@ pub(crate) fn call(
     match b {
         Builtin::ErrorToString => error::to_string(it, this),
         Builtin::String => string::call(it, args, new_target),
+        Builtin::Promise
+        | Builtin::PromiseThen
+        | Builtin::PromiseCatch
+        | Builtin::PromiseFinally
+        | Builtin::PromiseResolve
+        | Builtin::PromiseReject
+        | Builtin::PromiseWithResolvers
+        | Builtin::PromiseTry
+        | Builtin::ResolveFunction
+        | Builtin::RejectFunction
+        | Builtin::CapabilityExecutor
+        | Builtin::ThenFinally
+        | Builtin::CatchFinally
+        | Builtin::ValueThunk
+        | Builtin::Thrower => promise::call(it, b, callee, this, args, new_target),
         _ => {
             let ty = b.error_type().expect("the rest are error constructors");
             error::construct(it, ty, args, new_target)
@@ -296,6 +364,7 @@ pub(crate) fn make_intrinsics(
             prototype,
         });
     }
+    intr.promise = Some(promise::make_intrinsics(s, tables, intr)?);
     Ok(())
 }
 
@@ -313,7 +382,10 @@ pub(crate) fn install_globals(
     }
     let f = new_builtin(s, tables, intr, Builtin::String, "String", 1, None)?;
     let v = value_of(&f, s);
-    define_value(s, tables, global, "String", v, METHOD)
+    define_value(s, tables, global, "String", v, METHOD)?;
+    let p = intr.promise.as_ref().expect("made with the intrinsics");
+    let v = value_of(&p.constructor, s);
+    define_value(s, tables, global, "Promise", v, METHOD)
 }
 
 /// A new error object (with \[\[ErrorData\]\]) whose prototype is the

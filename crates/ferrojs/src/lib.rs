@@ -193,7 +193,10 @@ impl Engine {
             .map_err(|e| SetupError(format!("can't define {name}: {e}")))
     }
 
-    /// Compiles and runs `source` as a classic (non-module) script.
+    /// Compiles and runs `source` as a classic (non-module) script, then
+    /// the jobs it queued (promise reactions) until there are none left.
+    /// An exception a job doesn't catch ends the run like one the script
+    /// doesn't catch; the jobs after it stay queued for the next run.
     pub fn run(&mut self, source: &str) -> Result<(), Error> {
         let f = ferrojs_compiler::compile_script_source(source).map_err(|e| match e {
             CompileError::Syntax(errors) => {
@@ -218,6 +221,15 @@ impl Engine {
                 Error::Unsupported(format!("internal error: {function}: {error:?}"))
             }
         })?;
+        self.finish(outcome)?;
+        // Then the jobs the script queued (promise reactions), until the
+        // queue is empty, as hosts do once a script has run (task 1.14).
+        let outcome = self.vm.run_jobs();
+        self.finish(outcome)
+    }
+
+    /// The result of a run that ended with `outcome`.
+    fn finish(&mut self, outcome: Outcome) -> Result<(), Error> {
         match outcome {
             Outcome::Returned(_) => Ok(()),
             Outcome::Threw(v, _) => {

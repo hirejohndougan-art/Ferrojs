@@ -67,7 +67,7 @@ pub(super) fn construct(
 /// GetPrototypeFromConstructor(`f`, the intrinsic at `default`)
 /// (§10.1.14): `f.prototype` if it is an object, else the default. `f`
 /// is a function object (the callee of `new`, or the active function).
-fn prototype_from_constructor(
+pub(super) fn prototype_from_constructor(
     it: &mut Interp<'_, '_>,
     f: Value,
     default: u32,
