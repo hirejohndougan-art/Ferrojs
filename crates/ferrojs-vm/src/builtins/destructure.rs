@@ -41,7 +41,7 @@ impl Interp<'_, '_> {
     }
 
     /// ToPropertyKey(`v`) (§7.1.19) as a value: a string or a symbol.
-    pub(crate) fn to_property_key_value(&mut self, v: Value) -> Completion {
+    pub(crate) fn property_key_of(&mut self, v: Value) -> Completion {
         let mark = self.temps_mark();
         let r = props::to_property_key(self, v).and_then(|k| props::key_value(self, k));
         self.pop_temps(mark);
@@ -50,7 +50,7 @@ impl Interp<'_, '_> {
 
     /// CopyDataProperties(target, `src`, excludedItems) (§7.3.25) onto a
     /// new ordinary object, the excluded keys being the elements of array
-    /// `excluded` (strings and symbols, from [`Self::to_property_key_value`]
+    /// `excluded` (strings and symbols, from [`Self::property_key_of`]
     /// or the pattern's literal keys).
     pub(crate) fn copy_data_properties(&mut self, src: Value, excluded: Value) -> Completion {
         let mark = self.temps_mark();

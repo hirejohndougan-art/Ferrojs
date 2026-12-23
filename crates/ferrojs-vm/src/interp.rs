@@ -2684,7 +2684,7 @@ impl OpCtx for Interp<'_, '_> {
         }
     }
     fn rt_to_property_key(&mut self, v: Value) -> Completion {
-        self.to_property_key_value(v)
+        self.property_key_of(v)
     }
     fn rt_copy_data_properties(&mut self, src: Value, excluded: Value) -> Completion {
         self.copy_data_properties(src, excluded)
