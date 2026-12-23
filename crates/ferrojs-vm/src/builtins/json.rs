@@ -1,5 +1,5 @@
 //! The `JSON` object (ECMA-262 §25.5): `JSON.parse` and
-//! `JSON.stringify`, task 1.13i (D-126).
+//! `JSON.stringify`, task 1.13i (D-127).
 //!
 //! **Parsing** works on the code units of ToString(text) with a parser
 //! of its own (JSON is a strict subset of the ECMAScript grammar the

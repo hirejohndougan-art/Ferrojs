@@ -2266,3 +2266,44 @@ planning document and gets logged here as each is implemented.
 - **Review:** three Critic rounds; all findings fixed (Final_Sigma and
   quadratic scans, receiver copies, rope reads, NEL, bulk reads); the
   round-3 fixes had no fourth review.
+
+## D-127 JSON: own parser building values directly; shared depth limit; bench baseline after combining lanes
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13i (held for
+  John's merge, branch `hold/1.13i`, which merges hold/1.13e into
+  hold/1.13g because 1.13i needs both 1.13e and 1.13f).
+- **Choice:** `JSON.parse` has its own parser over the code units of
+  ToString(text) (`builtins/json.rs`), not the compiler's: JSON is a
+  small strict grammar, and building values as it parses avoids an AST.
+  Nesting uses an explicit stack (no recursion); each open container is a
+  temporary until stored in its parent. Objects are filled with
+  CreateDataProperty in source order (a repeated key keeps its first
+  position, its last value; `__proto__` is an own property). Keys are
+  atoms like every named key (D-070). `JSON.stringify` appends to one
+  code-unit buffer, cutting off a member whose value is undefined; a
+  string's quoted length is measured before it is copied, and the output
+  past `MAX_STRING_UNITS` is a RangeError.
+- **Depth:** the reviver walk and SerializeJSONProperty recurse in Rust.
+  Their levels are counted in `Interp::json_depth`, shared by nested
+  `JSON` calls from `toJSON` or a reviver, and past 2000 levels in all
+  are a RangeError (engines throw one when their stack runs out). A
+  per-call limit let nested calls overflow the native stack (review).
+- **Merge:** BOUND (1.13b) and WRAPPER (1.13d) both took object header
+  bit 12; WRAPPER is now bit 13. `basics/strings.js` stays pending on
+  `replaceAll` (it never matched: 1.13e had no spread to run it).
+- **Benchmarks:** baseline rewritten. `interp/global_strings` +6.0%
+  (4.54M → 4.82M): measured on the merge commit before any JSON code at
+  4.81M, so it comes from combining the two lanes' built-ins (more live
+  built-in objects make the run's collections cost more, as D-064, D-072
+  and D-125 found); JSON itself adds 0.05%. The combining run should
+  expect the same.
+- **Left:** atoms are never freed, so parsing many distinct keys grows
+  memory for the engine's life; many distinct one-key object shapes are
+  slow (shape layer, not JSON); `json-parse-with-source` (rawJSON,
+  reviver context) is not implemented; `Function.prototype.toString`
+  shows an empty name for the 1.13c/d/e built-ins (`Builtin::name` knows
+  only some tables), for the combining run.
+- **Rejected:** parsing JSON with the compiler's parser and evaluating
+  (an AST for data, and JSON differs from ECMAScript in details); a
+  recursive descent parser (native stack on deep input); building the
+  parts of each object as strings and joining them (one buffer is
+  linear).

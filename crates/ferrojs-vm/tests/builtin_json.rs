@@ -1,4 +1,4 @@
-//! `JSON.parse` and `JSON.stringify` (task 1.13i, D-126), checked against
+//! `JSON.parse` and `JSON.stringify` (task 1.13i, D-127), checked against
 //! Node.js, with and without GC stress.
 
 // The shared case file has more cases than this file runs.

@@ -1,13 +1,10 @@
-//! Untrusted text through `JSON.parse` (task 1.13i, D-126), with GC
+//! Untrusted text through `JSON.parse` (task 1.13i, D-127), with GC
 //! stress on so every allocation collects. Parsing may fail with a
 //! `SyntaxError` (or run out of heap or stack); when it succeeds,
 //! stringifying the result and parsing and stringifying that again must
 //! give the same text, and a reviver that keeps every value must not
 //! change it.
 #![no_main]
-
-use std::cell::RefCell;
-use std::rc::Rc;
 
 use ferrojs::{Engine, Error, JsValue, Options};
 use libfuzzer_sys::fuzz_target;
@@ -31,9 +28,9 @@ fuzz_target!(|data: &[u8]| {
         gc_stress: data.len() < 256,
     })
     .expect("engine");
-    let input = Rc::new(RefCell::new(text.to_owned()));
+    let input = text.to_owned();
     engine
-        .register("input", move |_| Ok(JsValue::String(input.borrow().clone())))
+        .register("input", move |_| Ok(JsValue::String(input.clone())))
         .expect("input");
     match engine.run(SCRIPT) {
         Ok(()) => assert_eq!(
