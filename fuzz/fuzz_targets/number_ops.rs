@@ -21,9 +21,11 @@
 //! the corner cases are reached at once instead of by chance.
 #![no_main]
 
+use std::cmp::Ordering;
+
 use ferrojs_bytecode::number::{
-    compare, exponentiate, numeric, numeric_int, to_int32, to_uint32, unary, unary_int,
-    CompareOp, NumericOp, UnaryOp,
+    compare, exponentiate, numeric, numeric_int, to_int32, to_uint32, unary, unary_int, CompareOp,
+    NumericOp, UnaryOp,
 };
 use ferrojs_value::Value;
 use libfuzzer_sys::fuzz_target;
@@ -234,17 +236,16 @@ fn ref_exp_special(base: f64, exponent: f64) -> Option<f64> {
             (false, true) => -inf,
             (false, false) => inf,
         }
-    } else if exponent == inf {
-        match base.abs() {
-            a if a > 1.0 => inf,
-            a if a == 1.0 => f64::NAN,
-            _ => 0.0,
-        }
-    } else if exponent == -inf {
-        match base.abs() {
-            a if a > 1.0 => 0.0,
-            a if a == 1.0 => f64::NAN,
-            _ => inf,
+    } else if exponent.is_infinite() {
+        let (above, below) = if exponent > 0.0 {
+            (inf, 0.0)
+        } else {
+            (0.0, inf)
+        };
+        match base.abs().partial_cmp(&1.0) {
+            Some(Ordering::Greater) => above,
+            Some(Ordering::Equal) => f64::NAN,
+            _ => below,
         }
     } else if base < 0.0 && !is_integral(exponent) {
         f64::NAN
@@ -335,10 +336,22 @@ fn check_binary(a: f64, b: f64) {
         assert!(same(got, want), "{op:?}({a}, {b}) = {got}, want {want}");
     }
 
-    let nan = a.is_nan() || b.is_nan();
-    assert_eq!(compare(CompareOp::Greater, a, b), !nan && b < a);
-    assert_eq!(compare(CompareOp::LessEq, a, b), !nan && !(b < a));
-    assert_eq!(compare(CompareOp::GreaterEq, a, b), !nan && !(a < b));
+    // IsLessThan with undefined for NaN: `a > b` is IsLessThan(b, a) is
+    // true; `a <= b` is IsLessThan(b, a) is false (not undefined).
+    let order = a.partial_cmp(&b);
+    let greater = order == Some(Ordering::Greater);
+    let less = order == Some(Ordering::Less);
+    assert_eq!(compare(CompareOp::Greater, a, b), greater, "{a} > {b}");
+    assert_eq!(
+        compare(CompareOp::LessEq, a, b),
+        order.is_some() && !greater,
+        "{a} <= {b}"
+    );
+    assert_eq!(
+        compare(CompareOp::GreaterEq, a, b),
+        order.is_some() && !less,
+        "{a} >= {b}"
+    );
 }
 
 fn check_unary(a: f64) {
