@@ -1,0 +1,159 @@
+//! The Object built-ins (task 1.13a, D-070, D-071), checked against Node.js.
+
+// The shared case file has more cases than this file runs.
+#![allow(dead_code)]
+
+use ferrojs_bytecode::ErrorKind;
+use ferrojs_compiler::compile_script_source;
+use ferrojs_core::gc::CxOptions;
+use ferrojs_core::heap::HeapOptions;
+use ferrojs_value::{Kind, Value};
+use ferrojs_vm::interp::Outcome;
+use ferrojs_vm::{Vm, VmOptions};
+
+include!("../../ferrojs-compiler/tests/common/script_cases.rs");
+
+fn vm(stress: bool) -> Vm {
+    Vm::new(VmOptions {
+        heap_size: 64 * ferrojs_core::cage::CHUNK_SIZE as u64,
+        heap: HeapOptions {
+            poison: true,
+            verify: true,
+        },
+        cx: CxOptions { gc_stress: stress },
+        stack_slots: 1 << 16,
+    })
+    .unwrap()
+}
+
+/// The same rendering as the Node.js side of the harness.
+fn show(vm: &Vm, v: Value) -> String {
+    if let Some(units) = vm.string_units(v) {
+        let units: Vec<String> = units.iter().map(|u| format!("{u:x}")).collect();
+        return format!("s:{}", units.join(","));
+    }
+    match v.kind() {
+        Kind::Undefined => "undefined".into(),
+        Kind::Null => "null".into(),
+        Kind::Bool(b) => b.to_string(),
+        Kind::Object(_) => "function".into(),
+        _ => match v.as_number() {
+            Some(d) if d.is_nan() => "NaN".into(),
+            Some(d) => format!("n:{:016x}", d.to_bits()),
+            None => format!("{v:?}"),
+        },
+    }
+}
+
+/// Runs each script in order on one VM, then reports `result`.
+fn run_scripts(vm: &mut Vm, sources: &[&str]) -> String {
+    for src in sources {
+        let f = compile_script_source(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        let base = vm.stack_top();
+        let out = vm.run_script(&f).expect("loads");
+        assert_eq!(vm.stack_top(), base, "the stack unwinds after a run");
+        match out {
+            Outcome::Returned(_) => {}
+            Outcome::Threw(v, e) => {
+                return match e {
+                    Some(
+                        ErrorKind::UninitializedBinding
+                        | ErrorKind::UnresolvableReference
+                        | ErrorKind::InvalidAssignmentTarget,
+                    ) => "throw:ReferenceError".into(),
+                    Some(
+                        ErrorKind::ConstAssignment
+                        | ErrorKind::NotCallable
+                        | ErrorKind::NullishBase
+                        | ErrorKind::NotAnObject
+                        | ErrorKind::PropertyRefused
+                        | ErrorKind::HostResult
+                        | ErrorKind::NotAConstructor
+                        | ErrorKind::BadInstanceOf,
+                    ) => "throw:TypeError".into(),
+                    Some(ErrorKind::GlobalRedeclaration) => "throw:SyntaxError".into(),
+                    Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),
+                    // A thrown error object: its name, as the Node side
+                    // prints it.
+                    None => match vm.error_summary(v) {
+                        Some((name, _)) => format!("throw:{name}"),
+                        None => format!("throw:{}", show(vm, v)),
+                    },
+                };
+            }
+            other => return format!("{other:?}"),
+        }
+    }
+    match vm.global("result") {
+        Some(v) => show(vm, v),
+        None => "no result".into(),
+    }
+}
+
+fn match_node(cases: &[&[&str]]) {
+    let Some(expected) = node_results(cases) else {
+        eprintln!("node is not on the PATH; skipping the Node comparison");
+        return;
+    };
+    assert_eq!(expected.len(), cases.len());
+    for stress in [false, true] {
+        for (case, want) in cases.iter().zip(&expected) {
+            let got = run_scripts(&mut vm(stress), case);
+            assert_eq!(&got, want, "{case:?} (gc stress: {stress})");
+        }
+    }
+}
+
+/// Object built-ins (task 1.13a): each case leaves a string in `result`.
+/// Run on Node and on FerroJS, with and without GC stress (every
+/// allocation collects), so values built-ins hold across script calls
+/// must be kept reachable.
+const OBJECT_CASES: &[&[&str]] = &[
+    &["var o = { b: 1, 2: 'x', a: 2, 0: 'y' }; o.c = 3; var k = Object.keys(o); var result = k.length + ':' + k[0] + k[1] + k[2] + k[3] + k[4];"],
+    &["var o = { a: 1, b: 'two' }; var v = Object.values(o); var e = Object.entries(o); var result = v[0] + v[1] + e[1][0] + e[1][1] + e.length;"],
+    &["var o = {}; Object.defineProperty(o, 'x', { value: 1 }); var d = Object.getOwnPropertyDescriptor(o, 'x'); var result = '' + d.value + d.writable + d.enumerable + d.configurable + Object.keys(o).length;"],
+    &["var o = { base: 2 }; Object.defineProperty(o, 'g', { get: function () { return this.base * 21; }, set: function (v) { this.base = v; }, enumerable: true }); o.g = 3; var result = o.g + ',' + Object.values(o)[1];"],
+    &["var o = {}; Object.defineProperty(o, 'x', { value: 1 }); var result; try { Object.defineProperty(o, 'x', { value: 2 }); } catch (e) { result = e.name; }"],
+    &["var result; try { Object.defineProperty({}, 'x', { get: 5 }); } catch (e) { result = e.name; }"],
+    &["var result; try { Object.defineProperty({}, 'x', { value: 1, set: function () {} }); } catch (e) { result = e.name; }"],
+    &["var o = {}; Object.defineProperty(o, 5, { value: 'v', enumerable: true }); o[5] = 'w'; o[2] = 'z'; var result = Object.keys(o)[0] + Object.keys(o)[1] + o[5] + delete o[5] + delete o[2];"],
+    &["var f = Object.freeze({ a: 1, 0: 2 }); f.a = 3; f[0] = 4; f.n = 1; var result = '' + f.a + f[0] + f.n + Object.isFrozen(f) + Object.isSealed(f) + Object.isExtensible(f);"],
+    &["'use strict'; var f = Object.freeze({ a: 1 }); var result; try { f.a = 2; } catch (e) { result = e.name; }"],
+    &["'use strict'; var f = Object.freeze({ 0: 1 }); var result; try { f[0] = 2; } catch (e) { result = e.name; }"],
+    &["var s = Object.seal({ a: 1 }); s.a = 5; var result = '' + s.a + delete s.a + Object.isSealed(s) + Object.isFrozen(s);"],
+    &["var p = Object.preventExtensions({ a: 1 }); p.b = 2; p[0] = 1; var result = '' + p.b + p[0] + Object.isExtensible(p) + Object.isFrozen(Object.preventExtensions({}));"],
+    &["var c = Object.create({ z: 1 }, { p: { value: 2, enumerable: true }, q: { value: 3 } }); var result = '' + c.z + c.p + c.q + Object.keys(c).length;"],
+    &["var n = Object.create(null); var result = Object.getPrototypeOf(n) + typeof n.toString;"],
+    &["var result; try { Object.create(5); } catch (e) { result = e.name; }"],
+    &["var proto = { hi: function () { return 'hi' + this.n; } }; var o = { n: 1 }; Object.setPrototypeOf(o, proto); var result = o.hi() + proto.isPrototypeOf(o) + Object.prototype.isPrototypeOf(o);"],
+    &["var a = {}; var b = Object.create(a); var result; try { Object.setPrototypeOf(a, b); } catch (e) { result = e.name; }"],
+    &["var log = ''; var src = {}; Object.defineProperty(src, 'a', { get: function () { log += 'g'; return 1; }, enumerable: true }); src.b = 2; var t = Object.assign({}, src, null, 'xy', 3); var result = log + t.a + t.b + t[0] + t[1];"],
+    &["var result; try { Object.assign(Object.freeze({ a: 1 }), { a: 2 }); } catch (e) { result = e.name; }"],
+    &["var result = '' + Object.is(NaN, NaN) + Object.is(0, -0) + Object.is('ab', 'a' + 'b');"],
+    &["var o = { a: 1 }; Object.defineProperty(o, 'h', { value: 1 }); var result = '' + o.hasOwnProperty('a') + o.hasOwnProperty('h') + o.hasOwnProperty('toString') + o.propertyIsEnumerable('a') + o.propertyIsEnumerable('h') + Object.hasOwn(o, 'h');"],
+    &["var result = String({}) + Object.prototype.toString() + ({}).toLocaleString();"],
+    &["var result = String({ toString: function () { return 'T' + this.k; }, k: 1 });"],
+    &["var result = String({ toString: undefined, valueOf: function () { return 'V'; } });"],
+    &["var result; try { String({ toString: function () { return {}; }, valueOf: function () { return {}; } }); } catch (e) { result = e.name; }"],
+    &["var result = new Error({ toString: function () { return 'm' + 1; } }).message;"],
+    &["var e = new Error('m'); var o = { get name() { return 'g'; }, message: 'x' }; o.toString = e.toString; var result = o.toString();"],
+    &["var result = new Error('m', { get cause() { return 'c' + 1; } }).cause;"],
+    &["var o = {}; var result = (o.valueOf() === o) + ',' + (Object(o) === o) + typeof Object() + typeof new Object(null);"],
+    &["var k = { toString: function () { return 'key'; } }; var o = {}; Object.defineProperty(o, k, { value: 7, enumerable: true }); var result = Object.keys(o)[0] + o.key + o.hasOwnProperty(k);"],
+    &["var result = Object.length + Object.name + Object.keys.length + Object.defineProperty.length + (Object.prototype.constructor === Object) + Object.keys(Object).length + Object.keys(Object.prototype).length;"],
+    &["var result; try { new Object.keys({}); } catch (e) { result = e.name; }"],
+    &["var o = { a: 1 }; Object.defineProperty(o, 'g', { get: function () { return 2; } }); var d = Object.getOwnPropertyDescriptors(o); var result = Object.keys(d).length + typeof d.g.get + d.a.value + d.g.set;"],
+    &["var a = Object.freeze(Object.keys({ x: 1 })); var d = Object.getOwnPropertyDescriptor(a, 'length'); var result = '' + d.value + d.writable + d.enumerable + d.configurable + Object.isFrozen(a);"],
+    &["var a = Object.keys({ x: 1, y: 2, z: 3 }); Object.defineProperty(a, 'length', { value: 1 }); var result = a.length + a[0] + a[1];"],
+    &["var a = Object.keys({ x: 1, y: 2 }); Object.defineProperty(a, 1, { value: 'k', configurable: false }); Object.defineProperty(a, 'length', { value: 0 }); var result = a.length;", "Object.defineProperty(a, 'length', { value: 2, writable: false }); var result = a.length + ',' + Object.getOwnPropertyDescriptor(a, 'length').writable;"],
+    &["var result; try { Object.defineProperty(Object.keys({}), 'length', { value: -1 }); } catch (e) { result = e.name; }"],
+    &["var o = {}; o.toString = Object.prototype.toLocaleString; var result; try { String(o); } catch (e) { result = e.name; }"],
+    &["var get = 0; var o = { get toString() { get++; return function () { return 'via getter'; }; } }; var result = String(o) + get;"],
+    &["var big = {}; for (var i = 0; i < 300; i++) big['k' + i] = i; var k = Object.keys(big); var v = Object.values(big); var result = k.length + k[299] + v[150];"],
+    &["var ks = ''; var o = {}; for (var i = 0; i < 40; i++) { Object.defineProperty(o, i * 3, { value: i, enumerable: i % 2 === 0, writable: true, configurable: true }); } var k = Object.keys(o); var result = k.length + ',' + k[19] + ',' + o[117];"],
+];
+
+#[test]
+fn object_builtins_match_node() {
+    match_node(OBJECT_CASES);
+}

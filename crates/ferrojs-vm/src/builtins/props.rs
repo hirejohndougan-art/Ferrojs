@@ -164,6 +164,13 @@ fn ordinary_to_primitive(it: &mut Interp<'_, '_>, o: Value, hint: Hint) -> Compl
     };
     // Step 3. For each name.
     for name in names {
+        // Array.prototype's and Function.prototype's own `toString`
+        // come with 1.13f and 1.13b: until then arrays and functions
+        // would find Object.prototype's, a wrong answer, so they fail
+        // cleanly instead.
+        if name == to_string && missing_builtin_method(it, o, name) {
+            return it.fail();
+        }
         // Step 3a. Let method be ? Get(O, name).
         let method = get(it, o, PropKey::Name(name), o)?;
         // Step 3b. If IsCallable(method), let result be ? Call(method,
@@ -178,6 +185,28 @@ fn ordinary_to_primitive(it: &mut Interp<'_, '_>, o: Value, hint: Hint) -> Compl
     }
     // Step 4. Throw a TypeError.
     type_error(it, "cannot convert an object to a primitive value")
+}
+
+/// Whether `o` inherits from `Array.prototype` or `Function.prototype`
+/// and that has no own property `name` yet (their methods come with
+/// 1.13f and 1.13b): Object.prototype's would be the wrong answer.
+fn missing_builtin_method(it: &Interp<'_, '_>, o: Value, name: u32) -> bool {
+    let nogc = it.s.nogc();
+    let intr = it.intrinsics;
+    for proto in [&intr.array_prototype, &intr.function_prototype] {
+        let p = Value::object(HeapRef(proto.get(nogc).offset()));
+        if get_own_property(it, p, PropKey::Name(name)).is_some() {
+            continue;
+        }
+        let mut cur = o;
+        while !cur.is_null() {
+            if cur == p {
+                return true;
+            }
+            cur = prototype_value(it, cur);
+        }
+    }
+    false
 }
 
 /// ToString(`v`) (§7.1.17) as code units.
