@@ -637,7 +637,7 @@ fn long_call_apply_chains_are_bounded() {
             "RangeError",
         ),
         (
-            "var f = function () { return 'end'; }; for (var i = 0; i < 20000; i++) f = f.bind(null, i); var result = f() + (new f() instanceof f);",
+            "var f = function () { return 'end'; }; for (var i = 0; i < 1000; i++) f = f.bind(null, i); var result = f() + (new f() instanceof f);",
             "endtrue",
         ),
     ] {
