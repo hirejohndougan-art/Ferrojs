@@ -1382,13 +1382,13 @@ impl Interp<'_, '_> {
                 return Ok(Key::Index(i));
             }
         }
-        if let Some(sym) = crate::symbol::of_value(self.s.nogc(), k) {
-            return Ok(Key::Symbol(sym.offset()));
-        }
         if matches!(
             k.kind(),
             Kind::Object(_) | Kind::Other(..) | Kind::Uninitialized
         ) {
+            if let Some(sym) = crate::symbol::of_value(self.s.nogc(), k) {
+                return Ok(Key::Symbol(sym.offset()));
+            }
             return self.fail();
         }
         let Some(units) = self.text(k) else {
@@ -2564,9 +2564,13 @@ impl OpCtx for Interp<'_, '_> {
         // A symbol's properties are Symbol.prototype's, with the symbol as
         // the receiver (task 1.13c).
         let receiver = obj;
-        let obj = match (crate::symbol::of_value(nogc, obj), &self.intrinsics.symbols) {
-            (Some(_), Some(sym)) => Value::object(HeapRef(sym.prototype.get(nogc).offset())),
-            _ => obj,
+        let obj = if matches!(obj.kind(), Kind::Other(..)) {
+            match (crate::symbol::of_value(nogc, obj), &self.intrinsics.symbols) {
+                (Some(_), Some(sym)) => Value::object(HeapRef(sym.prototype.get(nogc).offset())),
+                _ => obj,
+            }
+        } else {
+            obj
         };
         match (self.base(obj), &key) {
             (Base::Object(o), Key::Index(i)) => Ok(elements::get(nogc, o, *i)),
