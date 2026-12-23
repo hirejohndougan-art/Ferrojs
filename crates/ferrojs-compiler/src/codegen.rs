@@ -1325,7 +1325,11 @@ impl<'s> Gen<'s> {
     /// arguments object.
     fn arguments_binding(&self, id: &IdentifierReference<'_>) -> CResult<Option<Loc>> {
         match self.arguments_owner(id) {
-            Some(func) => Ok(Some(self.arguments_loc(func, self.reference_scope(id), id.span)?)),
+            Some(func) => Ok(Some(self.arguments_loc(
+                func,
+                self.reference_scope(id),
+                id.span,
+            )?)),
             None => Ok(None),
         }
     }
@@ -1487,7 +1491,11 @@ impl<'s> Gen<'s> {
     fn write_target(&mut self, id: &IdentifierReference<'_>) -> CResult<Target> {
         if let Some(loc) = self.arguments_binding(id)? {
             let func = self.arguments_owner(id).expect("an arguments binding");
-            if self.an.fn_synth(func).is_some_and(|i| i.maps_params() && !i.params.is_empty()) {
+            if self
+                .an
+                .fn_synth(func)
+                .is_some_and(|i| i.maps_params() && !i.params.is_empty())
+            {
                 // The parameters are read through the binding's register.
                 return unsupported("assignment to `arguments` with mapped parameters", id.span);
             }
@@ -2605,7 +2613,10 @@ impl<'s> Gen<'s> {
     /// `"undefined"` for an undeclared name instead of throwing.
     fn type_of(&mut self, e: &Expression<'_>, dst: Reg) -> CResult<()> {
         if let Expression::Identifier(id) = e.without_parentheses() {
-            let global = match self.arguments_owner(id).map_or_else(|| self.resolve_use(id), |_| Ok(None))? {
+            let global = match self
+                .arguments_owner(id)
+                .map_or_else(|| self.resolve_use(id), |_| Ok(None))?
+            {
                 None if self.arguments_owner(id).is_some() => None,
                 None => match id.name.as_str() {
                     // Always defined (see `expr_to`).

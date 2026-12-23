@@ -311,8 +311,7 @@ pub trait OpCtx {
     /// Reads parameter `index` through mapped arguments object `args`.
     fn rt_load_mapped_param(&mut self, args: Value, index: Count) -> Completion;
     /// Writes parameter `index` through mapped arguments object `args`.
-    fn rt_store_mapped_param(&mut self, args: Value, index: Count, v: Value)
-        -> Result<(), Thrown>;
+    fn rt_store_mapped_param(&mut self, args: Value, index: Count, v: Value) -> Result<(), Thrown>;
     /// `a instanceof b`.
     fn rt_instance_of(&mut self, a: Value, b: Value) -> Completion;
     /// Reads the global name `name` (a string constant): a global lexical

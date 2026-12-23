@@ -200,7 +200,8 @@ fn run(src: &str) -> String {
                 | ErrorKind::PropertyRefused
                 | ErrorKind::HostResult
                 | ErrorKind::NotAConstructor
-                | ErrorKind::BadInstanceOf,
+                | ErrorKind::BadInstanceOf
+                | ErrorKind::RestrictedProperty,
             ) => "throw:TypeError".into(),
             Some(ErrorKind::GlobalRedeclaration) => "throw:SyntaxError".into(),
             Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),

@@ -92,7 +92,8 @@ fn show_outcome((o, cx): (Outcome, ToyCtx)) -> String {
                 | ErrorKind::PropertyRefused
                 | ErrorKind::HostResult
                 | ErrorKind::NotAConstructor
-                | ErrorKind::BadInstanceOf,
+                | ErrorKind::BadInstanceOf
+                | ErrorKind::RestrictedProperty,
             ) => "throw:TypeError".into(),
             Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),
             None => format!("throw:{}", show(v)),
@@ -235,6 +236,10 @@ fn unsupported(src: &str) -> String {
 #[test]
 fn everything_else_is_unsupported_not_miscompiled() {
     for src in [
+        // The arguments object (task 1.12d): what stays out.
+        "function f(a, a) { return arguments; }",
+        "function f(a) { arguments = 1; return a; }",
+        "function f() { var arguments; return arguments; }",
         "function f() { return '\\uD800'; }",
         "function f() { return `a\\uDC00${1}`; }",
         "function f() { return f`x`; }",
@@ -244,15 +249,10 @@ fn everything_else_is_unsupported_not_miscompiled() {
         "function f() { return () => new.target; }",
         "function f(a, g = () => a) { var a = 2; }",
         "function f(a = 1, g = function () { return a; }) { function a() {} }",
-        "function f() { return arguments; }",
-        "function f() { return () => typeof arguments; }",
-        "function f() { arguments = 1; }",
-        "function f(a = arguments) {}",
         "function f(...r) {}",
         "function f({ a }) {}",
         "function f() { let [a] = [1]; }",
         "function f() { return [1]; }",
-        "function f() { return () => this; }",
         "function f(o) { return o?.p; }",
         "function f() { try {} catch ({ e }) {} }",
         "function f() { try {} catch (e) { var e = 1; } }",

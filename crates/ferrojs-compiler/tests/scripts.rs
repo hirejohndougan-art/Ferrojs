@@ -70,7 +70,8 @@ fn run_scripts(sources: &[&str]) -> String {
                         | ErrorKind::PropertyRefused
                         | ErrorKind::HostResult
                         | ErrorKind::NotAConstructor
-                        | ErrorKind::BadInstanceOf,
+                        | ErrorKind::BadInstanceOf
+                        | ErrorKind::RestrictedProperty,
                     ) => "throw:TypeError".into(),
                     Some(ErrorKind::GlobalRedeclaration) => "throw:SyntaxError".into(),
                     Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),
@@ -121,12 +122,7 @@ fn properties_match_node() {
 
 #[test]
 fn script_level_unsupported_things_are_refused() {
-    for src in [
-        "this;",
-        "class C {}",
-        "function f() { return () => this; }",
-        "x => this",
-    ] {
+    for src in ["class C {}", "function f() { return () => new.target; }"] {
         assert!(
             matches!(
                 compile_script_source(src),
@@ -147,7 +143,6 @@ fn property_forms_not_supported_yet_are_refused() {
         "var o = {}; o?.f();",
         "var o = {}; delete o?.x;",
         "var x = 1; delete x;",
-        "var r = this;",
         "var a = [1, 2];",
         "var o = { [1n]: 1 };",
     ] {
