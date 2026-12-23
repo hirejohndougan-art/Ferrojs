@@ -199,7 +199,55 @@ pub fn is_js_whitespace(c: char) -> bool {
             | '\r'
             | '\u{2028}'
             | '\u{2029}'
-    ) || (c.is_whitespace() && !c.is_ascii())
+            // The rest of Unicode category Zs (USP). Not Rust's
+            // `char::is_whitespace`: that also takes U+0085 (NEL, a Cc
+            // control), which JavaScript doesn't trim.
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+    )
+}
+
+/// The MV of a NonDecimalIntegerLiteral's digits (radix 2, 8 or 16),
+/// rounded to the nearest Number once, ties to even (ECMA-262 §7.1.4.1.1:
+/// 𝔽 of the exact MV). NaN if `digits` is empty or has a character that
+/// isn't a digit in `radix`.
+///
+/// The digits are kept exactly in a `u128` until it holds at least 121
+/// bits; later digits only raise the binary exponent and set a sticky bit
+/// in the lowest place, which is far below the rounding position of a
+/// 53-bit significand, so the single `u128 → f64` rounding is correct.
+fn non_decimal_to_number(digits: &str, radix: u32) -> f64 {
+    debug_assert!(matches!(radix, 2 | 8 | 16));
+    if digits.is_empty() {
+        return f64::NAN;
+    }
+    let bits = radix.trailing_zeros();
+    let mut significand: u128 = 0;
+    let mut exponent: u64 = 0;
+    let mut sticky = false;
+    for c in digits.chars() {
+        let Some(d) = c.to_digit(radix) else {
+            return f64::NAN;
+        };
+        if significand >> 120 == 0 {
+            significand = (significand << bits) | u128::from(d);
+        } else {
+            exponent += u64::from(bits);
+            sticky |= d != 0;
+        }
+    }
+    if sticky {
+        significand |= 1;
+    }
+    // Rust's integer-to-float `as` rounds to nearest, ties to even.
+    let rounded = significand as f64;
+    match exponent {
+        0 => rounded,
+        // `significand` holds 121+ bits here, so 2^1024 more overflows.
+        e if e > 1023 => f64::INFINITY,
+        // An exact power of two; the product is exact or overflows.
+        e => rounded * f64::from_bits((1023 + e) << 52),
+    }
 }
 
 /// StringToNumber (ECMA-262 §7.1.4.1.1): NaN unless the whole string,
@@ -209,22 +257,11 @@ pub fn string_to_number(text: &str) -> f64 {
     if t.is_empty() {
         return 0.0;
     }
-    let radix = |p: &str, r: u32| -> f64 {
-        if p.is_empty() || !p.chars().all(|c| c.is_digit(r)) {
-            return f64::NAN;
-        }
-        // Exact for anything that fits in 53 bits; beyond, accumulate in
-        // f64 (round-to-nearest per digit is close; exactness for huge
-        // non-decimal literals is a Phase 2 item).
-        p.chars().fold(0.0, |acc, c| {
-            acc * f64::from(r) + f64::from(c.to_digit(r).unwrap())
-        })
-    };
     let lower = t.get(..2).map(str::to_ascii_lowercase);
     match lower.as_deref() {
-        Some("0x") => return radix(&t[2..], 16),
-        Some("0o") => return radix(&t[2..], 8),
-        Some("0b") => return radix(&t[2..], 2),
+        Some("0x") => return non_decimal_to_number(&t[2..], 16),
+        Some("0o") => return non_decimal_to_number(&t[2..], 8),
+        Some("0b") => return non_decimal_to_number(&t[2..], 2),
         _ => {}
     }
     let (sign, body) = match t.as_bytes()[0] {
@@ -347,6 +384,79 @@ mod tests {
             assert!(string_to_number(s).is_nan(), "{s:?}");
         }
         assert!(string_to_number("-0").is_sign_negative());
+    }
+
+    #[test]
+    fn only_spec_whitespace_is_trimmed() {
+        // Category Zs and the listed code points are trimmed.
+        for s in [
+            "\u{1680}1",
+            "1\u{2000}",
+            "\u{200a}1\u{202f}",
+            "\u{205f}1\u{3000}",
+        ] {
+            assert_eq!(string_to_number(s), 1.0, "{s:?}");
+        }
+        // U+0085 (NEL) is Rust whitespace but not JavaScript whitespace;
+        // U+180E stopped being Zs in Unicode 6.3; U+200B isn't Zs.
+        for s in ["\u{85}", "1\u{85}", "\u{180e}1", "\u{200b}1"] {
+            assert!(string_to_number(s).is_nan(), "{s:?}");
+        }
+        assert!(!is_js_whitespace('\u{85}'));
+    }
+
+    #[test]
+    fn non_decimal_literals_round_once() {
+        // 2^57 + 0xf1-ish values: per-digit rounding drifted on these.
+        let n = 0x1ff_ffff_ffff_fff1_u64;
+        assert_eq!(string_to_number("0x1fffffffffffff1"), n as f64);
+        assert_eq!(
+            string_to_number("0x1fffffffffffff1"),
+            144_115_188_075_855_860.0
+        );
+        // 2^53 + 1 is a tie and goes to the even 2^53; 2^53 + 3 goes up.
+        assert_eq!(string_to_number("0x20000000000001"), 2f64.powi(53));
+        assert_eq!(string_to_number("0x20000000000003"), 2f64.powi(53) + 4.0);
+        // The same tie with a nonzero digit far past the u128 window: up.
+        let far = format!("0x20000000000001{}1", "0".repeat(40));
+        assert_eq!(
+            string_to_number(&far),
+            (2f64.powi(53) + 2.0) * 2f64.powi(164)
+        );
+        // Exact powers of two, binary and octal, and overflow.
+        assert_eq!(
+            string_to_number(&format!("0x1{}", "0".repeat(255))),
+            2f64.powi(1020)
+        );
+        assert_eq!(
+            string_to_number(&format!("0b1{}", "0".repeat(1023))),
+            2f64.powi(1023)
+        );
+        assert_eq!(
+            string_to_number(&format!("0o1{}", "0".repeat(341))),
+            2f64.powi(1023)
+        );
+        assert_eq!(
+            string_to_number(&format!("0b1{}", "0".repeat(1024))),
+            f64::INFINITY
+        );
+        assert_eq!(
+            string_to_number(&format!("0x{}", "f".repeat(256))),
+            f64::INFINITY
+        );
+        // 2^1024 - 1 rounds up past the largest finite value: Infinity.
+        assert_eq!(
+            string_to_number(&format!("0b{}", "1".repeat(1024))),
+            f64::INFINITY
+        );
+        assert_eq!(
+            string_to_number(&format!("0b{}{}", "1".repeat(53), "0".repeat(971))),
+            f64::MAX
+        );
+        assert_eq!(
+            string_to_number("0x000000000000000000000000000000000000001"),
+            1.0
+        );
     }
 
     #[test]
