@@ -42,6 +42,8 @@ enum Dest<'b, 'a> {
     Binding(&'b BindingPattern<'a>, BindKind),
     /// An identifier assignment target, its reference resolved.
     Name(Target, &'b IdentifierReference<'a>),
+    /// A parenthesized identifier target: no NamedEvaluation.
+    Unnamed(Target),
     /// A property assignment target, its object and key evaluated.
     Property(PropRef),
     /// A nested assignment pattern.
@@ -171,11 +173,26 @@ impl Gen<'_> {
         }
     }
 
+    /// [`Gen::assign_dest`] for a target with a default: a parenthesized
+    /// identifier (`(a) = f`) is not an IdentifierRef, so NamedEvaluation
+    /// doesn't name the default (oxc drops the parentheses: the target
+    /// then starts after the element).
+    fn assign_dest_named<'b, 'a>(
+        &mut self,
+        d: &'b AssignmentTargetWithDefault<'a>,
+    ) -> CResult<Dest<'b, 'a>> {
+        let dest = self.assign_dest(&d.binding)?;
+        Ok(match dest {
+            Dest::Name(t, id) if id.span.start != d.span.start => Dest::Unnamed(t),
+            other => other,
+        })
+    }
+
     /// Stores `v` (a temporary) in `dest` and releases what it holds.
     fn store_dest(&mut self, dest: Dest<'_, '_>, v: Reg) -> CResult<()> {
         match dest {
             Dest::Binding(p, kind) => self.bind_pattern(p, v, kind),
-            Dest::Name(t, _) => self.store_reg(t, v),
+            Dest::Name(t, _) | Dest::Unnamed(t) => self.store_reg(t, v),
             Dest::Property(r) => {
                 self.set_prop(&r, v)?;
                 self.release_ref(r);
@@ -191,7 +208,7 @@ impl Gen<'_> {
         match dest {
             Dest::Binding(p, _) => binding_name(p),
             Dest::Name(_, id) => Some(id.name.as_str()),
-            Dest::Property(_) | Dest::Pattern(_) => None,
+            Dest::Unnamed(_) | Dest::Property(_) | Dest::Pattern(_) => None,
         }
     }
 
@@ -233,7 +250,7 @@ impl Gen<'_> {
                 }
                 Element::Binding(p) => (Dest::Binding(p, kind), None),
                 Element::Assign(AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d)) => {
-                    (self.assign_dest(&d.binding)?, Some(&d.init))
+                    (self.assign_dest_named(d)?, Some(&d.init))
                 }
                 Element::Assign(t) => {
                     let t = t.as_assignment_target().expect("not a default");
@@ -353,13 +370,15 @@ impl Gen<'_> {
                 }
                 AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
                     let key = self.pattern_key(&p.name, p.computed, excluded)?;
-                    let (target, init) = match &p.binding {
+                    let (dest, init) = match &p.binding {
                         AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => {
-                            (&d.binding, Some(&d.init))
+                            (self.assign_dest_named(d)?, Some(&d.init))
                         }
-                        t => (t.as_assignment_target().expect("not a default"), None),
+                        t => (
+                            self.assign_dest(t.as_assignment_target().expect("not a default"))?,
+                            None,
+                        ),
                     };
-                    let dest = self.assign_dest(target)?;
                     let val = self.temp()?;
                     self.get_pattern_key(val, v, &key)?;
                     if let Some(init) = init {

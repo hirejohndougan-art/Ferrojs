@@ -40,10 +40,25 @@ impl Interp<'_, '_> {
         r
     }
 
-    /// ToPropertyKey(`v`) (§7.1.19) as a value: a string or a symbol.
+    /// ToPropertyKey(`v`) (§7.1.19) as a value: a symbol, a non-negative
+    /// int32 (an index), or a string. Nothing is interned: a computed key
+    /// that is only looked up must not become an atom.
     pub(crate) fn property_key_of(&mut self, v: Value) -> Completion {
+        if v.as_int32().is_some_and(|i| i >= 0) || v.is_string() {
+            return Ok(v);
+        }
         let mark = self.temps_mark();
-        let r = props::to_property_key(self, v).and_then(|k| props::key_value(self, k));
+        let r = (|| {
+            // Step 1. Let key be ? ToPrimitive(argument, string).
+            let key = props::to_primitive(self, v, props::Hint::String)?;
+            // Step 2. If key is a Symbol, return key.
+            if crate::symbol::of_value(self.s.nogc(), key).is_some() || key.is_string() {
+                return Ok(key);
+            }
+            // Step 3. Return ! ToString(key).
+            let units = props::to_string(self, key)?;
+            self.make_string(&units)
+        })();
         self.pop_temps(mark);
         r
     }
@@ -81,7 +96,11 @@ impl Interp<'_, '_> {
         let count = super::iterator::length_of_array_like(self, excluded)?;
         for i in 0..count as u32 {
             let k = self.get_index(excluded, i)?;
-            skip.push(props::to_property_key(self, k)?);
+            // A string no atom exists for is no object's key: nothing to
+            // skip (and nothing interned).
+            if let Some(k) = props::to_lookup_key(self, k)?.key {
+                skip.push(k);
+            }
         }
         // Step 3. Let keys be ? from.[[OwnPropertyKeys]]().
         let keys = props::own_property_keys(self, src);

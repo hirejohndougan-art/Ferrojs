@@ -35,8 +35,10 @@ pub(crate) struct IteratorIntrinsics {
     pub(crate) array_values: Global<Object>,
     /// %ArrayIteratorPrototype%.next.
     pub(crate) array_iterator_next: Global<Object>,
-    /// The `next` atom.
+    /// The `next`, `done` and `value` atoms.
     pub(crate) next_atom: Global<crate::JsString>,
+    pub(crate) done_atom: Global<crate::JsString>,
+    pub(crate) value_atom: Global<crate::JsString>,
 }
 
 /// The kinds of array iterator (the header's kind bits).
@@ -132,17 +134,22 @@ pub(crate) fn make_intrinsics(
         Key::Symbol(iterator),
         |n| method(n, &values),
     )?;
-    let next_atom = {
-        let a = crate::string::atom(s, tables, "next")
+    let mut atom = |s: &mut Scope<'_>, text: &str| -> Result<Global<crate::JsString>, ()> {
+        let a = crate::string::atom(s, tables, text)
             .map_err(|_| ())?
             .bind(s.nogc());
-        s.nogc().global(a)
+        Ok(s.nogc().global(a))
     };
+    let next_atom = atom(s, "next")?;
+    let done_atom = atom(s, "done")?;
+    let value_atom = atom(s, "value")?;
     Ok(IteratorIntrinsics {
         array_iterator_prototype,
         array_values: values,
         array_iterator_next: next,
         next_atom,
+        done_atom,
+        value_atom,
     })
 }
 
@@ -369,6 +376,29 @@ fn to_number(it: &mut Interp<'_, '_>, v: Value) -> Result<f64, Thrown> {
     }
 }
 
+/// The atoms iteration reads on every step.
+#[derive(Clone, Copy)]
+enum Cached {
+    Next,
+    Done,
+    Value,
+}
+
+/// The cached atom `c`, as a key's offset.
+fn cached_atom(it: &Interp<'_, '_>, c: Cached) -> u32 {
+    let iters = it
+        .intrinsics
+        .iterators
+        .as_ref()
+        .expect("made with the intrinsics");
+    let g = match c {
+        Cached::Next => &iters.next_atom,
+        Cached::Done => &iters.done_atom,
+        Cached::Value => &iters.value_atom,
+    };
+    g.get(it.s.nogc()).offset()
+}
+
 /// CreateIterResultObject(`value`, `done`) (§7.4.14). `value` must be
 /// reachable.
 fn create_iter_result(it: &mut Interp<'_, '_>, value: Value, done: bool) -> Completion {
@@ -379,10 +409,10 @@ fn create_iter_result(it: &mut Interp<'_, '_>, value: Value, done: bool) -> Comp
     let obj = props::new_object(it, proto)?;
     props::keep(it, obj)?;
     // Step 2. ! CreateDataPropertyOrThrow(obj, "value", value).
-    let k = PropKey::Name(props::atom(it, "value")?);
+    let k = PropKey::Name(cached_atom(it, Cached::Value));
     props::create_data_property_or_throw(it, obj, k, value)?;
     // Step 3. ! CreateDataPropertyOrThrow(obj, "done", done).
-    let k = PropKey::Name(props::atom(it, "done")?);
+    let k = PropKey::Name(cached_atom(it, Cached::Done));
     props::create_data_property_or_throw(it, obj, k, Value::from_bool(done))?;
     // Step 4. Return obj.
     Ok(obj)
@@ -452,7 +482,7 @@ impl Interp<'_, '_> {
         }
         props::keep(self, iterator)?;
         // Step 3. Let nextMethod be ? Get(iterator, "next").
-        let next = PropKey::Name(props::atom(self, "next")?);
+        let next = PropKey::Name(cached_atom(self, Cached::Next));
         let next = props::get(self, iterator, next, iterator)?;
         // Steps 4-5. The Iterator Record.
         Ok((iterator, next))
@@ -503,7 +533,7 @@ impl Interp<'_, '_> {
         }
         props::keep(self, result)?;
         // IteratorComplete: ToBoolean(? Get(iterResult, "done")).
-        let k = PropKey::Name(props::atom(self, "done")?);
+        let k = PropKey::Name(cached_atom(self, Cached::Done));
         let done = props::get(self, result, k, result)?;
         if props::to_boolean(self, done) {
             return Ok(None);
@@ -512,7 +542,7 @@ impl Interp<'_, '_> {
             return Ok(Some(Value::UNDEFINED));
         }
         // IteratorValue: ? Get(iterResult, "value").
-        let k = PropKey::Name(props::atom(self, "value")?);
+        let k = PropKey::Name(cached_atom(self, Cached::Value));
         props::get(self, result, k, result).map(Some)
     }
 

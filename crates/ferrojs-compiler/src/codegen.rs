@@ -2217,9 +2217,16 @@ impl<'s> Gen<'s> {
         }
         if let Some(p) = pattern {
             for id in bound_identifiers(p) {
-                let home = self.scoping.symbol_scope_id(symbol_of(id));
+                let sym = symbol_of(id);
+                let home = self.scoping.symbol_scope_id(sym);
                 if home != body_scope && home != catch_scope {
                     return unsupported("a catch parameter in an unexpected scope", c.span);
+                }
+                // A name a default reads before it is bound: in its TDZ.
+                if self.needs_tdz.contains(&sym) {
+                    if let Some(&r) = self.locals.get(&sym) {
+                        self.asm.load_uninitialized(r);
+                    }
                 }
             }
             self.bind_pattern(p, exception, BindKind::Init)?;
@@ -3530,6 +3537,13 @@ impl<'a> Visit<'a> for UseOrder<'_> {
             let e = self.first_use.entry(sym).or_insert(it.span.start);
             *e = (*e).min(it.span.start);
         }
+    }
+
+    fn visit_catch_parameter(&mut self, it: &CatchParameter<'a>) {
+        for id in bound_identifiers(&it.pattern) {
+            self.decl_end.insert(symbol_of(id), it.span.end);
+        }
+        walk::walk_catch_parameter(self, it);
     }
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
