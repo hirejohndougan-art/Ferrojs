@@ -37,7 +37,9 @@ use ferrojs_core::{AllocError, Gc, NoGc, Unbound};
 use ferrojs_value::Value;
 
 use crate::object::{self, Descriptor, Object};
-use crate::shape::Attrs;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::shape::{self, Attrs};
 use crate::{CellKind, RootedValue, Tables};
 
 /// Type marker for elements cells.
@@ -158,8 +160,16 @@ fn entry_attrs(nogc: NoGc<'_>, e: Gc<'_, Elements>, i: u32) -> Attrs {
     a
 }
 
+/// Whether a non-writable element has ever been made, in any engine of
+/// this process: until then no prototype can hold one, and [`set`] skips
+/// looking (a hint that only ever turns on, D-071).
+static NON_WRITABLE_MADE: AtomicBool = AtomicBool::new(false);
+
 /// The attribute word for `attrs` (a data property's).
 fn attr_word(attrs: Attrs) -> u32 {
+    if !attrs.contains(Attrs::WRITABLE) {
+        NON_WRITABLE_MADE.store(true, Ordering::Relaxed);
+    }
     let mut not = 0;
     for (bit, attr) in [
         (NOT_WRITABLE, Attrs::WRITABLE),
@@ -251,24 +261,46 @@ pub fn set(
     }
     let nogc = s.nogc();
     let obj = o.get(nogc);
+    // Fast path: an existing element of a dense store (always plain).
+    if let Some(e) = store(nogc, obj) {
+        if !is_sparse(nogc, e) && index < cap_of(nogc, e) {
+            let at = DATA + 8 * index;
+            if nogc.read_u64(e, at) != hole() {
+                let (bits, referent) = value.resolve(nogc);
+                nogc.write_value_bits(e, at, bits, referent);
+                return Ok(true);
+            }
+        }
+    }
     match get_own_property(nogc, obj, index) {
         Some((_, attrs)) if !attrs.contains(Attrs::WRITABLE) => return Ok(false),
         Some(_) => {}
         None => {
+            let sh = object::shape(nogc, obj);
+            if !shape::is_extensible(nogc, sh) {
+                return Ok(false);
+            }
             // OrdinarySetWithOwnDescriptor step 2: an inherited
-            // non-writable element decides.
-            let mut proto = object::prototype(nogc, obj);
+            // non-writable element decides. Only a sparse store can hold
+            // one, so dense and empty stores are passed over, and none
+            // can exist before the first non-writable element is made.
+            let mut proto = if NON_WRITABLE_MADE.load(Ordering::Relaxed) {
+                shape::prototype(nogc, sh)
+            } else {
+                None
+            };
             while let Some(p) = proto {
-                if let Some((_, attrs)) = get_own_property(nogc, p, index) {
-                    if !attrs.contains(Attrs::WRITABLE) {
-                        return Ok(false);
+                if store(nogc, p).is_some_and(|e| is_sparse(nogc, e)) {
+                    if let Some((_, attrs)) = get_own_property(nogc, p, index) {
+                        if !attrs.contains(Attrs::WRITABLE) {
+                            return Ok(false);
+                        }
+                        break;
                     }
+                } else if get_own(nogc, p, index).is_some() {
                     break;
                 }
                 proto = object::prototype(nogc, p);
-            }
-            if !object::is_extensible(nogc, obj) {
-                return Ok(false);
             }
             if is_array(nogc, obj) && index >= length(nogc, obj) && !length_writable(nogc, obj) {
                 return Ok(false);
@@ -437,6 +469,7 @@ pub fn set_integrity(
     let nogc = s.nogc();
     let e = store(nogc, o.get(nogc)).expect("a sparse store");
     let extra = if freeze {
+        NON_WRITABLE_MADE.store(true, Ordering::Relaxed);
         NOT_WRITABLE | NOT_CONFIGURABLE
     } else {
         NOT_CONFIGURABLE
@@ -512,13 +545,26 @@ fn regrow(
     let fresh = fresh.bind(nogc);
     let obj = o.get(nogc);
     if let Some(old) = store(nogc, obj) {
-        let entries: Vec<(u32, u64, u32)> = keys(nogc, obj)
-            .into_iter()
-            .map(|i| {
-                let (v, attrs) = get_own_property(nogc, obj, i).expect("a key");
-                (i, v.to_bits(), attr_word(attrs))
-            })
-            .collect();
+        // Raw copies of the old entries: index, bits, attribute word.
+        let entries: Vec<(u32, u64, u32)> = if is_sparse(nogc, old) {
+            (0..nogc.read_u32(old, COUNT))
+                .map(|i| {
+                    let at = DATA + ENTRY * i;
+                    (
+                        nogc.read_u32(old, at),
+                        nogc.read_u64(old, at + 8),
+                        nogc.read_u32(old, at + 4),
+                    )
+                })
+                .collect()
+        } else {
+            (0..cap_of(nogc, old))
+                .filter_map(|i| {
+                    let bits = nogc.read_u64(old, DATA + 8 * i);
+                    (bits != hole()).then_some((i, bits, 0))
+                })
+                .collect()
+        };
         debug_assert!(
             sparse || entries.iter().all(|e| e.2 == 0),
             "only plain elements go dense"

@@ -1783,3 +1783,91 @@ planning document and gets logged here as each is implemented.
   the end, wasting Actions minutes on the private repo, D-026); a
   `timeout-minutes` or retry for the macOS job (runner capacity is
   GitHub's side; re-running is enough).
+
+## D-070 Built-ins call script code through nested entry frames
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.13a (lane A,
+  held for John's merge).
+- **Choice:** a built-in calls a function with `Interp::call_value`: a
+  closure runs in a new entry frame (no caller) pushed above everything
+  on the frame stack, by a nested run of the dispatch loop that returns
+  when that frame returns or throws; a built-in or host function runs
+  directly. Values a built-in still needs after a call or an allocation
+  are kept reachable as temporaries pushed on the frame stack
+  (`push_temp`, `props::keep`); `builtins::call` drops each built-in's
+  temporaries when it returns. At most 400 such calls nest (each nests
+  the dispatch loop on the Rust stack); deeper is a `RangeError`, like a
+  full frame stack. Built-in-to-built-in calls count too, so a
+  `toString` that is `toLocaleString` ends in a `RangeError`, not a
+  native stack overflow. The code is the same text as lane 1.14's
+  (D-111 on `hold/1.14`), so whichever lane merges first carries it and
+  the other merges without a design conflict.
+  With it, OrdinaryToPrimitive, ToPropertyKey and ToString of objects,
+  getters and setters in built-ins, and InstallErrorCause's getter work;
+  `Error.prototype.toString` no longer needs its own recursion limit.
+  This task adds `Object` (constructor, 20 functions) and
+  `Object.prototype`'s six methods, the abstract operations in
+  `builtins/props.rs` (property keys as indices or atoms,
+  \[\[GetOwnProperty\]\], \[\[DefineOwnProperty\]\] with an array's
+  `length`, OrdinarySet, To/FromPropertyDescriptor, ...), and
+  `Intrinsics::array_prototype` (same text as lane 1.12b's).
+- **Why:** many built-ins need to call script code (1.13b, 1.13d,
+  1.13g, 1.14); a nested loop keeps the interpreter as it is, and frame
+  stack temporaries reuse the collector's existing root.
+- **Rejected:** continuation-style built-ins that return to the
+  dispatch loop for each call (every built-in becomes a state machine);
+  rooting through `Scope` handles across calls (a nested run borrows the
+  scope mutably).
+- **Known gaps:** ToObject of booleans, numbers and strings fails
+  cleanly until wrappers exist (1.13d), except where no wrapper can be
+  observed (`Object.assign` sources, `Object.defineProperties`'s
+  argument, `Object.prototype.toString`'s tag); `@@toPrimitive` and
+  `@@toStringTag` wait for symbols (1.13c); arrays and functions fail
+  cleanly in OrdinaryToPrimitive while `Array.prototype.toString` and
+  `Function.prototype.toString` are missing (they would otherwise reach
+  `Object.prototype.toString`); the Annex B members of
+  `Object.prototype` (`__proto__`, `__defineGetter__`, ...) and
+  `Object.fromEntries` / `Object.groupBy` (iterators) are not there.
+
+## D-071 Element attributes in sparse entries; new prototypes through dictionary mode
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.13a.
+- **Choice:** an element with attributes other than writable,
+  enumerable and configurable turns its store sparse; each sparse entry
+  keeps the attributes it lacks in its spare 32-bit word (0 is plain),
+  so dense stores stay plain and unchanged. `elements::define_property`
+  validates data descriptors (ValidateAndApplyPropertyDescriptor),
+  `set_integrity` seals or freezes every element, `set` and `delete`
+  honour the attributes, and `set_length` follows ArraySetLength (stops
+  above a non-configurable element; a `LENGTH_READONLY` header flag for
+  a non-writable `length`, kept when the store is replaced). Accessor
+  elements don't exist yet: defining one fails cleanly. `set` checks
+  inherited non-writable elements (OrdinarySetWithOwnDescriptor) only
+  once any non-writable element has been made in the process (a hint
+  that only turns on), which keeps appends as fast as before.
+  `object::set_prototype` moves the object to dictionary mode and writes
+  the prototype into its own shape; `Object.create` makes objects with
+  their prototype directly.
+- **Why:** freeze, seal and `defineProperty` on indices are common;
+  per-entry attributes need no new cell kind and no change to the dense
+  fast paths. Prototype changes are rare, and dictionary shapes are
+  already per object.
+- **Rejected:** an attribute byte per dense slot (cost on every dense
+  read and write for a rare case); store-wide sealed/frozen flags on
+  dense stores (a second representation to keep in step; may come back
+  if frozen arrays turn out to be hot, since sparse lookup is linear,
+  D-040); a shape transition per prototype change (shape trees keyed by
+  prototype would grow without bound).
+
+## D-072 Benchmark baseline for a populated Object.prototype; fuzz heap of 16 chunks
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.13a.
+- **Choice:** baseline rewritten. Adding a named property now scans
+  `Object.prototype`'s seven properties for an inherited setter or
+  read-only property, where it was empty: `scaling/many_props_*`
+  +4.7–5.1%. `scaling/index_grow_*` +3.1% (the extensibility check reads
+  the shape once more, then the hint load). `interp/properties` −1.7%,
+  the rest within 0.8%. Every real script has these properties, so this
+  is the honest cost (as in D-064). The `run_script` fuzz target's heap
+  goes from 8 to 16 chunks (4 MiB): the new intrinsics take three more
+  size-class chunks, and engine setup no longer fit in 2 MiB.
+- **Rejected:** a key table for `Object.prototype`'s shape below
+  `TABLE_MIN` (D-064 found hashed lookups slower than short scans);
+  leaving `Object.prototype` empty until a cache exists.

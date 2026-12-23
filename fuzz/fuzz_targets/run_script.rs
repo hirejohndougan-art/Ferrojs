@@ -35,7 +35,9 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let mut engine = Engine::with_options(Options {
-        heap_size: 8 * 256 * 1024,
+        // 16 chunks: the built-ins (1.13a on) need more than 8 to start;
+        // the heap stays small enough for scripts to run out of it.
+        heap_size: 16 * 256 * 1024,
         stack_slots: 1 << 14,
         gc_stress: false,
     })
