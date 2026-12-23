@@ -2605,11 +2605,14 @@ impl<'s> Gen<'s> {
     /// `"undefined"` for an undeclared name instead of throwing.
     fn type_of(&mut self, e: &Expression<'_>, dst: Reg) -> CResult<()> {
         if let Expression::Identifier(id) = e.without_parentheses() {
-            let global = match self
-                .arguments_owner(id)
-                .map_or_else(|| self.resolve_use(id), |_| Ok(None))?
-            {
-                None if self.arguments_owner(id).is_some() => None,
+            let is_arguments = self.arguments_owner(id).is_some();
+            let sym = if is_arguments {
+                None
+            } else {
+                self.resolve_use(id)?
+            };
+            let global = match sym {
+                None if is_arguments => None,
                 None => match id.name.as_str() {
                     // Always defined (see `expr_to`).
                     "undefined" | "NaN" | "Infinity" => None,

@@ -162,10 +162,7 @@ pub(crate) fn describe(k: ErrorKind) -> (ErrorType, &'static str) {
             ErrorType::Type,
             "the right side of 'instanceof' is not callable or has no object prototype",
         ),
-        ErrorKind::RestrictedProperty => (
-            ErrorType::Type,
-            "'callee' can't be used on this arguments object",
-        ),
+        ErrorKind::RestrictedProperty => (ErrorType::Type, "this property can't be accessed here"),
     }
 }
 
