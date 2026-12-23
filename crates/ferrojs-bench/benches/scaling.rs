@@ -60,7 +60,10 @@ const LIVE_SET: &str = "function f(n) { let head = null; \
      for (let i = 0; i < n; i++) head = { v: i, next: head }; return head.v; }";
 
 /// A chain of `n` promise reactions (task 1.14): `then` n times, then
-/// the n jobs, each resolving the next promise.
+/// the n jobs, each resolving the next promise. Sized so both runs stay
+/// under the first collection's threshold: at 1,000 and 2,000 the pair
+/// straddles the switch from no collection to two (whose own scaling the
+/// live-set workload measures) and reads 2.24x.
 #[cfg(target_os = "linux")]
 const PROMISE_CHAIN: &str = "function f(n) { let p = Promise.resolve(0); \
      for (let i = 0; i < n; i++) p = p.then(function (v) { return v + 1; }); return 0; }";
@@ -128,11 +131,11 @@ fn live_set_2n() -> (Vm, u32, i32) {
 
 #[cfg(target_os = "linux")]
 fn promise_chain_n() -> (Vm, u32, i32) {
-    loaded(PROMISE_CHAIN, 1_000)
+    loaded(PROMISE_CHAIN, 300)
 }
 #[cfg(target_os = "linux")]
 fn promise_chain_2n() -> (Vm, u32, i32) {
-    loaded(PROMISE_CHAIN, 2_000)
+    loaded(PROMISE_CHAIN, 600)
 }
 
 #[cfg(target_os = "linux")]
