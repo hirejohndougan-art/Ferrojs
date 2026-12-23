@@ -1783,3 +1783,23 @@ planning document and gets logged here as each is implemented.
   the end, wasting Actions minutes on the private repo, D-026); a
   `timeout-minutes` or retry for the macOS job (runner capacity is
   GitHub's side; re-running is enough).
+
+## D-128 NamedEvaluation for identifier assignments and parameter defaults
+- **Status:** Accepted (autopilot, 2026-12-23; side task on
+  `hold/side-function-names`, held under the merge hold)
+- **Context:** `x = function () {}`, `x ||= () => {}` (also `&&=`, `??=`)
+  and `function f(g = function () {})` left the function's `name` empty;
+  the spec names it after the binding (13.15.2 steps 1.c and 5,
+  15.1.x SingleNameBinding). Object literal keys already did this
+  (`property_value`). Task 1.12e names variable declarations, 1.12c
+  destructuring defaults; no lane covers the two cases here.
+- **Decision:** reuse `property_value` (now also behind
+  `named_expr_to`) for the right side of an identifier assignment and
+  for a simple parameter's default. A parenthesized target (`(x) = …`)
+  is not an IdentifierRef: oxc drops the parentheses, so the target is
+  recognised as parenthesized when the assignment starts before its
+  identifier (the same test 1.12c uses for pattern defaults).
+- **Left:** functions under computed object keys still get `""` (needs
+  SetFunctionName at run time); class expressions come with 1.12e.
+- **Rejected:** a run-time SetFunctionName op for every assignment (an
+  extra op on a hot path where the name is known at compile time).
