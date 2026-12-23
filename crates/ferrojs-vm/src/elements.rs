@@ -267,6 +267,43 @@ pub fn get(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> Value {
     Value::UNDEFINED
 }
 
+/// The smallest own index in `from..to`, if any (task 1.13g): a dense
+/// store looks at no slot past `to` or its capacity, a sparse one at
+/// each entry once.
+pub fn next_index(nogc: NoGc<'_>, o: Gc<'_, Object>, from: u32, to: u32) -> Option<u32> {
+    let e = store(nogc, o)?;
+    if is_sparse(nogc, e) {
+        (0..nogc.read_u32(e, COUNT))
+            .filter(|&i| nogc.read_u64(e, DATA + ENTRY * i + 8) != hole())
+            .map(|i| nogc.read_u32(e, DATA + ENTRY * i))
+            .filter(|&k| k >= from && k < to)
+            .min()
+    } else {
+        (from..to.min(cap_of(nogc, e))).find(|&i| nogc.read_u64(e, DATA + 8 * i) != hole())
+    }
+}
+
+/// The largest own index in `from..=upto`, if any (task 1.13g; the
+/// mirror of [`next_index`]).
+pub fn prev_index(nogc: NoGc<'_>, o: Gc<'_, Object>, from: u32, upto: u32) -> Option<u32> {
+    let e = store(nogc, o)?;
+    if is_sparse(nogc, e) {
+        (0..nogc.read_u32(e, COUNT))
+            .filter(|&i| nogc.read_u64(e, DATA + ENTRY * i + 8) != hole())
+            .map(|i| nogc.read_u32(e, DATA + ENTRY * i))
+            .filter(|&k| k >= from && k <= upto)
+            .max()
+    } else {
+        let cap = cap_of(nogc, e);
+        if cap == 0 || from >= cap {
+            return None;
+        }
+        (from..=upto.min(cap - 1))
+            .rev()
+            .find(|&i| nogc.read_u64(e, DATA + 8 * i) != hole())
+    }
+}
+
 fn sparse_find(nogc: NoGc<'_>, e: Gc<'_, Elements>, index: u32) -> Option<u32> {
     let count = nogc.read_u32(e, COUNT);
     (0..count).find(|&i| nogc.read_u32(e, DATA + ENTRY * i) == index)

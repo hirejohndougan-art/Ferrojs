@@ -13,6 +13,8 @@
 //! abstract operations they share are in [`props`].
 
 mod array;
+mod array_iter;
+mod array_sort;
 mod error;
 mod function;
 mod objects;
@@ -100,9 +102,21 @@ pub(crate) enum Builtin {
     ArrayProtoSplice,
     ArrayProtoToString,
     ArrayProtoUnshift,
+    ArrayProtoEvery,
+    ArrayProtoFilter,
+    ArrayProtoFind,
+    ArrayProtoFindIndex,
+    ArrayProtoFindLast,
+    ArrayProtoFindLastIndex,
+    ArrayProtoForEach,
+    ArrayProtoMap,
+    ArrayProtoReduce,
+    ArrayProtoReduceRight,
+    ArrayProtoSome,
+    ArrayProtoSort,
 }
 
-const BUILTINS: [Builtin; 58] = [
+const BUILTINS: [Builtin; 70] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -161,6 +175,18 @@ const BUILTINS: [Builtin; 58] = [
     Builtin::ArrayProtoSplice,
     Builtin::ArrayProtoToString,
     Builtin::ArrayProtoUnshift,
+    Builtin::ArrayProtoEvery,
+    Builtin::ArrayProtoFilter,
+    Builtin::ArrayProtoFind,
+    Builtin::ArrayProtoFindIndex,
+    Builtin::ArrayProtoFindLast,
+    Builtin::ArrayProtoFindLastIndex,
+    Builtin::ArrayProtoForEach,
+    Builtin::ArrayProtoMap,
+    Builtin::ArrayProtoReduce,
+    Builtin::ArrayProtoReduceRight,
+    Builtin::ArrayProtoSome,
+    Builtin::ArrayProtoSort,
 ];
 
 impl Builtin {
@@ -273,8 +299,8 @@ impl Builtin {
         (Builtin::ArrayOf, "of", 0),
     ];
 
-    /// `Array.prototype`'s methods so far (§23.1.3; the rest are 1.13g).
-    const ARRAY_PROTOTYPE_FUNCTIONS: [(Builtin, &'static str, u32); 15] = [
+    /// `Array.prototype`'s methods so far (§23.1.3; 1.13f and 1.13g).
+    const ARRAY_PROTOTYPE_FUNCTIONS: [(Builtin, &'static str, u32); 27] = [
         (Builtin::ArrayProtoAt, "at", 1),
         (Builtin::ArrayProtoConcat, "concat", 1),
         (Builtin::ArrayProtoFill, "fill", 1),
@@ -290,11 +316,23 @@ impl Builtin {
         (Builtin::ArrayProtoSplice, "splice", 2),
         (Builtin::ArrayProtoToString, "toString", 0),
         (Builtin::ArrayProtoUnshift, "unshift", 1),
+        (Builtin::ArrayProtoEvery, "every", 1),
+        (Builtin::ArrayProtoFilter, "filter", 1),
+        (Builtin::ArrayProtoFind, "find", 1),
+        (Builtin::ArrayProtoFindIndex, "findIndex", 1),
+        (Builtin::ArrayProtoFindLast, "findLast", 1),
+        (Builtin::ArrayProtoFindLastIndex, "findLastIndex", 1),
+        (Builtin::ArrayProtoForEach, "forEach", 1),
+        (Builtin::ArrayProtoMap, "map", 1),
+        (Builtin::ArrayProtoReduce, "reduce", 1),
+        (Builtin::ArrayProtoReduceRight, "reduceRight", 1),
+        (Builtin::ArrayProtoSome, "some", 1),
+        (Builtin::ArrayProtoSort, "sort", 1),
     ];
 
     /// Whether it is `Array` or one of its functions (module [`array`]).
     fn is_array_builtin(self) -> bool {
-        (Builtin::Array as u32..=Builtin::ArrayProtoUnshift as u32).contains(&(self as u32))
+        (Builtin::Array as u32..=Builtin::ArrayProtoSort as u32).contains(&(self as u32))
     }
 }
 
@@ -398,6 +436,15 @@ pub(crate) fn call(
 ) -> Completion {
     // Temporaries the built-in pushes (props::keep) end with it.
     let mark = it.temps_mark();
+    // The callee, `this` and the arguments stay reachable while the
+    // built-in runs: they may come from a bound function or an `apply`
+    // list that script code it calls can change (D-081).
+    for &v in [callee, this].iter().chain(args) {
+        if let Err(e) = props::keep(it, v) {
+            it.pop_temps(mark);
+            return Err(e);
+        }
+    }
     let result = match b {
         Builtin::ErrorToString => error::to_string(it, this),
         Builtin::String => string::call(it, args, new_target),

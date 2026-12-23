@@ -38,7 +38,7 @@ use crate::{elements, object, CellKind, JsString, Object};
 const MAX_LENGTH: f64 = 9_007_199_254_740_991.0;
 /// One past the largest element key: indices from here on are
 /// ordinary string keys.
-const NAME_KEYS_FROM: f64 = elements::MAX_INDEX as f64 + 1.0;
+pub(super) const NAME_KEYS_FROM: f64 = elements::MAX_INDEX as f64 + 1.0;
 /// Steps of a long loop between interrupt checks (D-007).
 const INTERRUPT_EVERY: u64 = 1024;
 
@@ -71,7 +71,8 @@ pub(super) fn call(
         Builtin::ArrayProtoSplice => splice(it, this, args),
         Builtin::ArrayProtoToString => to_string(it, this),
         Builtin::ArrayProtoUnshift => unshift(it, this, args),
-        _ => unreachable!("not an Array built-in"),
+        Builtin::ArrayProtoSort => super::array_sort::sort(it, this, arg(0)),
+        _ => super::array_iter::call(it, b, this, args),
     }
 }
 
@@ -84,7 +85,7 @@ fn is_array(it: &Interp<'_, '_>, v: Value) -> bool {
 }
 
 /// ToNumber(`v`) (§7.1.4) without symbols (1.13c).
-fn to_number(it: &mut Interp<'_, '_>, v: Value) -> Result<f64, Thrown> {
+pub(super) fn to_number(it: &mut Interp<'_, '_>, v: Value) -> Result<f64, Thrown> {
     // Step 8 first: an object goes through ToPrimitive(number).
     let v = props::to_primitive(it, v, Hint::Number)?;
     match v.kind() {
@@ -127,7 +128,7 @@ fn to_length(it: &mut Interp<'_, '_>, v: Value) -> Result<f64, Thrown> {
 }
 
 /// LengthOfArrayLike(`o`) (§7.3.19): ToLength(? Get(obj, "length")).
-fn length_of(it: &mut Interp<'_, '_>, o: Value) -> Result<f64, Thrown> {
+pub(super) fn length_of(it: &mut Interp<'_, '_>, o: Value) -> Result<f64, Thrown> {
     if let Some(obj) = object_of(it, o) {
         let nogc = it.s.nogc();
         if elements::is_array(nogc, obj) {
@@ -157,7 +158,7 @@ fn relative(it: &mut Interp<'_, '_>, v: Value, len: f64, default: f64) -> Result
 /// The key for index `k` (an integer below 2^53) that only looks a
 /// property up: `None` if no atom exists for its digits, so no object
 /// has it.
-fn lookup_key(it: &Interp<'_, '_>, k: f64) -> Option<PropKey> {
+pub(super) fn lookup_key(it: &Interp<'_, '_>, k: f64) -> Option<PropKey> {
     if k < NAME_KEYS_FROM {
         return Some(PropKey::Index(k as u32));
     }
@@ -180,7 +181,7 @@ fn has_index(it: &Interp<'_, '_>, o: Value, k: f64) -> bool {
 }
 
 /// Get(`o`, ! ToString(`k`)).
-fn get_index(it: &mut Interp<'_, '_>, o: Value, k: f64) -> Completion {
+pub(super) fn get_index(it: &mut Interp<'_, '_>, o: Value, k: f64) -> Completion {
     match lookup_key(it, k) {
         Some(key) => get(it, o, key, o),
         None => Ok(Value::UNDEFINED),
@@ -188,13 +189,18 @@ fn get_index(it: &mut Interp<'_, '_>, o: Value, k: f64) -> Completion {
 }
 
 /// Set(`o`, ! ToString(`k`), `v`, true).
-fn set_index(it: &mut Interp<'_, '_>, o: Value, k: f64, v: Value) -> Result<(), Thrown> {
+pub(super) fn set_index(it: &mut Interp<'_, '_>, o: Value, k: f64, v: Value) -> Result<(), Thrown> {
     let key = make_key(it, k)?;
     props::set_or_throw(it, o, key, v)
 }
 
 /// CreateDataPropertyOrThrow(`o`, ! ToString(`k`), `v`).
-fn create_index(it: &mut Interp<'_, '_>, o: Value, k: f64, v: Value) -> Result<(), Thrown> {
+pub(super) fn create_index(
+    it: &mut Interp<'_, '_>,
+    o: Value,
+    k: f64,
+    v: Value,
+) -> Result<(), Thrown> {
     let key = make_key(it, k)?;
     props::create_data_property_or_throw(it, o, key, v)
 }
@@ -206,7 +212,7 @@ fn set_length(it: &mut Interp<'_, '_>, o: Value, len: f64) -> Result<(), Thrown>
 }
 
 /// DeletePropertyOrThrow(`o`, ! ToString(`k`)) (§7.3.10).
-fn delete_index(it: &mut Interp<'_, '_>, o: Value, k: f64) -> Result<(), Thrown> {
+pub(super) fn delete_index(it: &mut Interp<'_, '_>, o: Value, k: f64) -> Result<(), Thrown> {
     let Some(key) = lookup_key(it, k) else {
         // No atom: no property, nothing to delete.
         return Ok(());
@@ -251,7 +257,7 @@ fn same_value_zero(it: &Interp<'_, '_>, a: Value, b: Value) -> bool {
 }
 
 /// The interrupt check, every [`INTERRUPT_EVERY`] steps of a loop.
-fn poll(it: &mut Interp<'_, '_>, step: &mut u64) -> Result<(), Thrown> {
+pub(super) fn poll(it: &mut Interp<'_, '_>, step: &mut u64) -> Result<(), Thrown> {
     *step += 1;
     if *step % INTERRUPT_EVERY == 0 {
         if let Flow::Throw = it.check_interrupt() {
@@ -305,7 +311,7 @@ fn inherits_array_species(it: &Interp<'_, '_>, c: Value) -> bool {
 
 /// ArraySpeciesCreate(`original`, `len`) (§10.4.2.3): the new array and
 /// whether it is a fresh `%Array%` array no script has seen.
-fn species_create(
+pub(super) fn species_create(
     it: &mut Interp<'_, '_>,
     original: Value,
     len: f64,
