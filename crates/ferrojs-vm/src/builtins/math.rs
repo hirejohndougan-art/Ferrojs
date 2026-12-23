@@ -133,7 +133,10 @@ pub(super) fn install(
     // not a function object.
     let math = s.scope(|n| -> Result<Global<Object>, ()> {
         let p = n.root(intr.object_prototype.get(n.nogc()));
-        let o = object::new_object(n, tables, Some(p), object::DEFAULT_INLINE)
+        // Room for every property inline: one cell, instead of growing
+        // out-of-line storage through several size classes (D-121).
+        let inline = (CONSTANTS.len() + FUNCTIONS.len()) as u32;
+        let o = object::new_object(n, tables, Some(p), inline)
             .map_err(|_| ())?
             .bind(n.nogc());
         Ok(n.nogc().global(o))
