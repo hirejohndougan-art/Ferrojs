@@ -93,7 +93,7 @@ const RESERVE: u32 = 64;
 /// How many built-in calls into script code may run one inside the
 /// other (each nests the interpreter on the Rust stack); deeper is a
 /// `RangeError`, like a full frame stack.
-const MAX_NATIVE_DEPTH: u32 = 64;
+const MAX_NATIVE_DEPTH: u32 = 400;
 /// The largest environment one `PushEnv` may make (verified bytecode can
 /// ask for 2^32 slots).
 pub const MAX_ENV_SLOTS: u32 = 1 << 16;

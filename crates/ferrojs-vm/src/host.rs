@@ -48,7 +48,11 @@ pub trait Host {
     fn enqueue_job(&mut self, job: JobId);
 
     /// The job to run next, if any. The default hosts run jobs in the
-    /// order they were queued.
+    /// order they were queued. Every id queued should come back once: a
+    /// job never handed back stays in the engine (with what it holds)
+    /// until the engine is dropped. Jobs still queued when
+    /// [`Vm::run_jobs`](crate::Vm::run_jobs) stops early run on its next
+    /// call.
     fn next_job(&mut self) -> Option<JobId>;
 }
 

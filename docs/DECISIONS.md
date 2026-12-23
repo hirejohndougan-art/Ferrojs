@@ -1783,3 +1783,76 @@ planning document and gets logged here as each is implemented.
   the end, wasting Actions minutes on the private repo, D-026); a
   `timeout-minutes` or retry for the macOS job (runner capacity is
   GitHub's side; re-running is enough).
+
+## D-110 Internal slots on objects
+- **Status:** Accepted (autopilot, 2026-12-22, task 1.14; branch
+  `hold/1.14`, held until John lifts the merge hold)
+- **Choice:** header flag `INTERNALS` (bit 12) marks an object whose
+  cell has, after the inline slots and a function's internal word, one
+  word (tag, slot count) and that many value slots, traced by the
+  `Tracer`. Tags are engine-wide (`object::tag`). Promises keep
+  [[PromiseState]], [[PromiseResult]], the reaction lists and
+  [[PromiseIsHandled]] there; reactions, job records and the state of
+  anonymous built-in functions (resolving functions, the capability
+  executor, `finally`'s helpers) are internal objects with prototype
+  `null` that script code never sees. Later built-ins with internal
+  slots (Map, typed arrays, generators) can use the same layout.
+- **Rejected:** a new cell kind per record (a tracer branch and kind
+  byte for each); hidden properties (no symbols yet, and they would
+  show through reflection); storing state in spare inline slots (the
+  shape can claim them for user properties).
+
+## D-111 Built-ins call script code by nesting the interpreter
+- **Status:** Accepted (autopilot, 2026-12-22, task 1.14)
+- **Choice:** `Interp::call_value` / `construct_value` run a closure in
+  a new entry frame (no caller) above everything on the frame stack,
+  with a nested dispatch loop (`run_loop`); built-ins and host functions
+  run directly. A throw comes back as `Err` with the exception pending;
+  `take_exception` lets a built-in catch it but never catches
+  termination or out-of-memory. Built-ins keep values across calls and
+  allocations in frame-stack temporaries (`push_temp` / `pop_temps`),
+  which the collector traces. Nesting is limited to 400 levels
+  (`MAX_NATIVE_DEPTH`, a RangeError beyond), well inside a 1 MiB Rust
+  stack in release builds.
+- **Rejected:** continuation-passing built-ins that return to the
+  dispatch loop (every spec algorithm that calls user code would have
+  to be split into resumable states; needed later for generators, not
+  for promises); a separate handle-stack scope per built-in (the
+  interpreter owns the scope, so nested scopes can't call back in).
+
+## D-112 Jobs are engine records, ordered by the host
+- **Status:** Accepted (autopilot, 2026-12-22, task 1.14)
+- **Choice:** a queued job is an internal object (PromiseReactionJob or
+  PromiseResolveThenableJob) kept in `Tables::jobs` under a fresh id
+  (a `Global` root) and the id goes to `Host::enqueue_job` (D-041);
+  `Vm::run_jobs` asks `Host::next_job` until it returns `None`, running
+  each in its own root scope. `Vm::run_script` doesn't run jobs; the
+  embedding API's `Engine::run` runs the script, then the jobs (also
+  after a script that threw, but not after termination or
+  out-of-memory), reporting the script's error first.
+- **Rejected:** a queue inside the engine that ignores the host hook
+  (D-008 makes job order the embedder's); the host owning job records
+  (they hold heap references, D-041).
+
+## D-113 SpeciesConstructor without symbols
+- **Status:** Accepted (autopilot, 2026-12-22, task 1.14)
+- **Choice:** until symbols exist (1.13c) the only @@species property
+  would be `%Promise%`'s getter, which returns its `this`. So
+  SpeciesConstructor(O, %Promise%) takes C = O.constructor as the
+  species exactly when C is `%Promise%` or has it on its prototype
+  chain, otherwise the default; observably identical to the spec while
+  no script can make a symbol-keyed property. When 1.13c lands, the
+  `Promise[@@species]` getter is added and the emulation is replaced by
+  Get(C, @@species). `Promise.prototype[@@toStringTag]` waits for the
+  same task.
+- **Rejected:** ignoring O.constructor (wrong for subclass-like
+  constructors and for the TypeError on a non-object constructor).
+
+## D-114 No rejection tracking yet
+- **Status:** Accepted (autopilot, 2026-12-22, task 1.14)
+- **Choice:** HostPromiseRejectionTracker does nothing: an unhandled
+  rejection is silent (Node prints it and exits with an error, so the
+  differential corpus avoids them). A `Host` hook for it comes with the
+  embedding work that needs it.
+- **Rejected:** printing unhandled rejections from the engine (that is
+  the host's policy, D-008).

@@ -183,6 +183,29 @@ pub const ERROR_DATA: u64 = 1 << 11;
 /// never sees them; promises keep their state there.
 pub const INTERNALS: u64 = 1 << 12;
 
+/// Internal slot tags ([`INTERNALS`]), engine-wide so no two kinds of
+/// internal object share one.
+pub mod tag {
+    /// A promise (task 1.14).
+    pub const PROMISE: u32 = 1;
+    /// A promise's resolve or reject function.
+    pub const RESOLVING: u32 = 2;
+    /// A resolving-function pair's shared [[AlreadyResolved]] record.
+    pub const ALREADY_RESOLVED: u32 = 3;
+    /// NewPromiseCapability's executor.
+    pub const CAPABILITY_EXECUTOR: u32 = 4;
+    /// A PromiseReaction record.
+    pub const PROMISE_REACTION: u32 = 5;
+    /// `finally`'s Then Finally and Catch Finally functions.
+    pub const FINALLY: u32 = 6;
+    /// `finally`'s value thunk and thrower.
+    pub const THUNK: u32 = 7;
+    /// A PromiseReactionJob.
+    pub const REACTION_JOB: u32 = 8;
+    /// A PromiseResolveThenableJob.
+    pub const THENABLE_JOB: u32 = 9;
+}
+
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
 
@@ -268,7 +291,7 @@ pub fn new_object_with_internals(
 ) -> Result<Unbound<Object>, AllocError> {
     debug_assert!(class == 0 || class == HOST);
     let inline = inline.min(MAX_INLINE);
-    let count = count.min(MAX_INLINE);
+    debug_assert!(count <= MAX_INLINE, "too many internal slots");
     let root = shape::root_shape(s, t, proto, inline)?.bind(s.nogc());
     let root = s.root(root);
     let word = if class == HOST { 8 } else { 0 };

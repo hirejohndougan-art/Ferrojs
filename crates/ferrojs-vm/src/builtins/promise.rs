@@ -11,7 +11,10 @@
 //! Everything a built-in needs after a call or an allocation is kept
 //! in frame stack temporaries ([`Interp::push_temp`]); [`call`] pushes
 //! the callee, `this` and the arguments on entry and drops them all on
-//! exit.
+//! exit. Rust locals that copy a value reachable some other way (a
+//! promise held in a temporary, a reaction reachable from its job) are
+//! used after allocations too: sound only because the collector doesn't
+//! move cells (Phase 1); a moving collector must revisit this file.
 //!
 //! Jobs go to the host's queue (D-008, D-112): the record stays in the
 //! engine's job table and the host gets its id; [`run_job`] runs one.
@@ -29,6 +32,7 @@ use ferrojs_value::{HeapRef, Value};
 use super::{define_value, error, new_builtin, value_of, Builtin, ErrorType, METHOD};
 use crate::host::JobId;
 use crate::interp::{cell_of, define_fixed, function_word, Interp, Intrinsics, Outcome};
+use crate::object::tag;
 use crate::shape::Attrs;
 use crate::{object, CellKind, Object, PropertyValue, RootedValue, Tables};
 
@@ -43,7 +47,7 @@ pub(crate) struct PromiseIntrinsics {
 
 /// A promise: [[PromiseState]], [[PromiseResult]], the two reaction
 /// lists (newest first, linked through the reactions), [[PromiseIsHandled]].
-const PROMISE: u32 = 1;
+const PROMISE: u32 = tag::PROMISE;
 const STATE: u32 = 0;
 const RESULT: u32 = 1;
 const FULFILL_REACTIONS: u32 = 2;
@@ -56,31 +60,31 @@ const FULFILLED: i32 = 1;
 const REJECTED: i32 = 2;
 
 /// A resolve or reject function: [[Promise]], [[AlreadyResolved]].
-const RESOLVING: u32 = 2;
+const RESOLVING: u32 = tag::RESOLVING;
 /// The shared [[AlreadyResolved]] record: one boolean.
-const ALREADY: u32 = 3;
+const ALREADY: u32 = tag::ALREADY_RESOLVED;
 /// NewPromiseCapability's executor: the resolve and reject functions it
 /// was given (`undefined` until then).
-const EXECUTOR: u32 = 4;
+const EXECUTOR: u32 = tag::CAPABILITY_EXECUTOR;
 /// A PromiseReaction record: the capability's promise, resolve and
 /// reject (all `undefined` for none), whether it is a fulfill reaction,
 /// the handler (`undefined` for empty), and the next reaction (slots 0
 /// to 5; the promise, slot 0, is only read through the job).
-const REACTION: u32 = 5;
+const REACTION: u32 = tag::PROMISE_REACTION;
 const R_RESOLVE: u32 = 1;
 const R_REJECT: u32 = 2;
 const R_FULFILL: u32 = 3;
 const R_HANDLER: u32 = 4;
 const R_NEXT: u32 = 5;
 /// `finally`'s Then Finally and Catch Finally: onFinally and C.
-const FINALLY: u32 = 6;
+const FINALLY: u32 = tag::FINALLY;
 /// A value thunk or thrower: the value.
-const THUNK: u32 = 7;
+const THUNK: u32 = tag::THUNK;
 /// A PromiseReactionJob: the reaction and the argument.
-const REACTION_JOB: u32 = 8;
+const REACTION_JOB: u32 = tag::REACTION_JOB;
 /// A PromiseResolveThenableJob: the promise, the thenable and its
 /// `then`.
-const THENABLE_JOB: u32 = 9;
+const THENABLE_JOB: u32 = tag::THENABLE_JOB;
 
 /// Inline slots of a built-in function (`length`, `name`, one more).
 const FUNCTION_INLINE: u32 = 3;
@@ -922,7 +926,7 @@ fn finally_function(it: &mut Interp<'_, '_>, f: Value, v: Value, then: bool) -> 
     invoke(it, it.temp(pi), "then", &[thunk])
 }
 
-/// `Promise.withResolvers()` (§27.2.4.8).
+/// `Promise.withResolvers()` (§27.2.4.9).
 fn with_resolvers(it: &mut Interp<'_, '_>, c: Value) -> Completion {
     // Step 1-2. Let promiseCapability be ? NewPromiseCapability(C).
     let cap = new_promise_capability(it, c)?;
