@@ -172,7 +172,7 @@ impl Trace for Tracer {
                 edges.push(cage.read_u32(cell + object::ELEMENTS));
                 edges.push(cage.read_u32(cell + object::SLOTS));
                 let inline = object::inline_count(header);
-                let function = header & (object::CLOSURE | object::HOST | object::ARGS_MAP) != 0;
+                let function = header & object::HAS_INTERNAL_WORD != 0;
                 let end = object::INLINE + 8 * inline;
                 assert!(
                     end + if function { 8 } else { 0 } <= size,
@@ -185,8 +185,9 @@ impl Trace for Tracer {
                     // The closure's environment (D-057).
                     edges.push(cage.read_u32(cell + end + 4));
                 }
-                if header & object::ARGS_MAP != 0 {
-                    // A mapped arguments object's parameter map (D-095).
+                if header & (object::ARGS_MAP | object::ARRAY_ITER) != 0 {
+                    // A mapped arguments object's parameter map (D-095),
+                    // an array iterator's iterated object (D-126).
                     edges.push(cage.read_u32(cell + end));
                 }
             }

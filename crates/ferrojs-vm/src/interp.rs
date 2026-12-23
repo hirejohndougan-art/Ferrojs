@@ -259,6 +259,9 @@ pub(crate) struct Intrinsics {
     pub(crate) callee: Global<JsString>,
     /// `%Symbol%`, its prototype and the well-known symbols (task 1.13c).
     pub(crate) symbols: Option<builtins::SymbolIntrinsics>,
+    /// %ArrayIteratorPrototype% and the array iterator functions (task
+    /// 1.12c).
+    pub(crate) iterators: Option<builtins::IteratorIntrinsics>,
 }
 
 /// One error type's intrinsics: `%NativeError%` and
@@ -735,6 +738,7 @@ fn make_intrinsics(
         throw_type_error: None,
         callee,
         symbols: None,
+        iterators: None,
     };
     builtins::make_intrinsics(s, tables, &mut intrinsics)?;
     // Only once everything exists: a failed attempt leaves no dead entry.
@@ -1202,6 +1206,12 @@ impl Interp<'_, '_> {
         Err(Thrown)
     }
 
+    /// Whether the run is stopping (out of memory, an interrupt): no
+    /// handler may catch what is being thrown.
+    pub(crate) fn is_terminating(&self) -> bool {
+        self.terminating
+    }
+
     /// Allocation failed: stop, uncatchably.
     pub(crate) fn out_of_memory(&mut self) -> Thrown {
         self.oom = true;
@@ -1279,7 +1289,7 @@ impl Interp<'_, '_> {
 
     /// ToNumber for primitives other than symbols (strings by
     /// StringToNumber); `None` for objects until ToPrimitive exists.
-    fn num(&self, v: Value) -> Option<f64> {
+    pub(crate) fn num(&self, v: Value) -> Option<f64> {
         if v.is_string() {
             // A lone surrogate becomes U+FFFD, which is just as invalid in
             // a StringNumericLiteral: the result is NaN either way.

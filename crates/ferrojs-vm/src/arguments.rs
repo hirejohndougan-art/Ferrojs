@@ -22,8 +22,7 @@
 //! Parameters past `argc` are never mapped (§10.4.4.7 step 17), so their
 //! slots start as `undefined`.
 //!
-//! Known gaps: no `Symbol.iterator` property until symbols exist (1.13c);
-//! defining an element with other attributes (1.13a's
+//! Known gaps: defining an element with other attributes (1.13a's
 //! `Object.defineProperty`, `Object.freeze`) must also call [`unmap`] for
 //! accessor or non-writable descriptors (§10.4.4.2 steps 7-8, after
 //! writing the value).
@@ -134,6 +133,19 @@ impl Interp<'_, '_> {
                     if elements::set(n, obj, i as u32, v) != Ok(true) {
                         return Err(());
                     }
+                }
+            }
+            // Unmapped step 7, mapped step 20: @@iterator is
+            // %Array.prototype.values% (task 1.12c).
+            if let (Some(iters), Some(syms)) = (&intr.iterators, &intr.symbols) {
+                let nogc = n.nogc();
+                let sym = syms.well_known[crate::builtins::WellKnown::Iterator as usize].get(nogc);
+                let key = n.root(crate::symbol::key_cell(sym));
+                let values = RootedValue::Object(n.root(iters.array_values.get(n.nogc())));
+                if object::define_property(n, obj, key, Descriptor::data(values, HIDDEN))
+                    != Ok(true)
+                {
+                    return Err(());
                 }
             }
             // Unmapped step 8: `callee` throws; mapped step 21: `callee`

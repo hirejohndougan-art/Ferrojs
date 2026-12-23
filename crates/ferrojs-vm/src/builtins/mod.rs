@@ -13,12 +13,14 @@
 //! abstract operations they share are in [`props`].
 
 mod error;
+pub(crate) mod iterator;
 mod objects;
 mod props;
 mod string;
 mod symbol;
 mod unfinished;
 
+pub(crate) use iterator::IteratorIntrinsics;
 pub(crate) use symbol::{SymbolIntrinsics, WellKnown};
 pub(crate) use unfinished::{
     unfinished_name, unfinished_own, unfinished_own_symbol, unfinished_symbol,
@@ -88,9 +90,15 @@ pub(crate) enum Builtin {
     SymbolProtoDescription,
     /// %ThrowTypeError% (§10.2.4.1), task 1.12d.
     ThrowTypeError,
+    // Iteration (task 1.12c).
+    IteratorProtoIterator,
+    ArrayIteratorProtoNext,
+    ArrayProtoEntries,
+    ArrayProtoKeys,
+    ArrayProtoValues,
 }
 
-const BUILTINS: [Builtin; 45] = [
+const BUILTINS: [Builtin; 50] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -136,6 +144,11 @@ const BUILTINS: [Builtin; 45] = [
     Builtin::SymbolProtoToPrimitive,
     Builtin::SymbolProtoDescription,
     Builtin::ThrowTypeError,
+    Builtin::IteratorProtoIterator,
+    Builtin::ArrayIteratorProtoNext,
+    Builtin::ArrayProtoEntries,
+    Builtin::ArrayProtoKeys,
+    Builtin::ArrayProtoValues,
 ];
 
 impl Builtin {
@@ -329,6 +342,11 @@ pub(crate) fn call(
         Builtin::String => string::call(it, args, new_target),
         // %ThrowTypeError% (§10.2.4.1): step 1.
         Builtin::ThrowTypeError => Err(it.error(ErrorKind::RestrictedProperty)),
+        Builtin::IteratorProtoIterator
+        | Builtin::ArrayIteratorProtoNext
+        | Builtin::ArrayProtoEntries
+        | Builtin::ArrayProtoKeys
+        | Builtin::ArrayProtoValues => iterator::call(it, b, this),
         _ if b.error_type().is_some() => {
             let ty = b.error_type().expect("an error constructor");
             error::construct(it, ty, args, new_target)
@@ -427,6 +445,7 @@ pub(crate) fn make_intrinsics(
         define_value(s, tables, &intr.object_prototype, name, fv, METHOD)?;
     }
     intr.symbols = Some(symbol::make_intrinsics(s, tables, intr)?);
+    intr.iterators = Some(iterator::make_intrinsics(s, tables, intr)?);
     for ty in ERROR_TYPES {
         // %Error.prototype% inherits from Object.prototype, the
         // NativeError prototypes from %Error.prototype%; %Error% is a

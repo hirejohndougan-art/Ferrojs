@@ -75,28 +75,33 @@ impl Interp<'_, '_> {
         }
     }
 
-    /// Appends the values of iterating `src` to array `arr`.
+    /// Appends the values of iterating `src` to array `arr`: an array
+    /// that iterates as itself is read directly (task 1.12c, D-126);
+    /// anything else goes through GetIterator and IteratorStepValue.
     pub(crate) fn array_spread(&mut self, arr: Value, src: Value) -> Result<(), Thrown> {
         if src.is_string() {
             return self.spread_string(arr, src);
         }
-        let nogc = self.s.nogc();
-        let Some(from) =
-            cell_of::<Object>(nogc, src, CellKind::Object).filter(|&o| elements::is_array(nogc, o))
-        else {
-            return Err(self.error(ErrorKind::NotIterable));
-        };
-        // %ArrayIteratorPrototype%.next reads the length at each step; no
-        // script code runs here, so it can't change.
-        let len = elements::length(nogc, from);
-        for i in 0..len {
+        if !self.iterates_as_array(src) {
+            return self.append_iterated(arr, src);
+        }
+        // %ArrayIteratorPrototype%.next reads the length at each step; a
+        // hole reads through the prototype chain, which may run a getter.
+        let mut i = 0;
+        loop {
             self.poll(i)?;
             let nogc = self.s.nogc();
             let from = cell_of::<Object>(nogc, src, CellKind::Object).expect("rooted");
-            let v = elements::get(nogc, from, i);
+            if i >= elements::length(nogc, from) {
+                return Ok(());
+            }
+            let v = match elements::get_own(nogc, from, i) {
+                Some(v) => v,
+                None => self.get_index(src, i)?,
+            };
             self.array_push(arr, v)?;
+            i += 1;
         }
-        Ok(())
     }
 
     /// Appends the code points of string `src` (%String.prototype%
@@ -123,7 +128,7 @@ impl Interp<'_, '_> {
     }
 
     /// The interrupt check, every [`INTERRUPT_EVERY`] steps of a loop.
-    fn poll(&mut self, step: u32) -> Result<(), Thrown> {
+    pub(crate) fn poll(&mut self, step: u32) -> Result<(), Thrown> {
         if step % INTERRUPT_EVERY == INTERRUPT_EVERY - 1 {
             if let Flow::Throw = self.check_interrupt() {
                 return Err(Thrown);

@@ -14,13 +14,18 @@
 //! Header flags: bit 8 marks an array (`elements::ARRAY`), bit 9 a
 //! closure ([`CLOSURE`]), bit 10 a host function ([`HOST`]), bit 11 an
 //! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c), bit 12 a
-//! mapped arguments object ([`ARGS_MAP`], task 1.12d). Functions are
+//! mapped arguments object ([`ARGS_MAP`], task 1.12d), bit 13 an array
+//! iterator ([`ARRAY_ITER`], task 1.12c; its kind in bits 14-15).
+//! Functions are
 //! ordinary objects with one extra 8-byte internal word after the inline
 //! slots (task 1.10a, D-057): a closure's holds its template index (low
 //! half) and its environment cell (high half, 0 for none, traced); a host
 //! function's holds its index in the host function table. A mapped
 //! arguments object has the same internal word; its low half refers to
-//! the parameter map, an elements cell (`crate::arguments`).
+//! the parameter map, an elements cell (`crate::arguments`). So does an
+//! array iterator: the low half refers to the iterated object (traced; 0
+//! once the iterator is done), the high half is the next index
+//! (`crate::builtins::iterator`).
 //!
 //! A property's slot index comes from the shape; slots below N are
 //! inline, the rest live in the out-of-line `Slots` cell (header: kind |
@@ -179,6 +184,18 @@ pub const ERROR_DATA: u64 = 1 << 11;
 /// an internal word after its inline slots, like a function, whose low
 /// half is its parameter map (traced).
 pub const ARGS_MAP: u64 = 1 << 12;
+/// Header flag of an array iterator (task 1.12c, D-126): an internal word
+/// like a mapped arguments object's, whose low half is the iterated
+/// object (traced, 0 when done) and high half the next index. Its kind
+/// (keys, values, entries) is in [`ITER_KIND_MASK`].
+pub const ARRAY_ITER: u64 = 1 << 13;
+/// An array iterator's kind: 0 keys, 1 values, 2 entries, shifted by
+/// [`ITER_KIND_SHIFT`].
+pub const ITER_KIND_MASK: u64 = 3 << ITER_KIND_SHIFT;
+/// Where an array iterator's kind starts in the header.
+pub const ITER_KIND_SHIFT: u32 = 14;
+/// The header flags of objects with an internal word.
+pub const HAS_INTERNAL_WORD: u64 = CLOSURE | HOST | ARGS_MAP | ARRAY_ITER;
 
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
@@ -218,7 +235,8 @@ pub fn new_object(
 }
 
 /// Allocates a function object of class `class` ([`CLOSURE`] or
-/// [`HOST`]), or a mapped arguments object ([`ARGS_MAP`]), with prototype
+/// [`HOST`]), a mapped arguments object ([`ARGS_MAP`]) or an array
+/// iterator ([`ARRAY_ITER`] with its kind bits), with prototype
 /// `proto` and `inline` inline slots, its
 /// internal word zero. The caller fills the internal word
 /// ([`internal_word`]) before the next allocation.
@@ -229,7 +247,12 @@ pub fn new_function_object(
     inline: u32,
     class: u64,
 ) -> Result<Unbound<Object>, AllocError> {
-    debug_assert!(class == CLOSURE || class == HOST || class == ARGS_MAP);
+    debug_assert!(
+        class == CLOSURE
+            || class == HOST
+            || class == ARGS_MAP
+            || (class & !ITER_KIND_MASK == ARRAY_ITER && class & ITER_KIND_MASK != ITER_KIND_MASK)
+    );
     let inline = inline.min(MAX_INLINE);
     let root = shape::root_shape(s, t, Some(proto), inline)?.bind(s.nogc());
     let root = s.root(root);
@@ -251,12 +274,12 @@ pub fn new_function_object(
 }
 
 /// Offset of function object `o`'s internal word (or a mapped arguments
-/// object's).
+/// object's or an array iterator's).
 pub fn internal_word(nogc: NoGc<'_>, o: Gc<'_, Object>) -> u32 {
     let h = header(nogc, o);
     debug_assert!(
-        h & (CLOSURE | HOST | ARGS_MAP) != 0,
-        "not a function or mapped arguments object"
+        h & HAS_INTERNAL_WORD != 0,
+        "not a function, mapped arguments object or array iterator"
     );
     INLINE + 8 * inline_count(h)
 }
