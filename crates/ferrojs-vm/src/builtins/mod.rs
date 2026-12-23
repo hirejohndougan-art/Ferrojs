@@ -355,6 +355,8 @@ impl Builtin {
             Builtin::FunctionApply => "apply",
             Builtin::FunctionBind => "bind",
             Builtin::FunctionCall => "call",
+            Builtin::JsonParse => "parse",
+            Builtin::JsonStringify => "stringify",
             _ => {
                 if let Some(ty) = self.error_type() {
                     return ty.name();

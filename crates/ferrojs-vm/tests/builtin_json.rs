@@ -145,8 +145,34 @@ fn too_deep_nesting_is_a_range_error_not_a_crash() {
         "var d = ''; for (var i = 0; i < 5000; i++) d += '['; for (var j = 0; j < 5000; j++) d += ']'; var v = JSON.parse(d); var result; try { JSON.stringify(v); } catch (e) { result = e.name; }",
         "var d = ''; for (var i = 0; i < 5000; i++) d += '['; for (var j = 0; j < 5000; j++) d += ']'; var result; try { JSON.parse(d, function (k, v) { return v; }); } catch (e) { result = e.name; }",
         "var v = []; for (var i = 0; i < 5000; i++) v = [v]; var result; try { JSON.stringify(v); } catch (e) { result = e.name; }",
+        // Review round 1: nested calls from toJSON or a reviver share the
+        // limit instead of each getting a fresh one.
+        "function deep(n, leaf) { var a = leaf; for (var i = 0; i < n; i++) a = [a]; return a; } var c = 0; var leaf = { toJSON: function () { return ++c < 16 ? JSON.stringify(deep(1990, leaf)) : 1; } }; var result; try { JSON.stringify(deep(1990, leaf)); } catch (e) { result = e.name; }",
+        "var t = ''; for (var i = 0; i < 1990; i++) t += '['; t += '1'; for (var j = 0; j < 1990; j++) t += ']'; var c = 0; function rev(k, v) { if (v === 1 && c++ < 64) JSON.parse(t, rev); return v; } var result; try { JSON.parse(t, rev); } catch (e) { result = e.name; }",
     ] {
         let got = run_scripts(&mut vm(false), &[src]);
         assert_eq!(got, "s:52,61,6e,67,65,45,72,72,6f,72", "{src}");
     }
+}
+
+#[test]
+fn a_reviver_can_make_a_later_array_huge_without_aborting() {
+    // Review round 1: the indices of a 2^32 - 1 long array aren't listed
+    // up front; the walk is an ordinary interruptible loop. A small
+    // heap and stack stop it quickly (the reviver call per index).
+    let src = "var n = 0; var result; try { JSON.parse('[[0],[0]]', function (k, v) { if (k === '0' && Array.isArray(v)) this[1].length = 4294967295; if (++n > 3000) throw new Error('stop'); return v; }); } catch (e) { result = e.message; }";
+    let got = run_scripts(&mut vm(false), &[src]);
+    assert_eq!(got, "s:73,74,6f,70");
+}
+
+#[test]
+fn json_functions_have_names_for_to_string() {
+    let src = "var result = JSON.parse.toString() + JSON.stringify.toString();";
+    let got = run_scripts(&mut vm(false), &[src]);
+    let want: Vec<String> =
+        "function parse() { [native code] }function stringify() { [native code] }"
+            .encode_utf16()
+            .map(|u| format!("{u:x}"))
+            .collect();
+    assert_eq!(got, format!("s:{}", want.join(",")));
 }

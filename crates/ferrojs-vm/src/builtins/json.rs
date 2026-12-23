@@ -16,9 +16,12 @@
 //! no list of partial strings is built.
 //!
 //! **Depth.** The reviver walk (InternalizeJSONProperty) and
-//! SerializeJSONProperty recurse in Rust; past [`MAX_DEPTH`] levels they
-//! throw a `RangeError`, as engines do when their stack runs out.
+//! SerializeJSONProperty recurse in Rust. The levels are counted in
+//! `Interp::json_depth`, shared by nested calls (a `toJSON` or reviver
+//! that calls `JSON` again); past [`MAX_DEPTH`] levels in all they throw
+//! a `RangeError`, as engines do when their stack runs out.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use ferrojs_bytecode::number;
@@ -38,7 +41,8 @@ use crate::object::Descriptor;
 use crate::shape::Attrs;
 use crate::{elements, object, CellKind, JsString, Object, RootedValue, Tables};
 
-/// How deep the reviver walk and `stringify` may nest.
+/// How deep the reviver walk and `stringify` may nest, all running
+/// calls together.
 const MAX_DEPTH: u32 = 2000;
 
 /// Runs `JSON.parse` or `JSON.stringify`.
@@ -132,9 +136,19 @@ fn delete(it: &mut Interp<'_, '_>, o: Value, k: PropKey) -> Result<bool, Thrown>
     }
 }
 
-/// A `RangeError` for nesting past [`MAX_DEPTH`].
-fn too_deep<T>(it: &mut Interp<'_, '_>) -> Result<T, Thrown> {
-    Err(it.throw_error(ErrorType::Range, "JSON nesting is too deep"))
+/// Runs `f` one JSON nesting level deeper: a `RangeError` past
+/// [`MAX_DEPTH`].
+fn nested<T>(
+    it: &mut Interp<'_, '_>,
+    f: impl FnOnce(&mut Interp<'_, '_>) -> Result<T, Thrown>,
+) -> Result<T, Thrown> {
+    if it.json_depth >= MAX_DEPTH {
+        return Err(it.throw_error(ErrorType::Range, "JSON nesting is too deep"));
+    }
+    it.json_depth += 1;
+    let r = f(it);
+    it.json_depth -= 1;
+    r
 }
 
 // ---------------------------------------------------------------------
@@ -165,7 +179,7 @@ fn parse(it: &mut Interp<'_, '_>, text: Value, reviver: Value) -> Completion {
     let empty = PropKey::Name(props::atom(it, "")?);
     props::create_data_property_or_throw(it, root, empty, unfiltered)?;
     // Step 6d. Return ? InternalizeJSONProperty(root, "", reviver).
-    internalize(it, root, empty, reviver, 0)
+    internalize(it, root, empty, reviver)
 }
 
 /// InternalizeJSONProperty(`holder`, `name`, `reviver`) (§25.5.1.1).
@@ -175,11 +189,17 @@ fn internalize(
     holder: Value,
     name: PropKey,
     reviver: Value,
-    depth: u32,
 ) -> Completion {
-    if depth >= MAX_DEPTH {
-        return too_deep(it);
-    }
+    nested(it, |it| internalize_level(it, holder, name, reviver))
+}
+
+/// One level of [`internalize`].
+fn internalize_level(
+    it: &mut Interp<'_, '_>,
+    holder: Value,
+    name: PropKey,
+    reviver: Value,
+) -> Completion {
     let mark = it.temps_mark();
     // Step 1. Let val be ? Get(holder, name).
     let val = get(it, holder, name, holder)?;
@@ -187,22 +207,24 @@ fn internalize(
     // Step 2. If val is an Object.
     if object_of(it, val).is_some() {
         let mut step = 0;
-        // Step 2a-b. Let isArray be ? IsArray(val).
-        let keys: Vec<PropKey> = if is_array(it, val) {
-            // Step 2b.i. Let len be ? LengthOfArrayLike(val). An array's
-            // length is below 2^32, so every index is an element key.
-            let len = length_of(it, val)?;
-            (0..len as u32).map(PropKey::Index).collect()
+        // Step 2a-b. Let isArray be ? IsArray(val). For an array, step
+        // 2b.i: let len be ? LengthOfArrayLike(val), below 2^32, so every
+        // index is an element key; the indices aren't listed (a reviver
+        // can make an array 2^32 − 1 long). Otherwise step 2c.i: let keys
+        // be ? EnumerableOwnProperties(val, key).
+        let (len, keys) = if is_array(it, val) {
+            (length_of(it, val)? as u32, Vec::new())
         } else {
-            // Step 2c.i. Let keys be ? EnumerableOwnProperties(val, key).
-            enumerable_keys(it, val)
+            let keys = enumerable_keys(it, val);
+            (keys.len() as u32, keys)
         };
         // Steps 2b.ii-iii / 2c.ii.
-        for k in keys {
+        for i in 0..len {
             poll(it, &mut step)?;
+            let k = keys.get(i as usize).copied().unwrap_or(PropKey::Index(i));
             // Let newElement be ? InternalizeJSONProperty(val, prop,
             // reviver).
-            let new_element = internalize(it, val, k, reviver, depth + 1)?;
+            let new_element = internalize(it, val, k, reviver)?;
             if new_element.is_undefined() {
                 // Perform ? val.[[Delete]](prop).
                 delete(it, val, k)?;
@@ -545,11 +567,14 @@ impl Parser<'_> {
 // ---------------------------------------------------------------------
 // JSON.stringify (§25.5.2).
 
+/// A PropertyList: keys and their code units, shared by every level.
+type PropertyList = Rc<Vec<(PropKey, Vec<u16>)>>;
+
 /// The JSON Serialization Record (§25.5.2.1), plus the output buffer.
 struct Ser {
     replacer: Option<Value>,
     /// PropertyList: keys and their code units.
-    property_list: Option<Rc<Vec<(PropKey, Vec<u16>)>>>,
+    property_list: Option<PropertyList>,
     gap: Vec<u16>,
     indent: Vec<u16>,
     stack: Vec<Value>,
@@ -594,6 +619,7 @@ fn stringify(it: &mut Interp<'_, '_>, value: Value, replacer: Value, space: Valu
             // Step 4b.i-iii. Let len be ? LengthOfArrayLike(replacer).
             let len = length_of(it, replacer)?;
             let mut list: Vec<(PropKey, Vec<u16>)> = Vec::new();
+            let mut seen: HashSet<Vec<u16>> = HashSet::new();
             let mut step = 0;
             // Steps 4b.iv-v.
             for k in 0..len as u32 {
@@ -618,7 +644,7 @@ fn stringify(it: &mut Interp<'_, '_>, value: Value, replacer: Value, space: Valu
                 // If item is not undefined and not already in the list,
                 // append it.
                 if let Some(units) = item {
-                    if !list.iter().any(|(_, u)| *u == units) {
+                    if seen.insert(units.clone()) {
                         let key = key_of_units(it, &units)?;
                         list.push((key, units));
                     }
@@ -660,7 +686,7 @@ fn stringify(it: &mut Interp<'_, '_>, value: Value, replacer: Value, space: Valu
     let empty = PropKey::Name(props::atom(it, "")?);
     props::create_data_property_or_throw(it, wrapper, empty, value)?;
     // Steps 11-12. Return ? SerializeJSONProperty(state, "", wrapper).
-    if serialize_property(it, &mut ser, empty, wrapper, 0)? {
+    if serialize_property(it, &mut ser, empty, wrapper)? {
         it.make_string(&ser.out)
     } else {
         Ok(Value::UNDEFINED)
@@ -684,7 +710,6 @@ fn serialize_property(
     ser: &mut Ser,
     key: PropKey,
     holder: Value,
-    depth: u32,
 ) -> Result<bool, Thrown> {
     let mark = it.temps_mark();
     // Step 1. Let value be ? Get(holder, key).
@@ -780,13 +805,10 @@ fn serialize_property(
         }
         // Step 11. An object that isn't callable.
         Kind::Object(_) if !is_callable(it, value) => {
-            if depth >= MAX_DEPTH {
-                return too_deep(it);
-            }
             if is_array(it, value) {
-                serialize_array(it, ser, value, depth)?;
+                nested(it, |it| serialize_array(it, ser, value))?;
             } else {
-                serialize_object(it, ser, value, depth)?;
+                nested(it, |it| serialize_object(it, ser, value))?;
             }
             true
         }
@@ -823,12 +845,7 @@ fn newline_indent(ser: &mut Ser) {
 
 /// SerializeJSONObject(state, `value`) (§25.5.2.5). `value` must be
 /// reachable.
-fn serialize_object(
-    it: &mut Interp<'_, '_>,
-    ser: &mut Ser,
-    value: Value,
-    depth: u32,
-) -> Result<(), Thrown> {
+fn serialize_object(it: &mut Interp<'_, '_>, ser: &mut Ser, value: Value) -> Result<(), Thrown> {
     // Steps 1-2.
     enter(it, ser, value)?;
     // Steps 3-4. Let stepback be indent; indent += gap.
@@ -866,7 +883,7 @@ fn serialize_object(
         if !ser.gap.is_empty() {
             ser.out.push(0x20);
         }
-        if serialize_property(it, ser, k, value, depth + 1)? {
+        if serialize_property(it, ser, k, value)? {
             any = true;
         } else {
             ser.out.truncate(start);
@@ -886,12 +903,7 @@ fn serialize_object(
 
 /// SerializeJSONArray(state, `value`) (§25.5.2.6). `value` must be
 /// reachable.
-fn serialize_array(
-    it: &mut Interp<'_, '_>,
-    ser: &mut Ser,
-    value: Value,
-    depth: u32,
-) -> Result<(), Thrown> {
+fn serialize_array(it: &mut Interp<'_, '_>, ser: &mut Ser, value: Value) -> Result<(), Thrown> {
     // Steps 1-2.
     enter(it, ser, value)?;
     // Steps 3-4.
@@ -912,7 +924,7 @@ fn serialize_array(
         if !ser.gap.is_empty() {
             newline_indent(ser);
         }
-        if !serialize_property(it, ser, PropKey::Index(index), value, depth + 1)? {
+        if !serialize_property(it, ser, PropKey::Index(index), value)? {
             ser.out.extend("null".encode_utf16());
         }
     }

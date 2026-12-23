@@ -417,6 +417,7 @@ impl Vm {
                 fp: 0,
                 tmpl: t,
                 depth: 0,
+                json_depth: 0,
                 last_error: None,
                 terminating: false,
                 oom: false,
@@ -1024,6 +1025,9 @@ pub(crate) struct Interp<'r, 's> {
     /// How many built-in calls into script code ([`Interp::call_value`])
     /// are running, one inside the other.
     depth: u32,
+    /// How many levels of JSON's reviver walk and `JSON.stringify` are
+    /// running, across nested calls (task 1.13i).
+    pub(crate) json_depth: u32,
     last_error: Option<ErrorKind>,
     terminating: bool,
     oom: bool,
