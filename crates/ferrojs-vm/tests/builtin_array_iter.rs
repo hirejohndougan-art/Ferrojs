@@ -111,6 +111,13 @@ fn callback_methods_match_node() {
            var r = arr.map.apply(arr, list); var result = r.map(function (o) { return o.v; }).join();"],
         &["var arr = [1, 2, 3]; var cbs = { f: function (x) { cbs.f = null; for (var j = 0; j < 50; j++) ({ a: [j] }); return { v: x }; } }; \
            var b = cbs.f.bind(null); cbs = null; var r = arr.map(b); var result = r.map(function (o) { return o.v; }).join();"],
+        // A built-in reached through a bound `apply`, whose arguments
+        // live only in the bound function's list, keeps them alive while
+        // it runs script code that drops that function (review round 2).
+        &["var holder = {}; function setup() { var FP = Object.getPrototypeOf(function () {}); \
+           var o = { toString: function () { delete holder.x; for (var j = 0; j < 300; j++) ({ a: [j] }); return 'q'; } }; \
+           Object.defineProperty(holder, 'x', { get: FP.apply.bind(Error, null, [o, { cause: { v: 3 } }]), configurable: true }); } \
+           setup(); function use() { return holder.x; } var e = use(); var result = e.message + e.cause.v;"],
         // Wrong callbacks and empty reductions.
         &["var result; try { [1].map(null); } catch (e) { result = e.name; }"],
         &["var result; try { [].reduce(function () {}); } catch (e) { result = e.name; }"],

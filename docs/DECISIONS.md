@@ -2068,3 +2068,64 @@ planning document and gets logged here as each is implemented.
 - **Why:** these are the shared helpers later array-like built-ins
   (1.13f/g) need; they live in `builtins/function.rs` until a second user
   moves them to `builtins/mod.rs`.
+
+## D-081 Callback methods: skip absent indices fresh before each step; combining 1.13a with 1.13b
+- **Status:** Accepted (autopilot, 2026-12-23)
+- **Context:** task 1.13g (lane B, held for John's merge). The spec's
+  loops test HasProperty for every index below `length` (up to
+  2^53 − 1). Callbacks can add or delete elements. This branch also
+  merges 1.13f (built on 1.13a, where built-ins call script code, D-070)
+  with 1.13b (which applies `call`, `apply` and bound functions in the
+  call path and assumed built-ins never run script code, D-090).
+- **Decision (skipping):** before each step, `next_present` (and
+  `prev_present` for `reduceRight`) computes the next index that some
+  object on the prototype chain has *now*: element stores through
+  `elements::next_index` / `prev_index`, and canonical numeric named
+  keys (2^32 − 1 and up) for array-likes. HasProperty runs no script
+  code while there are no proxies, so this is what stepping one index
+  at a time would find. Unlike 1.13f's snapshot (`Present`, D-125) it
+  is recomputed after every Get and callback, so it stays correct with
+  getters and with accessor elements once they exist. Proxies (Phase 2)
+  must turn it off. The `find` family calls the predicate for every
+  index, as the spec says.
+- **Cost:** a dense array costs O(1) per step. A sparse store costs
+  O(entries) per step, the same order as its linear lookup (D-040). The
+  named-key scan runs only for lengths past 2^32 − 1.
+- **Decision (roots):** a step's temporaries are dropped at its end
+  (`temps_mark` / `pop_temps`), so long loops don't fill the frame
+  stack; the accumulator is re-kept after each call. After unwrapping
+  changed the callee, `call_host_kept` keeps the callee, `this` and the
+  arguments in temporaries while a built-in or host function runs (in
+  the interpreter's `call_other` and in `call_value`). Unwrapped values
+  may live only in an `apply` list or a bound function that script code
+  can drop. Plain calls skip `unwrap_call` through a one-read fast path
+  (it cost about 7% on `push_pop`).
+- **Merge:** `call_value`, `construct_value` and `is_constructor` go
+  through bound functions, `call` and `apply`. A spread call checks
+  callable or constructor before it collects its arguments. 1.13b's
+  `function.rs` Get still refuses getters (`bind`'s `name`/`length`,
+  `apply`'s `length`). Lifting that is follow-up work: it is now safe,
+  but it wasn't part of this task.
+- **Rejected:** a step per index (too slow for sparse arrays and huge
+  array-likes); 1.13f's snapshot (callbacks change the array); keeping
+  every built-in's arguments on every call (a push per argument on
+  every built-in call, needed only after unwrapping).
+
+## D-082 `Array.prototype.sort`: stable merge sort over a private holder array
+- **Status:** Accepted (autopilot, 2026-12-23)
+- **Context:** task 1.13g. The sort must be stable, and SortCompare can
+  run script code and throw at any comparison.
+- **Decision:** SortIndexedProperties collects the present values (with
+  D-081's skipping) into a private array that no script can reach. That
+  array keeps the values alive while a Rust vector of the same values is
+  sorted with a fallible bottom-up merge sort: insertion sort for runs
+  of 8, and an already ordered pair of runs is not merged, so sorted
+  input is linear. With no comparator, when every value is a primitive,
+  each value's ToString is computed once. With objects present, ToString
+  runs at every comparison, as SortCompare says. The values are written
+  back with Set, then the own indices from itemCount to len are deleted.
+  Only the own indices present are visited: deleting an absent property
+  does nothing.
+- **Rejected:** `slice::sort_by` (it can't stop at a thrown comparison,
+  and it may panic on an inconsistent comparator); keeping each value
+  as its own temporary (that limits a sort to the frame stack's size).

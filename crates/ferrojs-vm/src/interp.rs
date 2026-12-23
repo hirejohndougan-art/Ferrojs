@@ -1812,6 +1812,8 @@ impl Interp<'_, '_> {
     /// constructor ([`Interp::is_constructor`]). Like
     /// [`Interp::call_value`], values needed afterwards must be kept
     /// reachable.
+    /// The caller must keep `callee` itself reachable too: the arguments
+    /// a bound function adds are rooted only through it.
     pub(crate) fn construct_value(&mut self, callee: Value, args: &[Value]) -> Completion {
         // A bound function constructs its target (task 1.13b).
         let (callee, args) = builtins::unwrap_construct(self, callee, args.to_vec())?;
