@@ -24,12 +24,10 @@
 use ferrojs_bytecode::number;
 use ferrojs_bytecode::{Completion, Flow, OpCtx, Thrown};
 use ferrojs_core::AllocError;
-use ferrojs_value::{HeapRef, Kind, Value};
+use ferrojs_value::{HeapRef, Value};
 
 use super::error::prototype_from_constructor;
-use super::props::{
-    self, get, has_property, keep, object_of, to_object, type_error, Hint, PropKey,
-};
+use super::props::{self, get, has_property, keep, object_of, to_object, type_error, PropKey};
 use super::{Builtin, ErrorType};
 use crate::interp::{builtin_of, cell_of, Interp, MAX_STRING_UNITS};
 use crate::{elements, object, CellKind, JsString, Object};
@@ -84,24 +82,9 @@ fn is_array(it: &Interp<'_, '_>, v: Value) -> bool {
     object_of(it, v).is_some_and(|o| elements::is_array(it.s.nogc(), o))
 }
 
-/// ToNumber(`v`) (§7.1.4) without symbols (1.13c).
+/// ToNumber(`v`) (§7.1.4).
 pub(super) fn to_number(it: &mut Interp<'_, '_>, v: Value) -> Result<f64, Thrown> {
-    // Step 8 first: an object goes through ToPrimitive(number).
-    let v = props::to_primitive(it, v, Hint::Number)?;
-    match v.kind() {
-        Kind::Undefined => Ok(f64::NAN),
-        Kind::Null => Ok(0.0),
-        Kind::Bool(b) => Ok(if b { 1.0 } else { 0.0 }),
-        Kind::Int32(i) => Ok(f64::from(i)),
-        Kind::Double(d) => Ok(d),
-        // StringToNumber; a lone surrogate becomes U+FFFD, which is just
-        // as invalid in a StringNumericLiteral.
-        Kind::String(_) => match it.text(v) {
-            Some(u) => Ok(number::string_to_number(&String::from_utf16_lossy(&u))),
-            None => it.fail(),
-        },
-        Kind::Object(_) | Kind::Other(..) | Kind::Uninitialized => it.fail(),
-    }
+    super::primitives::to_number(it, v)
 }
 
 /// ToIntegerOrInfinity(`v`) (§7.1.5).
@@ -232,6 +215,7 @@ pub(super) fn delete_index(it: &mut Interp<'_, '_>, o: Value, k: f64) -> Result<
             });
             done.map_err(|_| it.out_of_memory())?
         }
+        PropKey::Symbol(_) => unreachable!("an index's key is a string"),
     };
     if gone {
         Ok(())

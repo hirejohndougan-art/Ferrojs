@@ -76,6 +76,8 @@ use ferrojs_core::{Gc, NoGc};
 use ferrojs_value::{HeapRef, Kind, Value};
 
 use crate::builtins::{self, Builtin, ErrorType};
+
+mod coerce;
 use crate::native::{DefineError, HostValue, NativeFn};
 use crate::shape::Attrs;
 use crate::{
@@ -253,6 +255,11 @@ pub(crate) struct Intrinsics {
     /// The constructor and prototype of each error type, by
     /// [`ErrorType`] (task 1.10c).
     pub(crate) errors: Vec<ErrorIntrinsics>,
+    /// `%Symbol%`, its prototype and the well-known symbols (task 1.13c).
+    pub(crate) symbols: Option<builtins::SymbolIntrinsics>,
+    /// The Boolean, Number and String constructors and prototypes (task
+    /// 1.13d).
+    pub(crate) primitives: Option<builtins::PrimitiveIntrinsics>,
 }
 
 /// One error type's intrinsics: `%NativeError%` and
@@ -725,6 +732,8 @@ fn make_intrinsics(
         cause,
         to_string,
         errors: Vec::new(),
+        symbols: None,
+        primitives: None,
     };
     builtins::make_intrinsics(s, tables, &mut intrinsics)?;
     // Only once everything exists: a failed attempt leaves no dead entry.
@@ -875,6 +884,9 @@ pub(crate) fn rooted<'n>(n: &Scope<'n>, v: Value) -> Option<RootedValue<'n>> {
     match v.kind() {
         Kind::String(HeapRef(r)) => Some(RootedValue::String(n.root(nogc.handle(r)?))),
         Kind::Object(HeapRef(r)) => Some(RootedValue::Object(n.root(nogc.handle(r)?))),
+        Kind::Other(ferrojs_value::OtherKind::Symbol, _) => Some(RootedValue::Symbol(
+            n.root(crate::symbol::of_value(nogc, v)?),
+        )),
         Kind::Other(..) | Kind::Uninitialized => None,
         _ => Some(RootedValue::Primitive(v)),
     }
@@ -932,7 +944,7 @@ fn host_value(nogc: NoGc<'_>, v: Value) -> HostValue {
                 HostValue::Object
             }
         }
-        // No symbols or BigInts exist yet.
+        // Symbols (and BigInts, later) have no host form yet.
         Kind::Other(..) => HostValue::Object,
     }
 }
@@ -968,6 +980,8 @@ enum Key {
     Index(u32),
     /// Any other key, as code units: a named property.
     Name(Vec<u16>),
+    /// A symbol: its cell's offset (task 1.13c).
+    Symbol(u32),
 }
 
 /// The base of a property access.
@@ -1208,6 +1222,9 @@ impl Interp<'_, '_> {
     }
 
     fn numbers(&mut self, a: Value, b: Value, f: impl FnOnce(f64, f64) -> f64) -> Completion {
+        if coerce::slow(a) || coerce::slow(b) {
+            return self.numbers_slow(a, b, f);
+        }
         self.flatten(a);
         self.flatten(b);
         match (self.num(a), self.num(b)) {
@@ -1262,6 +1279,22 @@ impl Interp<'_, '_> {
         to_number(v)
     }
 
+    /// Flattens string value `v` if it is an unflattened rope (for the
+    /// built-ins, before reading it unit by unit).
+    pub(crate) fn flatten_value(&mut self, v: Value) {
+        self.flatten(v);
+    }
+
+    /// The string cell of string value `v` (for the built-ins).
+    pub(crate) fn string_cell_of(&self, v: Value) -> Option<Gc<'_, JsString>> {
+        string_cell(self.s.nogc(), v)
+    }
+
+    /// ToNumber for primitives other than symbols (for the built-ins).
+    pub(crate) fn number_of(&self, v: Value) -> Option<f64> {
+        self.num(v)
+    }
+
     /// ToString for primitives other than symbols, as code units.
     pub(crate) fn text(&self, v: Value) -> Option<Vec<u16>> {
         let t = match v.kind() {
@@ -1304,6 +1337,16 @@ impl Interp<'_, '_> {
             None => self.text(v).map(|t| (t.len(), Some(t))),
         };
         let (Some((la, ta)), Some((lb, tb))) = (text(a), text(b)) else {
+            // ToString of a symbol is a TypeError (task 1.13c).
+            let nogc = self.s.nogc();
+            if [a, b]
+                .iter()
+                .any(|&v| crate::symbol::of_value(nogc, v).is_some())
+            {
+                return Err(
+                    self.throw_error(ErrorType::Type, "cannot convert a symbol to a string")
+                );
+            }
             return self.fail();
         };
         if la + lb > MAX_STRING_UNITS {
@@ -1374,6 +1417,17 @@ impl Interp<'_, '_> {
             k.kind(),
             Kind::Object(_) | Kind::Other(..) | Kind::Uninitialized
         ) {
+            if let Some(sym) = crate::symbol::of_value(self.s.nogc(), k) {
+                return Ok(Key::Symbol(sym.offset()));
+            }
+            if matches!(k.kind(), Kind::Object(_)) {
+                // ToPropertyKey through ToPrimitive (task 1.13d).
+                return Ok(match builtins::convert::to_property_key(self, k)? {
+                    builtins::convert::Key::Index(i) => Key::Index(i),
+                    builtins::convert::Key::Name(u) => Key::Name(u),
+                    builtins::convert::Key::Symbol(s) => Key::Symbol(s),
+                });
+            }
             return self.fail();
         }
         let Some(units) = self.text(k) else {
@@ -1444,6 +1498,19 @@ impl Interp<'_, '_> {
                 }
                 false
             }
+            Key::Symbol(sym) => {
+                let Some(k) = nogc.handle::<JsString>(*sym) else {
+                    return false;
+                };
+                let mut cur = Some(o.cast::<Object>());
+                while let Some(obj) = cur {
+                    if object::get_own(nogc, obj, k).is_some() {
+                        return true;
+                    }
+                    cur = object::prototype(nogc, obj);
+                }
+                false
+            }
         }
     }
 
@@ -1484,6 +1551,18 @@ impl Interp<'_, '_> {
                         return Ok(None);
                     }
                     let k = string::atom_units(n, tables, &units)?.bind(n.nogc());
+                    let k = n.root(k);
+                    if define {
+                        object::define(n, obj, k, v, Attrs::DEFAULT)
+                            .map(|ok| Some(SetResult::Done(ok)))
+                    } else {
+                        object::set(n, obj, k, v).map(Some)
+                    }
+                }
+                Key::Symbol(sym) => {
+                    let Some(k) = n.nogc().handle::<JsString>(sym) else {
+                        return Ok(None);
+                    };
                     let k = n.root(k);
                     if define {
                         object::define(n, obj, k, v, Attrs::DEFAULT)
@@ -1558,7 +1637,51 @@ impl Interp<'_, '_> {
         Ok(())
     }
 
-    /// The global object's own property `key` (an atom offset).
+    /// The setter OrdinarySet would call for `key` on primitive `obj`
+    /// (a string, number or boolean): found on its prototype chain, not
+    /// shadowed by an own string index or `length`.
+    fn primitive_setter(&self, obj: Value, key: &Key) -> Option<Value> {
+        let nogc = self.s.nogc();
+        let p = self.intrinsics.primitives.as_ref()?;
+        let proto = match self.base(obj) {
+            Base::String(_, len) => {
+                let own = match key {
+                    Key::Index(i) => *i < len,
+                    Key::Name(units) => is_length(units),
+                    Key::Symbol(_) => false,
+                };
+                if own {
+                    return None;
+                }
+                &p.string_prototype
+            }
+            _ => match obj.kind() {
+                Kind::Bool(_) => &p.boolean_prototype,
+                _ => &p.number_prototype,
+            },
+        };
+        let k = match key {
+            Key::Index(i) => {
+                // Elements hold no accessors yet (D-071).
+                let _ = i;
+                return None;
+            }
+            Key::Name(units) => self.find_atom(units)?,
+            Key::Symbol(sym) => nogc.handle::<JsString>(*sym)?,
+        };
+        let mut cur = Some(proto.get(nogc));
+        while let Some(o) = cur {
+            match object::get_own(nogc, o, k) {
+                Some((PropertyValue::Accessor { set, .. }, _)) if !set.is_undefined() => {
+                    return Some(set)
+                }
+                Some(_) => return None,
+                None => cur = object::prototype(nogc, o),
+            }
+        }
+        None
+    }
+
     /// The global object as a value.
     pub(crate) fn global_value(&self) -> Value {
         Value::object(HeapRef(self.globals.object.get(self.s.nogc()).offset()))
@@ -1588,6 +1711,7 @@ impl Interp<'_, '_> {
         false
     }
 
+    /// The global object's own property `key` (an atom offset).
     fn global_own(&self, key: u32) -> Option<(PropertyValue, Attrs)> {
         let nogc = self.s.nogc();
         object::get_own(nogc, self.globals.object.get(nogc), nogc.handle(key)?)
@@ -1596,27 +1720,46 @@ impl Interp<'_, '_> {
     /// Sets (`attrs` `None`: OrdinarySet) or defines the global object's
     /// property `key` (an atom offset) to `v`.
     fn global_put(&mut self, key: u32, v: Value, attrs: Option<Attrs>) -> Result<(), Thrown> {
+        self.global_put_strict(key, v, attrs, None)
+    }
+
+    /// [`Interp::global_put`]; for an assignment (`attrs` `None`),
+    /// `strict` says what a refusal does: a `TypeError` in strict code,
+    /// nothing in sloppy code (`undefined = 1`, task 1.13d). `None` keeps
+    /// the old clean failure.
+    fn global_put_strict(
+        &mut self,
+        key: u32,
+        v: Value,
+        attrs: Option<Attrs>,
+        strict: Option<bool>,
+    ) -> Result<(), Thrown> {
         let object = &self.globals.object;
         let done = self.s.scope(|n| {
             let nogc = n.nogc();
             let o = n.root(object.get(nogc));
             let k = n.root(nogc.handle::<JsString>(key).expect("names are live atoms"));
             let Some(v) = rooted(n, v) else {
-                return Ok(false);
+                return Ok(None);
             };
             match attrs {
-                // A setter (none on the global object yet) is refused
-                // until task 1.8e calls it.
-                None => object::set(n, o, k, v).map(|r| r == SetResult::Done(true)),
-                Some(a) => object::define(n, o, k, v, a),
+                // A setter is refused until the global object can call
+                // one (none is made there yet).
+                None => object::set(n, o, k, v).map(|r| match r {
+                    SetResult::Done(ok) => Some(ok),
+                    SetResult::Setter(_) => None,
+                }),
+                Some(a) => object::define(n, o, k, v, a).map(Some),
             }
         });
-        match done {
-            Ok(true) => Ok(()),
-            // Refused (nothing on the global object is non-writable yet)
-            // or a value no property can hold.
-            Ok(false) => self.fail(),
-            Err(_) => Err(self.out_of_memory()),
+        match (done, strict) {
+            (Ok(Some(true)), _) => Ok(()),
+            // A non-writable global (NaN, Infinity, undefined since 1.13d).
+            (Ok(Some(false)), Some(false)) => Ok(()),
+            (Ok(Some(false)), Some(true)) => Err(self.error(ErrorKind::PropertyRefused)),
+            // Refused, a setter, or a value no property can hold.
+            (Ok(_), _) => self.fail(),
+            (Err(_), _) => Err(self.out_of_memory()),
         }
     }
 
@@ -2423,14 +2566,46 @@ impl OpCtx for Interp<'_, '_> {
             Kind::Undefined | Kind::Null => Ok(Value::object(HeapRef(
                 self.globals.object.get(self.s.nogc()).offset(),
             ))),
-            // ToObject of a primitive needs the wrapper objects (1.13).
-            _ => self.fail(),
+            // ToObject of a primitive (task 1.13d), bound once: the
+            // frame's `this` becomes the wrapper (D-059's gap).
+            _ => {
+                let o = self.box_this(v)?;
+                self.set_slot(THIS, o.to_bits());
+                Ok(o)
+            }
         }
     }
     fn rt_instance_of(&mut self, v: Value, target: Value) -> Completion {
-        // InstanceofOperator: no Symbol.hasInstance yet, so every function
-        // uses Function.prototype's default, OrdinaryHasInstance (§7.3.21).
+        // InstanceofOperator (§13.10.2). Step 2: a script-defined
+        // @@hasInstance would be called (Function.prototype's default
+        // and calls from here come later, 1.13b): a clean failure. Without
+        // one every function uses OrdinaryHasInstance (§7.3.21).
         let nogc = self.s.nogc();
+        if let (Some(t), Some(sym)) = (
+            cell_of::<Object>(nogc, target, CellKind::Object),
+            self.intrinsics.symbols.as_ref(),
+        ) {
+            let w = sym.well_known[builtins::WellKnown::HasInstance as usize].get(nogc);
+            match object::get(nogc, t, crate::symbol::key_cell(w)) {
+                // Function.prototype's default, still to come, would be
+                // found by a non-callable object inheriting it.
+                object::Got::Value(h)
+                    if h.is_undefined()
+                        && function_word(nogc, target).is_none()
+                        && builtins::unfinished_symbol(
+                            nogc,
+                            self.intrinsics,
+                            self.global_value(),
+                            target,
+                            w.offset(),
+                        ) =>
+                {
+                    return self.fail();
+                }
+                object::Got::Value(h) if h.is_undefined() || h.is_null() => {}
+                _ => return self.fail(),
+            }
+        }
         if function_word(nogc, target).is_none() {
             return Err(self.error(ErrorKind::BadInstanceOf));
         }
@@ -2502,15 +2677,42 @@ impl OpCtx for Interp<'_, '_> {
         }
         // Sloppy code creates a configurable property (an implicit
         // global).
-        self.global_put(key, v, None)
+        self.global_put_strict(key, v, None, Some(strict))
     }
     fn rt_declare_global(&mut self, name: Value, kind: GlobalKind) -> Result<(), Thrown> {
         let (key, units) = self.name_key(name)?;
         let lexical = self.lexical(&units).is_some();
         match kind {
-            GlobalKind::Var => {
+            GlobalKind::Var | GlobalKind::Function => {
                 if lexical {
                     return Err(self.error(ErrorKind::GlobalRedeclaration));
+                }
+                // CanDeclareGlobalFunction (§9.1.1.4.16): a
+                // non-configurable property must be a writable, enumerable
+                // data property.
+                if kind == GlobalKind::Function {
+                    let existing = self.global_own(key);
+                    if let Some((pv, a)) = existing {
+                        let ok = a.contains(Attrs::CONFIGURABLE)
+                            || (matches!(pv, PropertyValue::Data(_))
+                                && a.contains(Attrs::WRITABLE)
+                                && a.contains(Attrs::ENUMERABLE));
+                        if !ok {
+                            return Err(self.throw_error(
+                                ErrorType::Type,
+                                "a global function declaration clashes with a fixed property",
+                            ));
+                        }
+                    }
+                    // CreateGlobalFunctionBinding (§9.1.1.4.18): missing or
+                    // configurable, the binding becomes a writable,
+                    // enumerable, non-configurable data property (the
+                    // function is stored into it next).
+                    if !matches!(existing, Some((_, a)) if !a.contains(Attrs::CONFIGURABLE)) {
+                        let attrs = Attrs(Attrs::WRITABLE.0 | Attrs::ENUMERABLE.0);
+                        self.global_put(key, Value::UNDEFINED, Some(attrs))?;
+                    }
+                    return Ok(());
                 }
                 // CreateGlobalVarBinding: an existing property (an
                 // implicit global, say) stays as it is.
@@ -2546,6 +2748,9 @@ impl OpCtx for Interp<'_, '_> {
     }
 
     fn rt_add(&mut self, a: Value, b: Value) -> Completion {
+        if coerce::slow(a) || coerce::slow(b) {
+            return self.add_slow(a, b);
+        }
         if a.is_string() || b.is_string() {
             return self.concat_values(a, b);
         }
@@ -2558,6 +2763,9 @@ impl OpCtx for Interp<'_, '_> {
         self.numbers(a, b, |x, y| x * y)
     }
     fn rt_less_than(&mut self, a: Value, b: Value) -> Completion {
+        if coerce::slow(a) || coerce::slow(b) {
+            return self.compare_slow(None, a, b);
+        }
         self.flatten(a);
         self.flatten(b);
         if let Some(o) = self.string_order(a, b) {
@@ -2576,6 +2784,9 @@ impl OpCtx for Interp<'_, '_> {
         self.numbers(a, b, |x, y| number::numeric(op, x, y))
     }
     fn rt_compare(&mut self, op: CompareOp, a: Value, b: Value) -> Completion {
+        if coerce::slow(a) || coerce::slow(b) {
+            return self.compare_slow(Some(op), a, b);
+        }
         self.flatten(a);
         self.flatten(b);
         if let Some(o) = self.string_order(a, b) {
@@ -2588,6 +2799,9 @@ impl OpCtx for Interp<'_, '_> {
         self.predicate(a, b, |x, y| number::compare(op, x, y))
     }
     fn rt_unary(&mut self, op: UnaryOp, a: Value) -> Completion {
+        if coerce::slow(a) {
+            return self.unary_slow(op, a);
+        }
         self.flatten(a);
         match self.num(a) {
             Some(x) => Ok(Value::number(number::unary(op, x))),
@@ -2608,9 +2822,8 @@ impl OpCtx for Interp<'_, '_> {
             }
             return Ok(Value::from_bool(self.same_string(a, b)));
         }
-        let object = |v: Value| matches!(v.kind(), Kind::Object(_));
-        if object(a) && object(b) {
-            return Ok(Value::from_bool(a == b));
+        if coerce::slow(a) || coerce::slow(b) {
+            return self.loose_equal_slow(a, b);
         }
         self.predicate(a, b, |x, y| x == y)
     }
@@ -2664,6 +2877,12 @@ impl OpCtx for Interp<'_, '_> {
     fn rt_to_string(&mut self, v: Value) -> Completion {
         match self.text(v) {
             Some(units) => self.make_string(&units),
+            // ToString of a symbol is a TypeError (task 1.13c).
+            None if crate::symbol::of_value(self.s.nogc(), v).is_some() => {
+                Err(self.throw_error(ErrorType::Type, "cannot convert a symbol to a string"))
+            }
+            // An object through ToPrimitive (task 1.13d).
+            None if matches!(v.kind(), Kind::Object(_)) => self.string_of_object(v),
             None => self.fail(),
         }
     }
@@ -2705,8 +2924,84 @@ impl OpCtx for Interp<'_, '_> {
             self.flatten(obj);
         }
         let nogc = self.s.nogc();
+        // A symbol's properties are Symbol.prototype's, with the symbol as
+        // the receiver (task 1.13c).
+        let receiver = obj;
+        let obj = match obj.kind() {
+            Kind::Other(..) => {
+                match (crate::symbol::of_value(nogc, obj), &self.intrinsics.symbols) {
+                    (Some(_), Some(sym)) => {
+                        Value::object(HeapRef(sym.prototype.get(nogc).offset()))
+                    }
+                    _ => obj,
+                }
+            }
+            // A primitive's other properties are its prototype's, with the
+            // primitive as the receiver (task 1.13d); a string keeps its
+            // own indices and `length`.
+            Kind::Bool(_) | Kind::Int32(_) | Kind::Double(_) | Kind::String(_) => {
+                // (A string's indices are handled below, past its length
+                // too, without looking at the string twice.)
+                let own = obj.is_string()
+                    && match &key {
+                        Key::Index(_) => true,
+                        Key::Name(units) => is_length(units),
+                        Key::Symbol(_) => false,
+                    };
+                match (&self.intrinsics.primitives, own) {
+                    (Some(p), false) => {
+                        let proto = match obj.kind() {
+                            Kind::Bool(_) => &p.boolean_prototype,
+                            Kind::String(_) => &p.string_prototype,
+                            _ => &p.number_prototype,
+                        };
+                        Value::object(HeapRef(proto.get(nogc).offset()))
+                    }
+                    _ => obj,
+                }
+            }
+            _ => obj,
+        };
         match (self.base(obj), &key) {
             (Base::Object(o), Key::Index(i)) => Ok(elements::get(nogc, o, *i)),
+            (Base::Object(o), Key::Symbol(sym)) => {
+                let found = nogc.handle::<JsString>(*sym).and_then(|k| {
+                    let mut cur = Some(o.cast::<Object>());
+                    while let Some(obj) = cur {
+                        if let Some((v, _)) = object::get_own(nogc, obj, k) {
+                            return Some(v);
+                        }
+                        cur = object::prototype(nogc, obj);
+                    }
+                    None
+                });
+                match found {
+                    Some(PropertyValue::Data(v)) => Ok(v),
+                    // A well-known-symbol method the built-ins will have.
+                    None if builtins::unfinished_symbol(
+                        nogc,
+                        self.intrinsics,
+                        self.global_value(),
+                        obj,
+                        *sym,
+                    ) =>
+                    {
+                        Ok(self.fail()?)
+                    }
+                    None => Ok(Value::UNDEFINED),
+                    Some(PropertyValue::Accessor { get, .. }) if get.is_undefined() => {
+                        Ok(Value::UNDEFINED)
+                    }
+                    Some(PropertyValue::Accessor { get, .. }) => {
+                        self.pending = Some(PendingCall {
+                            callee: get,
+                            this: receiver,
+                            arg: None,
+                        });
+                        Err(Detour::Call)
+                    }
+                }
+            }
             (Base::Object(o), Key::Name(units)) => {
                 if is_length(units) && elements::is_array(nogc, o) {
                     return Ok(Value::number(f64::from(elements::length(nogc, o))));
@@ -2754,7 +3049,7 @@ impl OpCtx for Interp<'_, '_> {
                         // found.
                         self.pending = Some(PendingCall {
                             callee: get,
-                            this: obj,
+                            this: receiver,
                             arg: None,
                         });
                         Err(Detour::Call)
@@ -2767,8 +3062,12 @@ impl OpCtx for Interp<'_, '_> {
             }
             (Base::String(s, len), Key::Index(i)) => {
                 if *i >= len {
-                    // Nothing on String.prototype has an index key.
-                    return Ok(Value::UNDEFINED);
+                    // Past the end: the prototype chain's element (task
+                    // 1.13d).
+                    return Ok(match &self.intrinsics.primitives {
+                        Some(p) => elements::get(nogc, p.string_prototype.get(nogc), *i),
+                        None => Value::UNDEFINED,
+                    });
                 }
                 let unit = string::unit_at(nogc, s, *i).expect("below the length");
                 Ok(self.make_string(&[unit])?)
@@ -2789,6 +3088,20 @@ impl OpCtx for Interp<'_, '_> {
             return Err(self.error(ErrorKind::NullishBase).into());
         }
         let key = self.key(key)?;
+        // A non-writable well-known-symbol member the built-ins will have
+        // (Function.prototype[@@hasInstance], ...) would refuse.
+        if let Key::Symbol(sym) = key {
+            let base = if matches!(self.base(obj), Base::Object(_)) {
+                obj
+            } else {
+                Value::UNDEFINED
+            };
+            let nogc = self.s.nogc();
+            let g = self.global_value();
+            if builtins::unfinished_symbol(nogc, self.intrinsics, g, base, sym) {
+                return Ok(self.fail()?);
+            }
+        }
         if matches!(&key, Key::Name(u) if u.iter().copied().eq("__proto__".encode_utf16())) {
             // The Object.prototype accessor sets the prototype (1.13).
             return Ok(self.fail()?);
@@ -2806,9 +3119,21 @@ impl OpCtx for Interp<'_, '_> {
                     return Err(Detour::Call);
                 }
             },
-            // The wrapper object is the receiver: OrdinarySet refuses (no
-            // setters on the prototypes yet).
-            Base::String(..) | Base::Primitive => false,
+            // OrdinarySet with a primitive receiver (task 1.13d): an own
+            // string index or `length` refuses, an inherited setter runs
+            // with the primitive as `this`, anything else refuses (the
+            // receiver isn't an object).
+            Base::String(..) | Base::Primitive => match self.primitive_setter(obj, &key) {
+                Some(f) => {
+                    self.pending = Some(PendingCall {
+                        callee: f,
+                        this: obj,
+                        arg: Some(v),
+                    });
+                    return Err(Detour::Call);
+                }
+                None => false,
+            },
             Base::Nullish | Base::Other => return Ok(self.fail()?),
         };
         if !ok && strict {
@@ -2839,10 +3164,10 @@ impl OpCtx for Interp<'_, '_> {
         let Base::Object(_) = self.base(obj) else {
             return self.fail();
         };
-        let Key::Name(units) = key else {
+        if let Key::Index(_) = key {
             // The elements store has no accessors yet (D-040).
             return self.fail();
-        };
+        }
         let tables = &mut *self.tables;
         let done = self.s.scope(|n| {
             let nogc = n.nogc();
@@ -2851,7 +3176,14 @@ impl OpCtx for Interp<'_, '_> {
             let Some(f) = rooted(n, f) else {
                 return Ok(false);
             };
-            let k = string::atom_units(n, tables, &units)?.bind(n.nogc());
+            let k = match &key {
+                Key::Name(units) => string::atom_units(n, tables, units)?.bind(n.nogc()),
+                Key::Symbol(sym) => match n.nogc().handle::<JsString>(*sym) {
+                    Some(k) => k,
+                    None => return Ok(false),
+                },
+                Key::Index(_) => unreachable!("turned away above"),
+            };
             let k = n.root(k);
             let half = Some(f);
             let desc = Descriptor {
@@ -2900,8 +3232,28 @@ impl OpCtx for Interp<'_, '_> {
                     }
                 }
             }
+            (Base::Object(o), Key::Symbol(sym)) => {
+                // A non-configurable member the built-ins will have.
+                let g = self.global_value();
+                let ov = Value::object(HeapRef(o.offset()));
+                if builtins::unfinished_own_symbol(self.s.nogc(), self.intrinsics, g, ov, sym) {
+                    return self.fail();
+                }
+                let o = o.offset();
+                let done = self.s.scope(|n| {
+                    let nogc = n.nogc();
+                    let o = n.root(nogc.handle::<Object>(o).expect("a live object"));
+                    let k = n.root(nogc.handle::<JsString>(sym).expect("a live symbol"));
+                    object::delete(n, o, k)
+                });
+                match done {
+                    Ok(gone) => gone,
+                    Err(_) => return Err(self.out_of_memory()),
+                }
+            }
             (Base::String(_, len), Key::Index(i)) => i >= len,
             (Base::String(..), Key::Name(units)) => !is_length(&units),
+            (Base::String(..), Key::Symbol(_)) => true,
             (Base::Primitive, _) => true,
             (Base::Nullish | Base::Other, _) => return self.fail(),
         };
@@ -2921,6 +3273,13 @@ impl OpCtx for Interp<'_, '_> {
             unreachable!("checked above")
         };
         let has = self.has(o, &key);
+        if !has
+            && matches!(&key, Key::Symbol(sym)
+                if builtins::unfinished_symbol(
+                    self.s.nogc(), self.intrinsics, self.global_value(), obj, *sym))
+        {
+            return self.fail();
+        }
         if !has
             && matches!(&key, Key::Name(u)
                 if builtins::unfinished_name(

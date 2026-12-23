@@ -179,8 +179,7 @@ fn unfinished_builtins_fail_cleanly() {
         "var a = Object.keys({ x: 1 }); var result = a.toLocaleString();",
         "var result = (function () {}).constructor;",
         "var o = {}; var result = o.__proto__;",
-        "var result = Object.getOwnPropertyDescriptor(String, 'prototype');",
-        "var result = Object.hasOwn(String, 'fromCharCode');",
+        "var result = Object.hasOwn(String, 'raw');",
         "var result = Object.prototype.hasOwnProperty('__proto__');",
         "var result = Object.getOwnPropertyNames(Object.getPrototypeOf(Object.keys({})));",
         "var result = Object.getOwnPropertyNames(Object.prototype);",
@@ -191,7 +190,6 @@ fn unfinished_builtins_fail_cleanly() {
         "var src = {}; Object.defineProperty(src, '__proto__', { value: {}, enumerable: true }); var result = Object.assign({}, src);",
         "var result = typeof toString;",
         "var result = toString();",
-        "var g = (function () { return this; })(); var result = g.hasOwnProperty('Boolean');",
         "var g = (function () { return this; })(); var result = Object.getOwnPropertyNames(g);",
     ] {
         let f = compile_script_source(src).unwrap();

@@ -17,12 +17,14 @@ const ARRAY: u8 = 1;
 const FUNCTION: u8 = 2;
 /// The `String` constructor's own (1.13e).
 const STRING: u8 = 4;
-/// The `Object` constructor's that need iterators or symbols (1.13c).
+/// The `Object` constructor's that need iterators.
 const OBJECT: u8 = 8;
 /// `Object.prototype`'s Annex B members.
 const ANNEX_B: u8 = 16;
 /// The global object's standard properties (built-ins to come).
 const GLOBAL: u8 = 32;
+/// `String.prototype`'s methods (1.13e).
+const STRING_PROTO: u8 = 64;
 
 /// Which unfinished lists name `units` (a bit per list; 0 for most keys,
 /// decided without allocating).
@@ -66,10 +68,7 @@ fn class(units: &[u16]) -> u8 {
         "flat" => ARRAY,
         "flatMap" => ARRAY,
         "forEach" => ARRAY,
-        "fromCharCode" => STRING,
-        "fromCodePoint" => STRING,
         "fromEntries" => OBJECT,
-        "getOwnPropertySymbols" => OBJECT,
         "groupBy" => OBJECT,
         "includes" => ARRAY,
         "indexOf" => ARRAY,
@@ -152,6 +151,26 @@ fn class(units: &[u16]) -> u8 {
         "parseInt" => GLOBAL,
         "undefined" => GLOBAL,
         "unescape" => GLOBAL,
+        "anchor" => STRING_PROTO,
+        "big" => STRING_PROTO,
+        "blink" => STRING_PROTO,
+        "bold" => STRING_PROTO,
+        "fixed" => STRING_PROTO,
+        "fontcolor" => STRING_PROTO,
+        "fontsize" => STRING_PROTO,
+        "italics" => STRING_PROTO,
+        "link" => STRING_PROTO,
+        "localeCompare" => STRING_PROTO,
+        "match" => STRING_PROTO,
+        "matchAll" => STRING_PROTO,
+        "normalize" => STRING_PROTO,
+        "replace" => STRING_PROTO,
+        "replaceAll" => STRING_PROTO,
+        "search" => STRING_PROTO,
+        "small" => STRING_PROTO,
+        "strike" => STRING_PROTO,
+        "sub" => STRING_PROTO,
+        "sup" => STRING_PROTO,
         _ => 0,
     }
 }
@@ -183,10 +202,7 @@ const ALL: &[(&str, u8)] = &[
     ("flat", ARRAY),
     ("flatMap", ARRAY),
     ("forEach", ARRAY),
-    ("fromCharCode", STRING),
-    ("fromCodePoint", STRING),
     ("fromEntries", OBJECT),
-    ("getOwnPropertySymbols", OBJECT),
     ("groupBy", OBJECT),
     ("includes", ARRAY),
     ("indexOf", ARRAY),
@@ -269,6 +285,26 @@ const ALL: &[(&str, u8)] = &[
     ("parseInt", GLOBAL),
     ("undefined", GLOBAL),
     ("unescape", GLOBAL),
+    ("anchor", STRING_PROTO),
+    ("big", STRING_PROTO),
+    ("blink", STRING_PROTO),
+    ("bold", STRING_PROTO),
+    ("fixed", STRING_PROTO),
+    ("fontcolor", STRING_PROTO),
+    ("fontsize", STRING_PROTO),
+    ("italics", STRING_PROTO),
+    ("link", STRING_PROTO),
+    ("localeCompare", STRING_PROTO),
+    ("match", STRING_PROTO),
+    ("matchAll", STRING_PROTO),
+    ("normalize", STRING_PROTO),
+    ("replace", STRING_PROTO),
+    ("replaceAll", STRING_PROTO),
+    ("search", STRING_PROTO),
+    ("small", STRING_PROTO),
+    ("strike", STRING_PROTO),
+    ("sub", STRING_PROTO),
+    ("sup", STRING_PROTO),
 ];
 
 /// Whether `holder` lacks own property `units` (no atom means none).
@@ -292,6 +328,12 @@ fn holder_list(nogc: NoGc<'_>, intr: &Intrinsics, global: Value, o: Value) -> u8
         ANNEX_B
     } else if o == global {
         GLOBAL
+    } else if intr
+        .primitives
+        .as_ref()
+        .is_some_and(|p| is(&p.string_prototype))
+    {
+        STRING_PROTO
     } else {
         match builtin_of(nogc, o) {
             Some(Builtin::String) => STRING,
@@ -321,11 +363,87 @@ pub(crate) fn unfinished_own(
     };
     match units {
         Some(u) => class(u) & list != 0 && lacks(nogc, tables, obj, u),
-        None => ALL.iter().any(|&(n, bits)| {
-            let u: Vec<u16> = n.encode_utf16().collect();
-            bits & list != 0 && lacks(nogc, tables, obj, &u)
-        }),
+        None => {
+            ALL.iter().any(|&(n, bits)| {
+                let u: Vec<u16> = n.encode_utf16().collect();
+                bits & list != 0 && lacks(nogc, tables, obj, &u)
+            }) || unfinished_symbols(nogc, intr)
+                .any(|(sym, bits)| bits & list != 0 && lacks_symbol(nogc, obj, sym))
+        }
     }
+}
+
+/// The well-known-symbol keys built-ins will have, with their lists:
+/// `Function.prototype[@@hasInstance]` (1.13b),
+/// `Array.prototype[@@iterator]` and `[@@unscopables]` (1.13f).
+fn unfinished_symbols<'a>(
+    nogc: NoGc<'a>,
+    intr: &'a Intrinsics,
+) -> impl Iterator<Item = (u32, u8)> + 'a {
+    use super::WellKnown;
+    let table = [
+        (WellKnown::HasInstance, FUNCTION),
+        (WellKnown::Iterator, ARRAY),
+        (WellKnown::Unscopables, ARRAY),
+        (WellKnown::Iterator, STRING_PROTO),
+    ];
+    table.into_iter().filter_map(move |(w, bits)| {
+        let sym = intr.symbols.as_ref()?;
+        Some((sym.well_known[w as usize].get(nogc).offset(), bits))
+    })
+}
+
+/// Whether `holder` lacks own property symbol `sym` (a cell offset).
+fn lacks_symbol(nogc: NoGc<'_>, holder: Gc<'_, Object>, sym: u32) -> bool {
+    match nogc.handle::<crate::JsString>(sym) {
+        Some(k) => object::get_own(nogc, holder, k).is_none(),
+        None => true,
+    }
+}
+
+/// The lists that name symbol `sym` (a cell offset).
+fn symbol_class(nogc: NoGc<'_>, intr: &Intrinsics, sym: u32) -> u8 {
+    unfinished_symbols(nogc, intr)
+        .filter(|&(s, _)| s == sym)
+        .fold(0, |acc, (_, bits)| acc | bits)
+}
+
+/// [`unfinished_own`] for symbol key `sym` (a cell offset).
+pub(crate) fn unfinished_own_symbol(
+    nogc: NoGc<'_>,
+    intr: &Intrinsics,
+    global: Value,
+    o: Value,
+    sym: u32,
+) -> bool {
+    let list = holder_list(nogc, intr, global, o);
+    if list == 0 || symbol_class(nogc, intr, sym) & list == 0 {
+        return false;
+    }
+    cell_of::<Object>(nogc, o, CellKind::Object).is_some_and(|obj| lacks_symbol(nogc, obj, sym))
+}
+
+/// [`unfinished_name`] for symbol key `sym` (a cell offset).
+pub(crate) fn unfinished_symbol(
+    nogc: NoGc<'_>,
+    intr: &Intrinsics,
+    global: Value,
+    base: Value,
+    sym: u32,
+) -> bool {
+    let bits = symbol_class(nogc, intr, sym);
+    if bits == 0 {
+        return false;
+    }
+    let mut cur = cell_of::<Object>(nogc, base, CellKind::Object);
+    while let Some(o) = cur {
+        let list = holder_list(nogc, intr, global, Value::object(HeapRef(o.offset())));
+        if list & bits != 0 && lacks_symbol(nogc, o, sym) {
+            return true;
+        }
+        cur = object::prototype(nogc, o);
+    }
+    false
 }
 
 /// Whether looking up named property `units` on object `base` would

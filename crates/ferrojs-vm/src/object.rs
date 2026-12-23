@@ -179,6 +179,9 @@ pub const ERROR_DATA: u64 = 1 << 11;
 /// whose internal word's high half is an environment cell holding the
 /// bound target, `this` and arguments; task 1.13b, D-091).
 pub const BOUND: u64 = 1 << 12;
+/// Header flag: a primitive wrapper object, its value in a trailing word
+/// (task 1.13d, D-074).
+pub const WRAPPER: u64 = 1 << 13;
 
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
@@ -247,6 +250,47 @@ pub fn new_function_object(
     );
     nogc.write_ref(o, 4, Some(root.get(nogc)));
     Ok(o.unbind())
+}
+
+/// A primitive wrapper object (task 1.13d, D-074): a Boolean, Number,
+/// String or Symbol object whose \[\[BooleanData\]\] (etc.) is the
+/// primitive value in a trailing word after the inline slots, like a
+/// function's internal word (traced as a value).
+pub fn new_wrapper_object(
+    s: &mut Scope<'_>,
+    t: &mut Tables,
+    proto: Root<'_, Object>,
+    value: RootedValue<'_>,
+) -> Result<Unbound<Object>, AllocError> {
+    let inline = DEFAULT_INLINE;
+    let root = shape::root_shape(s, t, Some(proto), inline)?.bind(s.nogc());
+    let root = s.root(root);
+    let cell = s.alloc::<Object>(INLINE + 8 * inline + 8)?;
+    let nogc = s.nogc();
+    let o = cell.bind(nogc);
+    let undefined = Value::UNDEFINED.to_bits();
+    for i in 0..inline {
+        nogc.write_u64(o, INLINE + 8 * i, undefined);
+    }
+    let (bits, _) = value.resolve(nogc);
+    // An initializing store into a cell allocated just now.
+    nogc.write_value_bits(o, INLINE + 8 * inline, bits, None::<Gc<'_, ()>>);
+    nogc.write_u64(
+        o,
+        0,
+        CellKind::Object as u64 | WRAPPER | (inline as u64) << 16,
+    );
+    nogc.write_ref(o, 4, Some(root.get(nogc)));
+    Ok(o.unbind())
+}
+
+/// The primitive value a wrapper object holds, if `o` is one.
+pub fn wrapped_value(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Option<Value> {
+    let h = header(nogc, o);
+    if h & WRAPPER == 0 {
+        return None;
+    }
+    Value::from_bits_checked(nogc.read_u64(o, INLINE + 8 * inline_count(h)))
 }
 
 /// Offset of function object `o`'s internal word.
@@ -347,7 +391,10 @@ pub fn get_own(
     o: Gc<'_, Object>,
     key: Gc<'_, JsString>,
 ) -> Option<(PropertyValue, Attrs)> {
-    debug_assert!(crate::string::is_atom(nogc, key), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, key),
+        "property keys are atoms or symbols"
+    );
     let p = shape::lookup(nogc, shape(nogc, o), key)?;
     Some((read_property(nogc, o, p), p.attrs))
 }
@@ -356,7 +403,10 @@ pub fn get_own(
 /// the prototype chain; `undefined` if absent. An accessor's getter is
 /// for the caller to call. `key` must be an atom.
 pub fn get(nogc: NoGc<'_>, o: Gc<'_, Object>, key: Gc<'_, JsString>) -> Got {
-    debug_assert!(crate::string::is_atom(nogc, key), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, key),
+        "property keys are atoms or symbols"
+    );
     let mut cur = Some(o.cast::<Object>());
     while let Some(obj) = cur {
         match get_own(nogc, obj, key) {
@@ -402,7 +452,10 @@ pub fn set(
 ) -> Result<SetResult, AllocError> {
     let nogc = s.nogc();
     let (obj, k) = (o.get(nogc), key.get(nogc));
-    debug_assert!(crate::string::is_atom(nogc, k), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, k),
+        "property keys are atoms or symbols"
+    );
     if let Some(p) = shape::lookup(nogc, shape(nogc, obj), k) {
         if p.attrs.contains(Attrs::ACCESSOR) {
             let pair = pair_of(nogc, read_slot(nogc, obj, p.slot));
@@ -510,7 +563,10 @@ pub fn define_property(
     );
     let nogc = s.nogc();
     let (obj, k) = (o.get(nogc), key.get(nogc));
-    debug_assert!(crate::string::is_atom(nogc, k), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, k),
+        "property keys are atoms or symbols"
+    );
     let sh = shape(nogc, obj);
     let flag = |b: Option<bool>, a: Attrs| if b == Some(true) { a } else { Attrs(0) };
     let Some(current) = shape::lookup(nogc, sh, k) else {
@@ -647,7 +703,10 @@ pub fn delete(
 ) -> Result<bool, AllocError> {
     let nogc = s.nogc();
     let (obj, k) = (o.get(nogc), key.get(nogc));
-    debug_assert!(crate::string::is_atom(nogc, k), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, k),
+        "property keys are atoms or symbols"
+    );
     let sh = shape(nogc, obj);
     let Some(p) = shape::lookup(nogc, sh, k) else {
         return Ok(true);

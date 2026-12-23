@@ -228,6 +228,10 @@ pub enum GlobalKind {
     Let,
     /// `const`: like `let`, immutable once initialized.
     Const,
+    /// A function declaration: like `var`, but an existing
+    /// non-configurable property that isn't a writable, enumerable data
+    /// property refuses it (CanDeclareGlobalFunction; task 1.13d).
+    Function,
 }
 
 impl GlobalKind {
@@ -238,6 +242,7 @@ impl GlobalKind {
             0 => Some(GlobalKind::Var),
             1 => Some(GlobalKind::Let),
             2 => Some(GlobalKind::Const),
+            3 => Some(GlobalKind::Function),
             _ => None,
         }
     }
@@ -247,6 +252,7 @@ impl GlobalKind {
             GlobalKind::Var => 0,
             GlobalKind::Let => 1,
             GlobalKind::Const => 2,
+            GlobalKind::Function => 3,
         }
     }
 }

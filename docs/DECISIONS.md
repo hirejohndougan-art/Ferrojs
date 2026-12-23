@@ -2129,3 +2129,140 @@ planning document and gets logged here as each is implemented.
 - **Rejected:** `slice::sort_by` (it can't stop at a thrown comparison,
   and it may panic on an inconsistent comparator); keeping each value
   as its own temporary (that limits a sort to the frame stack's size).
+## D-073 Symbols: their own cells, keyed by identity in shapes
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13c (lane A,
+  held for John's merge). Inside D-001 (symbols already had their
+  `OtherKind` tag) and D-060 (keys hashed by offset).
+- **Choice:** a symbol is a `Symbol` cell (kind 13: header, description
+  value), valued `Value::other(Symbol, cell)`. Symbols are property keys
+  by identity: their cell goes where an atom goes in shapes, key tables
+  and dictionaries, which compare and hash by offset; the object model's
+  key parameters stay typed `JsString`, a symbol cell is cast to it
+  (`symbol::key_cell`) and listings tell them apart by the kind byte.
+  `RootedValue::Symbol` roots one. `Symbol.for`'s registry is in
+  `Tables` (strong, with a set of offsets for `keyFor`). Built-ins: the
+  `Symbol` constructor, `for`, `keyFor`, the 13 well-known symbols,
+  `Symbol.prototype` (`toString`, `valueOf`, `description`,
+  `@@toPrimitive`, `@@toStringTag`), `Object.getOwnPropertySymbols`,
+  `@@toStringTag` in `Object.prototype.toString`, `@@toPrimitive` in
+  the built-ins' ToPrimitive, `String(symbol)`. The interpreter gets
+  symbol keys (`o[sym]`, literals, accessors, `in`, `delete`), symbol
+  bases for reads (`sym.description`, Symbol.prototype with the symbol
+  as receiver), and TypeErrors for a symbol in `+` and templates.
+  `instanceof` fails cleanly when a `@@hasInstance` would be called.
+  Members still to come (`Function.prototype[@@hasInstance]`,
+  `Array.prototype[@@iterator]`, `[@@unscopables]`) fail cleanly on
+  read, write, define, delete and reflection.
+- **Why:** reusing the offset-keyed shape machinery needs no new key
+  representation; a cast at one boundary is cheaper than making every
+  object-model function generic.
+- **Rejected:** symbols as specially flagged string cells (a string
+  API would accept them silently); a separate symbol-keyed property
+  table per object (a second lookup on every miss).
+- **Known gaps:** wrapper objects (`Object(sym)`), the interpreter's
+  own ToPrimitive, ToNumber and loose equality of symbols, writes and
+  deletes on symbol bases (1.13d); host functions see a symbol as an
+  object; computed-key function names are `""` (as for string keys).
+  Shape transitions are strong (Phase 1), so a fresh symbol used as a
+  key on fresh objects is never collected and lengthens the root
+  shape's sibling scan, as distinct computed string keys already do;
+  weak transitions (Phase 5) fix both.
+- **Review:** three Critic rounds, all findings fixed (symbol keys
+  rooted across script calls, unfinished well-known-symbol members on
+  every path, user `@@toPrimitive` / `@@hasInstance`, toStringTag up
+  the chain); the round-3 fixes had no fourth review.
+
+## D-074 Primitive wrappers with a trailing value word; operators convert through the built-ins
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13d (lane A,
+  held for John's merge).
+- **Choice:** a Boolean, Number, String or Symbol object is an ordinary
+  object with header flag `WRAPPER` (bit 12) and its primitive in a
+  trailing word after the inline slots, like a function's internal word
+  (D-057), traced as a value. ToObject makes them (prototypes
+  `Boolean.prototype`, `Number.prototype`, `String.prototype`,
+  `Symbol.prototype`). A String object's indices live in a dense
+  elements store flagged `DENSE_FROZEN` (every element enumerable,
+  neither writable nor configurable; Latin-1 characters as shared
+  atoms), plus a non-writable `length`; a different element turns the
+  store sparse first. The interpreter's operators convert objects and
+  symbols through the built-ins (`interp/coerce.rs`: ToPrimitive with
+  `@@toPrimitive`, ToNumber, ToString, ToPropertyKey, IsLooselyEqual,
+  IsLessThan, in the spec's order), behind a kind check that keeps the
+  number and string fast paths as they were. Primitive bases read
+  their prototype (`(5).toFixed(2)`) and call inherited setters with
+  the primitive as `this`. Sloppy `this` is boxed once per call (the
+  frame's `this` slot is overwritten, closing D-059's gap). Sloppy
+  writes to a non-writable global are ignored (strict: TypeError), and
+  function declarations get `GlobalKind::Function` for
+  CanDeclareGlobalFunction and CreateGlobalFunctionBinding. New globals:
+  `Boolean`, `Number`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`,
+  `globalThis`, `NaN`, `Infinity`, `undefined`.
+- **Why:** one trailing word reuses the function-object layout and the
+  tracer; a frozen dense store keeps String objects' index reads O(1).
+- **Rejected:** wrapper data as a hidden property (visible to
+  reflection); a lazy String exotic \[\[GetOwnProperty\]\] (every
+  reflection path would need it; may come later for the cost below);
+  making every built-in conversion a separate interpreter op.
+- **Known gaps:** boxing a string copies all its indices (O(n) per
+  sloppy method call on a long string); a String object with an extra
+  index turns sparse (linear lookup, D-040); GlobalDeclarationInstantiation
+  still creates bindings one by one, so a failing check can leave earlier
+  ones; CanDeclareGlobal* ignore a non-extensible global object;
+  `parseInt` is approximate for radixes that aren't powers of two (as
+  the spec allows).
+- **Review:** three Critic rounds; all serious findings fixed (setters on
+  primitive prototypes, string indices past the length, global function
+  declarations, exact power-of-two `parseInt`, String object storage
+  and size limit, store rewrites on no-op defines and freeze); the
+  round-3 fixes had no fourth review.
+
+## D-075 Number formatting from the exact decimal expansion, rounded half up
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13d.
+- **Choice:** `toFixed`, `toExponential` and `toPrecision` take the
+  double's exact decimal digits from Rust's formatter and round half up
+  themselves (the spec's "pick the larger n"); only as many digits as
+  needed are formatted (`digits_for`: a shorter format can only change
+  the digits used through a carried run of 9s, which leaves too few
+  digits and falls back to the full 800-digit expansion). `toString`
+  with a radix other than 10 gives the exact integer part and fraction
+  digits until they tell the value from its neighbours (half an ulp),
+  rounding the last digit. `toExponential()` without digits uses the
+  shortest round-trip digits.
+- **Why:** correct by construction, no big-number code; the Critic
+  matched it against Node on about 330,000 outputs.
+- **Rejected:** Rust's own rounding (half to even); a hand-written
+  bignum Steele-White/Grisu (more code for the same results).
+
+## D-076 String methods on code units, read in place for string receivers
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13e (lane A,
+  held for John's merge).
+- **Choice:** `String.fromCharCode`, `String.fromCodePoint` and the
+  `String.prototype` methods that need no RegExp (`at`, `charAt`,
+  `charCodeAt`, `codePointAt`, `concat`, `endsWith`, `includes`,
+  `indexOf`, `isWellFormed`, `lastIndexOf`, `padEnd`, `padStart`,
+  `repeat`, `slice`, `split` with string separators and object
+  separators' `@@split`, `startsWith`, `substr`, `substring`, the case
+  mappings, `toWellFormed`, `trim*`, with `trimLeft`/`trimRight` the same
+  functions as `trimStart`/`trimEnd`) work on UTF-16 code units
+  (`builtins/string_methods.rs`). For a string receiver the index and
+  position methods convert their arguments first (ToString of a string
+  can't be observed), flatten a rope once and read the cell in place
+  (bulk copies for long ranges, a short in-place window before a long
+  search). Searches are linear (Knuth-Morris-Pratt past four units).
+  Case mapping is Rust's full Unicode mapping per code point (lone
+  surrogates kept); Final_Sigma uses a Case_Ignorable range table from
+  the UCD (version 16.0, Unicode License v3) and Cased derived from the
+  standard library. Too-long results are RangeErrors. U+0085 is no
+  longer JS whitespace (it is Cc, not Zs; StringToNumber and trim).
+- **Why:** code units are what the spec defines; reading in place keeps
+  per-character loops linear.
+- **Rejected:** a Unicode-properties dependency (one table is enough);
+  building the methods on Rust `String` (loses lone surrogates).
+- **Known gaps:** RegExp methods, `normalize`, `localeCompare`, the HTML
+  methods, `String.raw` and `@@iterator` fail cleanly; Case_Ignorable is
+  Unicode 16 while the mappings follow the standard library's version
+  (17 now, about 45 code points); methods other than the in-place ones
+  copy the receiver once per call; `toLocale*Case` ignore locales.
+- **Review:** three Critic rounds; all findings fixed (Final_Sigma and
+  quadratic scans, receiver copies, rope reads, NEL, bulk reads); the
+  round-3 fixes had no fourth review.

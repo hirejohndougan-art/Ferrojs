@@ -510,7 +510,7 @@ impl OpCtx for ToyCtx {
         let n = self.name_of(name)?;
         let lexical = self.global_lexical.contains_key(&n);
         match kind {
-            GlobalKind::Var => {
+            GlobalKind::Var | GlobalKind::Function => {
                 if lexical {
                     return Err(self.error(ErrorKind::GlobalRedeclaration));
                 }

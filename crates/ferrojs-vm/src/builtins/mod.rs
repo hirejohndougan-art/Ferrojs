@@ -17,12 +17,21 @@ mod array_iter;
 mod array_sort;
 mod error;
 mod function;
+mod number_format;
 mod objects;
+mod primitives;
 mod props;
 mod string;
+mod string_methods;
+mod symbol;
 mod unfinished;
+mod unicode_case;
 
-pub(crate) use unfinished::{unfinished_name, unfinished_own};
+pub(crate) use primitives::PrimitiveIntrinsics;
+pub(crate) use symbol::{SymbolIntrinsics, WellKnown};
+pub(crate) use unfinished::{
+    unfinished_name, unfinished_own, unfinished_own_symbol, unfinished_symbol,
+};
 
 pub(crate) use function::{bound_target, unwrap_call, unwrap_construct};
 
@@ -114,9 +123,65 @@ pub(crate) enum Builtin {
     ArrayProtoReduceRight,
     ArrayProtoSome,
     ArrayProtoSort,
+    ObjectGetOwnPropertySymbols,
+    Symbol,
+    SymbolFor,
+    SymbolKeyFor,
+    SymbolProtoToString,
+    SymbolProtoValueOf,
+    SymbolProtoToPrimitive,
+    SymbolProtoDescription,
+    Boolean,
+    BooleanProtoToString,
+    BooleanProtoValueOf,
+    Number,
+    NumberIsFinite,
+    NumberIsInteger,
+    NumberIsNaN,
+    NumberIsSafeInteger,
+    ParseFloat,
+    ParseInt,
+    GlobalIsNaN,
+    GlobalIsFinite,
+    NumberProtoToString,
+    NumberProtoToFixed,
+    NumberProtoToExponential,
+    NumberProtoToPrecision,
+    NumberProtoValueOf,
+    NumberProtoToLocaleString,
+    StringProtoToString,
+    StringProtoValueOf,
+    StringFromCharCode,
+    StringFromCodePoint,
+    StringAt,
+    StringCharAt,
+    StringCharCodeAt,
+    StringCodePointAt,
+    StringConcat,
+    StringEndsWith,
+    StringIncludes,
+    StringIndexOf,
+    StringIsWellFormed,
+    StringLastIndexOf,
+    StringPadEnd,
+    StringPadStart,
+    StringRepeat,
+    StringSlice,
+    StringSplit,
+    StringStartsWith,
+    StringSubstr,
+    StringSubstring,
+    StringToLocaleLowerCase,
+    StringToLocaleUpperCase,
+    StringToLowerCase,
+    StringToUpperCase,
+    StringToWellFormed,
+    StringTrim,
+    StringTrimEnd,
+    StringTrimStart,
 }
 
-const BUILTINS: [Builtin; 70] = [
+const BUILTINS: [Builtin; 126] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -187,6 +252,62 @@ const BUILTINS: [Builtin; 70] = [
     Builtin::ArrayProtoReduceRight,
     Builtin::ArrayProtoSome,
     Builtin::ArrayProtoSort,
+    Builtin::ObjectGetOwnPropertySymbols,
+    Builtin::Symbol,
+    Builtin::SymbolFor,
+    Builtin::SymbolKeyFor,
+    Builtin::SymbolProtoToString,
+    Builtin::SymbolProtoValueOf,
+    Builtin::SymbolProtoToPrimitive,
+    Builtin::SymbolProtoDescription,
+    Builtin::Boolean,
+    Builtin::BooleanProtoToString,
+    Builtin::BooleanProtoValueOf,
+    Builtin::Number,
+    Builtin::NumberIsFinite,
+    Builtin::NumberIsInteger,
+    Builtin::NumberIsNaN,
+    Builtin::NumberIsSafeInteger,
+    Builtin::ParseFloat,
+    Builtin::ParseInt,
+    Builtin::GlobalIsNaN,
+    Builtin::GlobalIsFinite,
+    Builtin::NumberProtoToString,
+    Builtin::NumberProtoToFixed,
+    Builtin::NumberProtoToExponential,
+    Builtin::NumberProtoToPrecision,
+    Builtin::NumberProtoValueOf,
+    Builtin::NumberProtoToLocaleString,
+    Builtin::StringProtoToString,
+    Builtin::StringProtoValueOf,
+    Builtin::StringFromCharCode,
+    Builtin::StringFromCodePoint,
+    Builtin::StringAt,
+    Builtin::StringCharAt,
+    Builtin::StringCharCodeAt,
+    Builtin::StringCodePointAt,
+    Builtin::StringConcat,
+    Builtin::StringEndsWith,
+    Builtin::StringIncludes,
+    Builtin::StringIndexOf,
+    Builtin::StringIsWellFormed,
+    Builtin::StringLastIndexOf,
+    Builtin::StringPadEnd,
+    Builtin::StringPadStart,
+    Builtin::StringRepeat,
+    Builtin::StringSlice,
+    Builtin::StringSplit,
+    Builtin::StringStartsWith,
+    Builtin::StringSubstr,
+    Builtin::StringSubstring,
+    Builtin::StringToLocaleLowerCase,
+    Builtin::StringToLocaleUpperCase,
+    Builtin::StringToLowerCase,
+    Builtin::StringToUpperCase,
+    Builtin::StringToWellFormed,
+    Builtin::StringTrim,
+    Builtin::StringTrimEnd,
+    Builtin::StringTrimStart,
 ];
 
 impl Builtin {
@@ -213,6 +334,9 @@ impl Builtin {
                 | Builtin::String
                 | Builtin::Object
                 | Builtin::Array
+                | Builtin::Symbol
+                | Builtin::Boolean
+                | Builtin::Number
         )
     }
 
@@ -248,7 +372,7 @@ impl Builtin {
 
     /// The built-ins installed as `Object`'s own functions, with their
     /// names and `length`s (§20.1.2).
-    const OBJECT_FUNCTIONS: [(Builtin, &'static str, u32); 20] = [
+    const OBJECT_FUNCTIONS: [(Builtin, &'static str, u32); 21] = [
         (Builtin::ObjectAssign, "assign", 2),
         (Builtin::ObjectCreate, "create", 2),
         (Builtin::ObjectDefineProperties, "defineProperties", 2),
@@ -266,6 +390,11 @@ impl Builtin {
             1,
         ),
         (Builtin::ObjectGetOwnPropertyNames, "getOwnPropertyNames", 1),
+        (
+            Builtin::ObjectGetOwnPropertySymbols,
+            "getOwnPropertySymbols",
+            1,
+        ),
         (Builtin::ObjectGetPrototypeOf, "getPrototypeOf", 1),
         (Builtin::ObjectHasOwn, "hasOwn", 2),
         (Builtin::ObjectIs, "is", 2),
@@ -449,6 +578,61 @@ pub(crate) fn call(
             error::construct(it, ty, args, new_target)
         }
         _ if b.is_array_builtin() => array::call(it, b, callee, this, args, new_target),
+        Builtin::Symbol
+        | Builtin::SymbolFor
+        | Builtin::SymbolKeyFor
+        | Builtin::SymbolProtoToString
+        | Builtin::SymbolProtoValueOf
+        | Builtin::SymbolProtoToPrimitive
+        | Builtin::SymbolProtoDescription => symbol::call(it, b, this, args, new_target),
+        Builtin::Boolean
+        | Builtin::BooleanProtoToString
+        | Builtin::BooleanProtoValueOf
+        | Builtin::Number
+        | Builtin::NumberIsFinite
+        | Builtin::NumberIsInteger
+        | Builtin::NumberIsNaN
+        | Builtin::NumberIsSafeInteger
+        | Builtin::ParseFloat
+        | Builtin::ParseInt
+        | Builtin::GlobalIsNaN
+        | Builtin::GlobalIsFinite
+        | Builtin::NumberProtoToString
+        | Builtin::NumberProtoToFixed
+        | Builtin::NumberProtoToExponential
+        | Builtin::NumberProtoToPrecision
+        | Builtin::NumberProtoValueOf
+        | Builtin::NumberProtoToLocaleString
+        | Builtin::StringProtoToString
+        | Builtin::StringProtoValueOf => primitives::call(it, b, this, args, new_target),
+        Builtin::StringSplit => string_methods::split(it, this, args),
+        Builtin::StringFromCharCode
+        | Builtin::StringFromCodePoint
+        | Builtin::StringAt
+        | Builtin::StringCharAt
+        | Builtin::StringCharCodeAt
+        | Builtin::StringCodePointAt
+        | Builtin::StringConcat
+        | Builtin::StringEndsWith
+        | Builtin::StringIncludes
+        | Builtin::StringIndexOf
+        | Builtin::StringIsWellFormed
+        | Builtin::StringLastIndexOf
+        | Builtin::StringPadEnd
+        | Builtin::StringPadStart
+        | Builtin::StringRepeat
+        | Builtin::StringSlice
+        | Builtin::StringStartsWith
+        | Builtin::StringSubstr
+        | Builtin::StringSubstring
+        | Builtin::StringToLocaleLowerCase
+        | Builtin::StringToLocaleUpperCase
+        | Builtin::StringToLowerCase
+        | Builtin::StringToUpperCase
+        | Builtin::StringToWellFormed
+        | Builtin::StringTrim
+        | Builtin::StringTrimEnd
+        | Builtin::StringTrimStart => string_methods::call(it, b, this, args),
         _ => objects::call(it, b, callee, this, args, new_target),
     };
     it.pop_temps(mark);
@@ -565,6 +749,8 @@ pub(crate) fn make_intrinsics(
         let fv = value_of(&f, s);
         define_value(s, tables, &intr.array_prototype, name, fv, METHOD)?;
     }
+    intr.symbols = Some(symbol::make_intrinsics(s, tables, intr)?);
+    intr.primitives = Some(primitives::make_intrinsics(s, tables, intr)?);
     for ty in ERROR_TYPES {
         // %Error.prototype% inherits from Object.prototype, the
         // NativeError prototypes from %Error.prototype%; %Error% is a
@@ -626,9 +812,7 @@ pub(crate) fn install_globals(
         let v = value_of(&e.constructor, s);
         define_value(s, tables, global, ty.name(), v, METHOD)?;
     }
-    let f = new_builtin(s, tables, intr, Builtin::String, "String", 1, None)?;
-    let v = value_of(&f, s);
-    define_value(s, tables, global, "String", v, METHOD)?;
+    primitives::install_globals(s, tables, intr, global)?;
     // `Object`: Object.prototype.constructor, which nothing has changed
     // yet.
     let object = {
@@ -649,7 +833,10 @@ pub(crate) fn install_globals(
             _ => return Err(()),
         }
     };
-    define_value(s, tables, global, "Array", array, METHOD)
+    define_value(s, tables, global, "Array", array, METHOD)?;
+    let sym = intr.symbols.as_ref().ok_or(())?;
+    let v = value_of(&sym.constructor, s);
+    define_value(s, tables, global, "Symbol", v, METHOD)
 }
 
 /// A new error object (with \[\[ErrorData\]\]) whose prototype is the
@@ -712,4 +899,73 @@ fn checked_len(it: &mut Interp<'_, '_>, units: Vec<u16>) -> Result<Vec<u16>, Thr
         return it.fail();
     }
     Ok(units)
+}
+
+/// The conversions the interpreter's operators need (task 1.13d, D-074):
+/// they can call script code (`valueOf`, `toString`,
+/// `@@toPrimitive`), so the operands must be reachable (registers are).
+pub(crate) mod convert {
+    use ferrojs_bytecode::{Completion, Thrown};
+    use ferrojs_value::Value;
+
+    pub(crate) use super::props::Hint;
+    use super::props::{self, PropKey};
+    use crate::interp::Interp;
+
+    /// ToPrimitive (§7.1.1).
+    pub(crate) fn to_primitive(it: &mut Interp<'_, '_>, v: Value, hint: Hint) -> Completion {
+        let mark = it.temps_mark();
+        let r = props::to_primitive(it, v, hint);
+        it.pop_temps(mark);
+        r
+    }
+
+    /// ToNumber (§7.1.4).
+    pub(crate) fn to_number(it: &mut Interp<'_, '_>, v: Value) -> Result<f64, Thrown> {
+        let mark = it.temps_mark();
+        let r = super::primitives::to_number(it, v);
+        it.pop_temps(mark);
+        r
+    }
+
+    /// ToString (§7.1.17), as code units.
+    pub(crate) fn to_string(it: &mut Interp<'_, '_>, v: Value) -> Result<Vec<u16>, Thrown> {
+        let mark = it.temps_mark();
+        let r = props::to_string(it, v);
+        it.pop_temps(mark);
+        r
+    }
+
+    /// ToObject (§7.1.18).
+    pub(crate) fn to_object(it: &mut Interp<'_, '_>, v: Value) -> Completion {
+        let mark = it.temps_mark();
+        let r = props::to_object(it, v);
+        it.pop_temps(mark);
+        r
+    }
+
+    /// A property key from ToPropertyKey (§7.1.19).
+    pub(crate) enum Key {
+        Index(u32),
+        /// An atom's code units.
+        Name(Vec<u16>),
+        /// A symbol cell's offset.
+        Symbol(u32),
+    }
+
+    /// ToPropertyKey (§7.1.19).
+    pub(crate) fn to_property_key(it: &mut Interp<'_, '_>, v: Value) -> Result<Key, Thrown> {
+        let mark = it.temps_mark();
+        let r = props::to_property_key(it, v);
+        it.pop_temps(mark);
+        Ok(match r? {
+            PropKey::Index(i) => Key::Index(i),
+            PropKey::Symbol(s) => Key::Symbol(s),
+            PropKey::Name(a) => {
+                let nogc = it.s.nogc();
+                let k = nogc.handle::<crate::JsString>(a).expect("a live atom");
+                Key::Name(crate::string::units(nogc, k))
+            }
+        })
+    }
 }

@@ -15,7 +15,7 @@
 //! ([`super::call`]).
 
 use ferrojs_bytecode::number;
-use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
+use ferrojs_bytecode::{Completion, Thrown};
 use ferrojs_core::Gc;
 use ferrojs_value::{HeapRef, Kind, Value};
 
@@ -25,12 +25,20 @@ use crate::object::Descriptor;
 use crate::shape::Attrs;
 use crate::{elements, object, CellKind, JsString, Object, PropertyValue, RootedValue};
 
-/// A property key: an array index or another string (an atom's
-/// offset). Symbols come with task 1.13c.
+/// A property key: an array index, another string (an atom's offset)
+/// or a symbol (its cell's offset, task 1.13c).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PropKey {
     Index(u32),
     Name(u32),
+    Symbol(u32),
+}
+
+impl PropKey {
+    /// Whether the key is a String (an index or a name), not a Symbol.
+    pub(crate) fn is_string(self) -> bool {
+        !matches!(self, PropKey::Symbol(_))
+    }
 }
 
 /// A property descriptor whose fields may be absent (ECMA-262 §6.2.6).
@@ -56,11 +64,26 @@ impl PropDesc {
 }
 
 /// The preferred type of ToPrimitive.
-#[allow(dead_code)] // `Number` is for ToNumber (1.13d).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Hint {
     String,
     Number,
+    /// No preference (`+`, `==`): OrdinaryToPrimitive treats it as
+    /// number.
+    Default,
+}
+
+/// Makes the symbol keys among `keys` reachable until the running
+/// built-in returns (a key list held across script calls: a symbol
+/// deleted from a dictionary-mode object is referenced only here).
+pub(crate) fn keep_keys(it: &mut Interp<'_, '_>, keys: &[PropKey]) -> Result<(), Thrown> {
+    for &k in keys {
+        if let PropKey::Symbol(_) = k {
+            let v = key_value(it, k)?;
+            keep(it, v)?;
+        }
+    }
+    Ok(())
 }
 
 /// Makes `v` reachable until the running built-in returns.
@@ -120,6 +143,7 @@ fn is_length(it: &Interp<'_, '_>, k: PropKey) -> bool {
 pub(crate) fn key_value(it: &mut Interp<'_, '_>, k: PropKey) -> Completion {
     match k {
         PropKey::Name(a) => Ok(Value::string(HeapRef(a))),
+        PropKey::Symbol(s) => Ok(Value::other(ferrojs_value::OtherKind::Symbol, HeapRef(s))),
         PropKey::Index(i) => {
             let units: Vec<u16> = i.to_string().encode_utf16().collect();
             it.make_string(&units)
@@ -136,7 +160,11 @@ pub(crate) fn to_property_key(it: &mut Interp<'_, '_>, v: Value) -> Result<PropK
     }
     // Step 1. Let key be ? ToPrimitive(argument, string).
     let key = to_primitive(it, v, Hint::String)?;
-    // Step 2 (symbols, 1.13c). Step 3. Return ! ToString(key).
+    // Step 2. If key is a Symbol, return key.
+    if let Some(sym) = crate::symbol::of_value(it.s.nogc(), key) {
+        return Ok(PropKey::Symbol(sym.offset()));
+    }
+    // Step 3. Return ! ToString(key).
     let units = to_string(it, key)?;
     key_of_units(it, &units)
 }
@@ -154,6 +182,12 @@ pub(crate) fn to_lookup_key(it: &mut Interp<'_, '_>, v: Value) -> Result<LookupK
         }
     }
     let key = to_primitive(it, v, Hint::String)?;
+    if let Some(sym) = crate::symbol::of_value(it.s.nogc(), key) {
+        return Ok(LookupKey {
+            key: Some(PropKey::Symbol(sym.offset())),
+            name: None,
+        });
+    }
     let units = to_string(it, key)?;
     Ok(match number::array_index_of_units(&units) {
         Some(i) => LookupKey {
@@ -182,26 +216,66 @@ pub(crate) fn check_reflection(
     o: Value,
     k: Option<&LookupKey>,
 ) -> Result<(), Thrown> {
+    let global = it.global_value();
+    if let Some(LookupKey {
+        key: Some(PropKey::Symbol(sym)),
+        ..
+    }) = k
+    {
+        let nogc = it.s.nogc();
+        if super::unfinished_own_symbol(nogc, it.intrinsics, global, o, *sym) {
+            return it.fail();
+        }
+        return Ok(());
+    }
     let units = match k {
         Some(LookupKey { name: None, .. }) => return Ok(()),
         Some(LookupKey { name: Some(u), .. }) => Some(u.as_slice()),
         None => None,
     };
-    let global = it.global_value();
     if super::unfinished_own(it.s.nogc(), it.tables, it.intrinsics, global, o, units) {
         return it.fail();
     }
     Ok(())
 }
 
-/// ToPrimitive(`v`, `hint`) (§7.1.1) without `@@toPrimitive`, which
-/// comes with symbols (1.13c, 1.13d).
+/// ToPrimitive(`v`, `hint`) (§7.1.1).
 pub(crate) fn to_primitive(it: &mut Interp<'_, '_>, v: Value, hint: Hint) -> Completion {
     if object_of(it, v).is_none() {
         // Step 2. Return input.
         return Ok(v);
     }
-    // Step 1b-d: no `@@toPrimitive` yet. Step 1d: OrdinaryToPrimitive.
+    // Step 1a. Let exoticToPrim be ? GetMethod(input, @@toPrimitive).
+    let w = super::symbol::well_known(it, super::WellKnown::ToPrimitive);
+    let sym = crate::symbol::of_value(it.s.nogc(), w)
+        .expect("a symbol")
+        .offset();
+    let exotic = get(it, v, PropKey::Symbol(sym), v)?;
+    // Step 1b. If exoticToPrim is not undefined.
+    if !exotic.is_undefined() && !exotic.is_null() {
+        // GetMethod step 3: not callable is a TypeError.
+        if !is_callable(it, exotic) {
+            return type_error(it, "Symbol.toPrimitive is not a function");
+        }
+        keep(it, exotic)?;
+        // Step 1b.i-iii. The hint as a string.
+        let text = match hint {
+            Hint::String => "string",
+            Hint::Number => "number",
+            Hint::Default => "default",
+        };
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let h = it.make_string(&units)?;
+        keep(it, h)?;
+        // Step 1b.iv. Let result be ? Call(exoticToPrim, input, « hint »).
+        let result = it.call_value(exotic, v, &[h])?;
+        // Step 1b.v-vi. Not an object: return it; else a TypeError.
+        if object_of(it, result).is_none() {
+            return Ok(result);
+        }
+        return type_error(it, "Symbol.toPrimitive returned an object");
+    }
+    // Step 1d. Return ? OrdinaryToPrimitive(input, preferredType).
     ordinary_to_primitive(it, v, hint)
 }
 
@@ -213,7 +287,7 @@ fn ordinary_to_primitive(it: &mut Interp<'_, '_>, o: Value, hint: Hint) -> Compl
     let value_of = atom(it, "valueOf")?;
     let names = match hint {
         Hint::String => [to_string, value_of],
-        Hint::Number => [value_of, to_string],
+        Hint::Number | Hint::Default => [value_of, to_string],
     };
     // Step 3. For each name.
     for name in names {
@@ -238,7 +312,11 @@ pub(crate) fn to_string(it: &mut Interp<'_, '_>, v: Value) -> Result<Vec<u16>, T
     // Step 9-10 (objects): ? ToPrimitive(argument, string), then
     // ToString of that.
     let v = to_primitive(it, v, Hint::String)?;
-    // Steps 1-8 (symbols come with 1.13c).
+    // Step 2. If argument is a Symbol, throw a TypeError.
+    if crate::symbol::of_value(it.s.nogc(), v).is_some() {
+        return type_error(it, "cannot convert a symbol to a string");
+    }
+    // Steps 1, 3-8.
     match it.text(v) {
         Some(units) => Ok(units),
         None => it.fail(),
@@ -271,6 +349,7 @@ pub(crate) fn get_own_property(
             let key = nogc.handle::<JsString>(a)?;
             object::get_own(nogc, obj, key)
         }
+        PropKey::Symbol(s) => object::get_own(nogc, obj, nogc.handle::<JsString>(s)?),
     }
 }
 
@@ -325,8 +404,13 @@ pub(crate) fn get(it: &mut Interp<'_, '_>, o: Value, k: PropKey, receiver: Value
 /// Whether named key `k` on `base` is a built-in property that doesn't
 /// exist yet ([`super::unfinished_name`]).
 fn unfinished(it: &Interp<'_, '_>, base: Value, k: PropKey) -> bool {
-    let PropKey::Name(a) = k else {
-        return false;
+    let a = match k {
+        PropKey::Name(a) => a,
+        PropKey::Symbol(sym) => {
+            let g = it.global_value();
+            return super::unfinished_symbol(it.s.nogc(), it.intrinsics, g, base, sym);
+        }
+        PropKey::Index(_) => return false,
     };
     let nogc = it.s.nogc();
     let Some(key) = nogc.handle::<JsString>(a) else {
@@ -484,6 +568,14 @@ pub(crate) fn define_own_property(
     if is_length(it, k) && elements::is_array(nogc, obj) {
         return define_array_length(it, o, desc);
     }
+    if let PropKey::Symbol(sym) = k {
+        // A non-configurable member the built-ins will have
+        // (Function.prototype[@@hasInstance]) would refuse.
+        let g = it.global_value();
+        if super::unfinished_own_symbol(it.s.nogc(), it.intrinsics, g, o, sym) {
+            return it.fail();
+        }
+    }
     if matches!(k, PropKey::Index(_)) && desc.is_accessor() {
         // Accessor elements: not yet (D-071).
         return it.fail();
@@ -511,8 +603,8 @@ pub(crate) fn define_own_property(
         };
         match k {
             PropKey::Index(i) => elements::define_property(n, obj, i, d).map(Some),
-            PropKey::Name(a) => {
-                let key = n.root(n.nogc().handle::<JsString>(a).expect("a live atom"));
+            PropKey::Name(a) | PropKey::Symbol(a) => {
+                let key = n.root(n.nogc().handle::<JsString>(a).expect("a live key"));
                 object::define_property(n, obj, key, d).map(Some)
             }
         }
@@ -593,10 +685,19 @@ pub(crate) fn own_property_keys(it: &Interp<'_, '_>, o: Value) -> Vec<PropKey> {
     if elements::is_array(nogc, obj) {
         keys.push(PropKey::Name(it.intrinsics.length.get(nogc).offset()));
     }
+    // Strings in creation order, then symbols in creation order.
+    let named = object::own_keys(nogc, obj);
     keys.extend(
-        object::own_keys(nogc, obj)
-            .into_iter()
+        named
+            .iter()
+            .filter(|&&k| !crate::symbol::is_symbol_cell(nogc, k))
             .map(|k| PropKey::Name(k.offset())),
+    );
+    keys.extend(
+        named
+            .iter()
+            .filter(|&&k| crate::symbol::is_symbol_cell(nogc, k))
+            .map(|k| PropKey::Symbol(k.offset())),
     );
     keys
 }
@@ -824,11 +925,7 @@ pub(crate) fn to_boolean(it: &Interp<'_, '_>, v: Value) -> bool {
 /// themselves, `undefined` and `null` a `TypeError`; wrapper objects for
 /// other primitives come with 1.13d, so those fail cleanly.
 pub(crate) fn to_object(it: &mut Interp<'_, '_>, v: Value) -> Completion {
-    match v.kind() {
-        Kind::Undefined | Kind::Null => Err(it.error(ErrorKind::NullishBase)),
-        Kind::Object(_) => Ok(v),
-        _ => it.fail(),
-    }
+    super::primitives::to_object(it, v)
 }
 
 /// SameValue (§7.2.10).

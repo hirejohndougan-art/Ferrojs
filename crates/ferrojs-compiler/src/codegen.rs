@@ -219,6 +219,7 @@ fn compile_whole_script(parsed: &Parsed<'_>) -> CResult<CompiledFunction> {
     // (functions included), then the functions themselves.
     let mut lexical = Vec::new();
     let mut vars = Vec::new();
+    let mut functions = Vec::new();
     for sym in scoping.iter_bindings_in(scope) {
         let flags = scoping.symbol_flags(sym);
         let name = scoping.symbol_ident(sym).as_str().to_owned();
@@ -228,6 +229,8 @@ fn compile_whole_script(parsed: &Parsed<'_>) -> CResult<CompiledFunction> {
             lexical.push((name, ferrojs_bytecode::GlobalKind::Const));
         } else if flags.contains(SymbolFlags::BlockScopedVariable) {
             lexical.push((name, ferrojs_bytecode::GlobalKind::Let));
+        } else if flags.contains(SymbolFlags::Function) {
+            functions.push(name);
         } else {
             vars.push(name);
         }
@@ -235,6 +238,13 @@ fn compile_whole_script(parsed: &Parsed<'_>) -> CResult<CompiledFunction> {
     for (name, kind) in lexical {
         let c = g.string_const(&name)?;
         g.asm.declare_global(c, Imm(kind.imm()));
+    }
+    // Functions first: GlobalDeclarationInstantiation checks them
+    // (step 8) before the vars (step 10).
+    for name in functions {
+        let c = g.string_const(&name)?;
+        g.asm
+            .declare_global(c, Imm(ferrojs_bytecode::GlobalKind::Function.imm()));
     }
     for name in vars {
         let c = g.string_const(&name)?;
