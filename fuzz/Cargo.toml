@@ -18,6 +18,7 @@ ferrojs-value = { path = "../crates/ferrojs-value" }
 ferrojs-bytecode = { path = "../crates/ferrojs-bytecode" }
 ferrojs-compiler = { path = "../crates/ferrojs-compiler" }
 ferrojs = { path = "../crates/ferrojs" }
+ferrojs-test262 = { path = "../crates/ferrojs-test262" }
 oxc_ast = "=0.158.0"
 
 # Keeps this crate out of the parent workspace.
@@ -63,6 +64,13 @@ bench = false
 [[bin]]
 name = "run_script"
 path = "fuzz_targets/run_script.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "test262_metadata"
+path = "fuzz_targets/test262_metadata.rs"
 test = false
 doc = false
 bench = false
