@@ -8,6 +8,7 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 | `value_bits` | Any 64 bits through `Value::from_bits_checked`: accepted bits decode and re-encode to the same bits |
 | `bytecode_verify` | Any bytes through the bytecode verifier: no panics; accepted code disassembles, re-encodes to the same instructions, and runs on the toy context without panicking |
 | `value_roundtrip` | Every constructor's output is accepted by the checked decoder and decodes to what went in; `Value::number` keeps value, sign of zero and the right int32/double form |
+| `gc_heap` | Random allocations (every size class and multi-chunk large cells), reference stores, root changes and collections on a `ferrojs-core` heap against a model: allocations are aligned, zeroed, non-overlapping and get the predicted slot size; after each collection exactly the reachable cells are live and unchanged, and the byte counts match |
 
 ## Running
 
