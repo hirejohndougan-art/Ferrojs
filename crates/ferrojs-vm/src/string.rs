@@ -234,6 +234,125 @@ pub fn unit_at(nogc: NoGc<'_>, s: Gc<'_, JsString>, i: u32) -> Option<u16> {
     })
 }
 
+/// The flat cell holding the units of the string cell at `offset` (itself,
+/// or the copy a flattened rope points at), with its header and length;
+/// `None` for a rope that hasn't been flattened.
+fn flat_cell(cage: &ferrojs_core::Cage, offset: u32) -> Option<(u32, u64, u32)> {
+    let (h, len) = string_header(cage, offset);
+    if h & ROPE == 0 {
+        return Some((offset, h, len));
+    }
+    if h & FLAT != 0 {
+        let target = flat_target(cage, offset, len);
+        return Some((target, cage.read_u64(target), len));
+    }
+    None
+}
+
+/// How many code units [`equal_at`] and [`compare_at`] read per step, into
+/// buffers on the stack.
+const CHUNK: u32 = 64;
+
+/// Code units `start .. start + out.len()` of the flat string cell `cell`
+/// with header `h`, decoded into `out`.
+fn read_units(cage: &ferrojs_core::Cage, cell: u32, h: u64, start: u32, out: &mut [u16]) {
+    let mut bytes = [0u8; 2 * CHUNK as usize];
+    let n = out.len();
+    if h & TWO_BYTE != 0 {
+        let b = &mut bytes[..2 * n];
+        cage.read_bytes(cell + DATA + 2 * start, b);
+        for (d, c) in out.iter_mut().zip(b.chunks_exact(2)) {
+            *d = u16::from_le_bytes([c[0], c[1]]);
+        }
+    } else {
+        let b = &mut bytes[..n];
+        cage.read_bytes(cell + DATA + start, b);
+        for (d, &c) in out.iter_mut().zip(b.iter()) {
+            *d = u16::from(c);
+        }
+    }
+}
+
+/// Code-unit order of the flat string cells `a` and `b` (headers `ha` and
+/// `hb`, lengths `la` and `lb`), read in place in chunks.
+fn compare_flat(
+    cage: &ferrojs_core::Cage,
+    (a, ha, la): (u32, u64, u32),
+    (b, hb, lb): (u32, u64, u32),
+) -> std::cmp::Ordering {
+    let common = la.min(lb);
+    let mut i = 0;
+    if (ha | hb) & TWO_BYTE == 0 {
+        // Both Latin-1: byte order is code-unit order.
+        let (mut x, mut y) = ([0u8; CHUNK as usize], [0u8; CHUNK as usize]);
+        while i < common {
+            let n = (common - i).min(CHUNK) as usize;
+            cage.read_bytes(a + DATA + i, &mut x[..n]);
+            cage.read_bytes(b + DATA + i, &mut y[..n]);
+            let o = x[..n].cmp(&y[..n]);
+            if o.is_ne() {
+                return o;
+            }
+            i += n as u32;
+        }
+    } else {
+        let (mut x, mut y) = ([0u16; CHUNK as usize], [0u16; CHUNK as usize]);
+        while i < common {
+            let n = (common - i).min(CHUNK) as usize;
+            read_units(cage, a, ha, i, &mut x[..n]);
+            read_units(cage, b, hb, i, &mut y[..n]);
+            let o = x[..n].cmp(&y[..n]);
+            if o.is_ne() {
+                return o;
+            }
+            i += n as u32;
+        }
+    }
+    la.cmp(&lb)
+}
+
+/// Whether the string cells at offsets `a` and `b` have the same code
+/// units, read straight from the cage like [`units_at`] (the caller
+/// vouches that both are live string cells). Different lengths answer
+/// without reading the units; flat strings and flattened ropes are
+/// compared in place, with no allocation; a rope that hasn't been
+/// flattened is copied out first.
+pub fn equal_at(cage: &ferrojs_core::Cage, a: u32, b: u32) -> bool {
+    if a == b {
+        return true;
+    }
+    if string_header(cage, a).1 != string_header(cage, b).1 {
+        return false;
+    }
+    match (flat_cell(cage, a), flat_cell(cage, b)) {
+        (Some(x), Some(y)) => compare_flat(cage, x, y).is_eq(),
+        _ => units_at(cage, a) == units_at(cage, b),
+    }
+}
+
+/// Code-unit order of the string cells at offsets `a` and `b` (the
+/// comparison of IsLessThan step 3 for two strings, ECMA-262 §7.2.13):
+/// a proper prefix is less. Read in place like [`equal_at`].
+pub fn compare_at(cage: &ferrojs_core::Cage, a: u32, b: u32) -> std::cmp::Ordering {
+    if a == b {
+        return std::cmp::Ordering::Equal;
+    }
+    match (flat_cell(cage, a), flat_cell(cage, b)) {
+        (Some(x), Some(y)) => compare_flat(cage, x, y),
+        _ => units_at(cage, a).cmp(&units_at(cage, b)),
+    }
+}
+
+/// Whether `a` and `b` have the same code units ([`equal_at`]).
+pub fn equal(nogc: NoGc<'_>, a: Gc<'_, JsString>, b: Gc<'_, JsString>) -> bool {
+    equal_at(nogc.cage(), a.offset(), b.offset())
+}
+
+/// Code-unit order of `a` and `b` ([`compare_at`]).
+pub fn compare(nogc: NoGc<'_>, a: Gc<'_, JsString>, b: Gc<'_, JsString>) -> std::cmp::Ordering {
+    compare_at(nogc.cage(), a.offset(), b.offset())
+}
+
 /// Flattens rope `r` (does nothing to a flat string or a rope already
 /// flattened): allocates a flat string with its contents and points both
 /// halves at it, so later reads take one hop and the old halves are

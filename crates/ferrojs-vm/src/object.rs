@@ -1065,7 +1065,7 @@ pub fn same_value(nogc: NoGc<'_>, a: Value, b: Value) -> bool {
             // Different cells may hold the same text. Both values come from
             // live slots or roots, so both offsets are live string cells.
             let cage = nogc.cage();
-            x == y || crate::string::units_at(cage, x.0) == crate::string::units_at(cage, y.0)
+            x == y || crate::string::equal_at(cage, x.0, y.0)
         }
         _ => a == b,
     }

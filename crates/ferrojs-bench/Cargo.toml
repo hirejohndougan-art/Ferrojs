@@ -67,6 +67,10 @@ harness = false
 name = "control"
 harness = false
 
+[[bench]]
+name = "strings"
+harness = false
+
 [features]
 # See ferrojs-bytecode: measure dispatch with 150 extra ops (D-052).
 padding-ops = ["ferrojs-bytecode/padding-ops"]
