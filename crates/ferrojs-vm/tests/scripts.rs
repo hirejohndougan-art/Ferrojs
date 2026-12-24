@@ -73,6 +73,7 @@ fn run_scripts(vm: &mut Vm, sources: &[&str]) -> String {
                         | ErrorKind::HostResult
                         | ErrorKind::NotAConstructor
                         | ErrorKind::BadInstanceOf
+                        | ErrorKind::RestrictedProperty
                         | ErrorKind::NotIterable
                         | ErrorKind::ClassConstructorCall
                         | ErrorKind::BadHeritage
@@ -177,6 +178,75 @@ const CLASS_CASES: &[&[&str]] = &[
 #[test]
 fn classes_match_node() {
     match_node(CLASS_CASES);
+}
+
+/// The arguments object and lexical `this` (task 1.12d, D-095).
+const ARGUMENTS_CASES: &[&[&str]] = &[
+    &["function f() { return arguments.length; } var result = f(1, 2, 3);"],
+    &["function f(a) { return arguments[2]; } var result = f(1, 2, 'x');"],
+    &["function f() { return typeof arguments; } var result = f();"],
+    &["function f() { return arguments[0]; } var result = f();"],
+    // Mapped: writes go both ways while mapped.
+    &["function f(a, b) { arguments[0] = 9; b = 7; return a * 10 + arguments[1]; } var result = f(1, 2);"],
+    &["function f(a) { a = 5; return arguments[0]; } var result = f(1);"],
+    &["function f(a) { a++; a += 2; return arguments[0]; } var result = f(1);"],
+    // Not mapped: parameters without an argument.
+    &["function f(a, b) { b = 5; return arguments[1] + ':' + arguments.length; } var result = f(1);"],
+    &["function f(a) { arguments[0] = 5; return a; } var result = f();"],
+    // Delete ends the mapping; the parameter keeps the last value.
+    &["function f(a) { arguments[0] = 2; delete arguments[0]; return a; } var result = f(1);"],
+    &["function f(a) { delete arguments[0]; a = 3; return arguments[0]; } var result = f(1);"],
+    &["function f(a) { delete arguments[0]; arguments[0] = 4; return a + ':' + arguments[0]; } var result = f(1);"],
+    &["function f(a) { delete arguments[0]; return 0 in arguments; } var result = f(1);"],
+    // Unmapped: strict functions and non-simple parameter lists.
+    &["function f(a) { 'use strict'; arguments[0] = 9; return a; } var result = f(1);"],
+    &["function f(a) { 'use strict'; a = 9; return arguments[0]; } var result = f(1);"],
+    &["function f(a = 0) { a = 9; return arguments[0]; } var result = f(1);"],
+    &["function f(a = arguments.length) { return a; } var result = f(undefined, 2, 3);"],
+    // callee.
+    &["function f() { return arguments.callee === f; } var result = f();"],
+    &["function f() { 'use strict'; return arguments.callee; } var result = f();"],
+    &["function f() { 'use strict'; arguments.callee = 1; } var result = f();"],
+    &["function f() { 'use strict'; return 'callee' in arguments; } var result = f();"],
+    // Own property attributes (no Object.getOwnPropertyDescriptor yet).
+    &["function f() { var s = 0; for (var i = 0; i < arguments.length; i++) s += arguments[i]; return s; } var result = f(1, 2, 3);"],
+    &["function f() { arguments.length = 7; return arguments.length; } var result = f();"],
+    &["function f() { return delete arguments.length && !('length' in arguments); } var result = f();"],
+    &["function f() { 'use strict'; return delete arguments.callee; } var result = f();"],
+    &["function f() { return delete arguments.callee; } var result = f();"],
+    // Closures and arrows.
+    &["function f(a) { var g = function () { return a; }; arguments[0] = 'x'; return g(); } var result = f(1);"],
+    &["function f(a) { var g = function () { a = 'y'; }; g(); return arguments[0]; } var result = f(1);"],
+    &["function f(a) { return (() => arguments[0] + a)(); } var result = f(4);"],
+    &["function f() { var g = () => () => arguments.length; return g()(); } var result = f(1, 2);"],
+    &["function f() { arguments = 3; return arguments; } var result = f();"],
+    &["function f(a) { function g() { return arguments.length; } return g() + ':' + arguments.length; } var result = f(1, 2);"],
+    &["function f(a) { var a = 8; return arguments[0]; } var result = f(1);"],
+    &["function f(a) { function a() {} return typeof arguments[0]; } var result = f(1);"],
+    &["function f(a) { { let arguments = 2; } return arguments.length; } var result = f(1);"],
+    &["function f(arguments) { return arguments; } var result = f(6);"],
+    &["function f() { var arguments; return arguments.length; } var result = f(1, 2);"],
+    &["function f(a) { var arguments = 5; a = 2; return arguments; } var result = f(1);"],
+    &["function f(a) { var arguments; arguments[0] = 3; return a; } var result = f(1);"],
+    &["function f(a) { var arguments = 5; return (() => a)(); } var result = f(1);"],
+    &["function f() { function arguments() {} return typeof arguments; } var result = f();"],
+    &["var arguments = 3; var result = (() => arguments)();"],
+    &["function f() { return arguments; } var a = f(1), b = f(1); var result = a !== b;"],
+    &["var result = (function (a) { return arguments.length; })(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12);"],
+    // Lexical and top-level `this`.
+    &["var result = this === (() => this)();"],
+    &["var v = 3; var result = this.v;"],
+    &["'use strict'; var result = typeof this;"],
+    &["function f() { return (() => this)(); } var result = f() === this;"],
+    &["function f() { 'use strict'; return (() => this)(); } var result = f();"],
+    &["var o = { v: 42, m: function () { return (() => (() => this.v)())(); } }; var result = o.m();"],
+    &["var o = { v: 1, m: function () { var g = () => this; return g() === o; } }; var result = o.m();"],
+    &["function F() { this.v = 5; var g = () => this.v; this.w = g(); } var result = new F().w;"],
+];
+
+#[test]
+fn arguments_match_node() {
+    match_node(ARGUMENTS_CASES);
 }
 
 fn text(vm: &Vm, v: Value) -> String {

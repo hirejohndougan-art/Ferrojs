@@ -294,6 +294,9 @@ Always included when Phase 2 is broken down (requested by John, 2026-11-20):
   keep passing, like the Test262 baseline.
 - **Real-world tuning.** Profile the corpus and the benchmarks against V8,
   QuickJS and Boa weekly; slow spots become roadmap tasks.
+- **Restore five Test262 ids** (D-096): when `eval` and
+  `SharedArrayBuffer` are built, the ids listed there must pass again and
+  go back into the baseline.
 - Live websites need a browser (Ironswift) and open internet; that work is
   planned after FerroJS can be embedded in Ironswift.
 

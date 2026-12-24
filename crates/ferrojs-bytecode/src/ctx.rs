@@ -38,6 +38,13 @@ pub enum Flow {
     /// ([`accessor_dst`]); a setter's is dropped. Either way execution
     /// continues after the instruction, and a throw unwinds from it.
     Accessor,
+    /// A generator suspends (task 1.12f, D-097): `GeneratorStart` or
+    /// `Yield`. The dispatch loop reads the instruction's operands again,
+    /// saves the frame into the generator object and returns from the
+    /// frame (the generator object for `GeneratorStart`, the yielded
+    /// result object for `Yield`). Resuming continues after the
+    /// instruction. Like [`Flow::Call`] it carries no data.
+    Suspend,
 }
 
 /// Where the result of an accessor call made for `insn` goes: the `dst`
@@ -261,6 +268,9 @@ pub enum ErrorKind {
     /// `TypeError`: the right side of `instanceof` isn't callable, or its
     /// `prototype` isn't an object.
     BadInstanceOf,
+    /// `TypeError`: %ThrowTypeError% ran: a strict or unmapped arguments
+    /// object's `callee` was read or written (task 1.12d).
+    RestrictedProperty,
     /// `TypeError`: a spread value is not iterable.
     NotIterable,
     /// `TypeError`: a class constructor was called without `new` (task
@@ -403,6 +413,15 @@ pub trait OpCtx {
     fn new_target(&self) -> Value;
     /// `this` in a sloppy function (see `LoadThisSloppy`).
     fn rt_sloppy_this(&mut self) -> Completion;
+    /// The global object (see `LoadGlobalThis`).
+    fn global_this(&self) -> Value;
+    /// A new arguments object for the running function, mapped or not
+    /// (see `CreateMappedArguments`).
+    fn rt_create_arguments(&mut self, mapped: bool) -> Completion;
+    /// Reads parameter `index` through mapped arguments object `args`.
+    fn rt_load_mapped_param(&mut self, args: Value, index: Count) -> Completion;
+    /// Writes parameter `index` through mapped arguments object `args`.
+    fn rt_store_mapped_param(&mut self, args: Value, index: Count, v: Value) -> Result<(), Thrown>;
     /// `a instanceof b`.
     fn rt_instance_of(&mut self, a: Value, b: Value) -> Completion;
     /// Reads the global name `name` (a string constant): a global lexical
@@ -564,12 +583,6 @@ pub trait OpCtx {
         self.throw(Value::UNDEFINED);
         Err(Detour::Thrown)
     }
-    /// ToPropertyKey(`v`), as a string or symbol value.
-    fn rt_to_property_key(&mut self, v: Value) -> Completion {
-        let _ = v;
-        self.throw(Value::UNDEFINED);
-        Err(Thrown)
-    }
     /// BindThisValue after `super()`: a `ReferenceError` if `this` is
     /// already bound.
     fn rt_bind_this(&mut self, v: Value) -> Result<(), Thrown> {
@@ -577,6 +590,51 @@ pub trait OpCtx {
         self.throw(Value::UNDEFINED);
         Err(Thrown)
     }
+
+    // Destructuring and iteration (task 1.12c).
+
+    /// GetIterator(`v`, sync): the iterator and its `next` method.
+    fn rt_get_iterator(&mut self, v: Value) -> Result<(Value, Value), Thrown>;
+    /// IteratorStep of (`iter`, `next`): `None` when it is done, else
+    /// the result's value if `read_value` (IteratorStepValue).
+    fn rt_iterator_step(
+        &mut self,
+        iter: Value,
+        next: Value,
+        read_value: bool,
+    ) -> Result<Option<Value>, Thrown>;
+    /// A new array of what (`iter`, `next`) still gives; empty if
+    /// `finished`.
+    fn rt_iterator_rest(&mut self, iter: Value, next: Value, finished: bool) -> Completion;
+    /// IteratorClose of `iter`, with a throw completion if `on_throw`
+    /// (then what `return` does is ignored).
+    fn rt_iterator_close(&mut self, iter: Value, on_throw: bool) -> Result<(), Thrown>;
+    /// ToPropertyKey(`v`), as a string, a symbol or an index (a
+    /// non-negative int32).
+    fn rt_to_property_key(&mut self, v: Value) -> Completion;
+    /// CopyDataProperties onto a new object: `src`'s own enumerable
+    /// properties except the keys in array `excluded`.
+    fn rt_copy_data_properties(&mut self, src: Value, excluded: Value) -> Completion;
+
+    // Generators (task 1.12f, D-097).
+
+    /// A new generator object for the running generator function, with
+    /// room to save its frame (see `GeneratorStart`).
+    fn rt_generator_start(&mut self) -> Completion;
+    /// CreateIterResultObject(`v`, false).
+    fn rt_create_iter_result(&mut self, v: Value) -> Completion;
+    /// One turn of the `yield*` loop (ECMA-262 §15.5.5) on the record
+    /// (`iter`, `next`) with the value `received` and how the generator
+    /// was resumed (`mode`: 0 `next`, 1 `return`, 2 `throw`): the inner
+    /// result to yield as it is (0), the `yield*` expression's value (1),
+    /// or the value to return from the generator (2).
+    fn rt_yield_star_step(
+        &mut self,
+        iter: Value,
+        next: Value,
+        received: Value,
+        mode: i32,
+    ) -> Result<(Value, i32), Thrown>;
 
     /// Stores a completion's value in `dst`, or reports the throw.
     #[inline]

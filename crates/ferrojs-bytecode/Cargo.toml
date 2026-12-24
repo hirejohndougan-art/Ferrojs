@@ -11,7 +11,7 @@ publish = false
 ferrojs-value = { path = "../ferrojs-value" }
 
 [features]
-# Adds 150 unused ops, to measure that dispatch cost doesn't grow with the
+# Adds unused ops up to the full opcode space (D-098), to measure that dispatch cost doesn't grow with the
 # number of ops (D-052). Never enabled in normal builds.
 padding-ops = []
 

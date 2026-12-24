@@ -202,6 +202,7 @@ fn run(src: &str) -> String {
                 | ErrorKind::HostResult
                 | ErrorKind::NotAConstructor
                 | ErrorKind::BadInstanceOf
+                | ErrorKind::RestrictedProperty
                 | ErrorKind::NotIterable
                 | ErrorKind::ClassConstructorCall
                 | ErrorKind::BadHeritage

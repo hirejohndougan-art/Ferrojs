@@ -34,8 +34,8 @@
 //!   checked.
 //!
 //! Unsupported, refused cleanly: private names (`#x`), auto-accessors,
-//! decorators, generator and async methods (as for functions), spread in
-//! `super(...)`, `super` in arrows and in object literal methods,
+//! decorators, async methods (as for functions), spread in
+//! `super(...)`, `this` in an arrow in a field initializer, `super` in arrows and in object literal methods,
 //! `super.x++` and `delete super.x`.
 
 use super::*;
@@ -97,6 +97,12 @@ pub(super) struct ClassScan {
     /// Each class: its scope, a declaration's name, its computed field
     /// keys.
     classes: Vec<(ScopeId, Option<SymbolId>, u32)>,
+    /// Arrows whose `this` is a field initializer's: the initializer
+    /// function has no scope to keep it in, so they can't use it yet.
+    pub(super) field_arrows: HashSet<ScopeId>,
+    /// Constructors of classes with `extends`: an arrow's `this` there
+    /// may be uninitialized.
+    pub(super) derived_ctors: HashSet<ScopeId>,
 }
 
 /// Finds every class in `program` and the references in field
@@ -106,6 +112,7 @@ pub(super) fn scan(program: &Program<'_>) -> ClassScan {
         out: ClassScan::default(),
         init: 0,
         functions: 0,
+        field_this: false,
     };
     s.visit_program(program);
     s.out
@@ -117,6 +124,8 @@ struct Scanner {
     init: u32,
     /// Functions entered since the innermost field initializer began.
     functions: u32,
+    /// `this` here (or in an arrow here) is a field initializer's.
+    field_this: bool,
 }
 
 impl<'a> Visit<'a> for Scanner {
@@ -135,6 +144,15 @@ impl<'a> Visit<'a> for Scanner {
                 .count() as u32;
             self.out.classes.push((scope, decl, keys));
         }
+        if it.heritage.is_some() {
+            for e in &it.body.body {
+                if let ClassElement::MethodDefinition(m) = e {
+                    if m.kind == MethodDefinitionKind::Constructor {
+                        self.out.derived_ctors.extend(m.value.scope_id.get());
+                    }
+                }
+            }
+        }
         walk::walk_class(self, it);
     }
 
@@ -144,7 +162,9 @@ impl<'a> Visit<'a> for Scanner {
             let saved = self.functions;
             self.functions = 0;
             self.init += 1;
+            let field_this = std::mem::replace(&mut self.field_this, true);
             self.visit_expression(v);
+            self.field_this = field_this;
             self.init -= 1;
             self.functions = saved;
         }
@@ -160,11 +180,22 @@ impl<'a> Visit<'a> for Scanner {
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         self.functions += 1;
+        let field_this = std::mem::replace(&mut self.field_this, false);
         walk::walk_function(self, it, flags);
+        self.field_this = field_this;
         self.functions -= 1;
     }
 
+    fn visit_static_block(&mut self, it: &StaticBlock<'a>) {
+        let field_this = std::mem::replace(&mut self.field_this, false);
+        walk::walk_static_block(self, it);
+        self.field_this = field_this;
+    }
+
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        if self.field_this {
+            self.out.field_arrows.extend(it.scope_id.get());
+        }
         self.functions += 1;
         walk::walk_arrow_function_expression(self, it);
         self.functions -= 1;
@@ -268,11 +299,6 @@ impl Gen<'_> {
                 None => return unsupported("a class outside the compiled function", span),
             }
         }
-    }
-
-    /// The innermost scope whose environment is current here.
-    fn current_scope(&self) -> ScopeId {
-        self.scope_stack.last().copied().unwrap_or(self.scope)
     }
 
     /// A class declaration's name used inside its own class body: the
@@ -626,6 +652,13 @@ impl Gen<'_> {
         g.claim_locals(0);
         g.find_early_references_in(&b.body);
         let pushed = g.enter_scope(scope)?;
+        if let Some(slot) = self.an.fn_synth(scope).and_then(|i| i.this_slot) {
+            // Arrows in the block use its `this`, bound once here.
+            let t = g.temp()?;
+            g.asm.load_this(t);
+            g.asm.store_env(EnvSlot { depth: 0, slot }, t);
+            g.free(t);
+        }
         g.enter_lexical(b.body.iter());
         g.hoist_functions(&b.body)?;
         g.statements(&b.body)?;
@@ -783,6 +816,11 @@ impl Gen<'_> {
         self.asm
             .super_construct(r, f, args.first().copied().unwrap_or(f), Count(argc));
         self.asm.bind_this(r);
+        if let Some(slot) = self.an.fn_synth(self.scope).and_then(|i| i.this_slot) {
+            // Arrows read `this` from its slot, which held the TDZ marker.
+            let slot = self.env_slot_in(self.scope, slot, self.current_scope(), c.span)?;
+            self.asm.store_env(slot, r);
+        }
         if cx.has_fields {
             self.init_fields(r)?;
         }

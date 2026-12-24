@@ -48,7 +48,7 @@ pub struct Elements;
 /// The largest array index.
 pub const MAX_INDEX: u32 = u32::MAX - 1;
 /// Dense stores never grow past this many slots.
-const DENSE_LIMIT: u32 = 1 << 20;
+pub(crate) const DENSE_LIMIT: u32 = 1 << 20;
 
 pub(crate) const SPARSE: u64 = 1 << 8;
 /// Header flag: the array's `length` is not writable.
@@ -139,6 +139,61 @@ fn alloc_dense(s: &mut Scope<'_>, cap: u32) -> Result<Unbound<Elements>, AllocEr
     }
     nogc.write_u64(e, 0, CellKind::Elements as u64 | (cap as u64) << 32);
     Ok(e.unbind())
+}
+
+/// A dense store of `cap` holes (a mapped arguments object's parameter
+/// map, task 1.12d).
+pub(crate) fn new_holes(s: &mut Scope<'_>, cap: u32) -> Result<Unbound<Elements>, AllocError> {
+    alloc_dense(s, cap)
+}
+
+/// Slot `i` of dense store `e`, as raw bits (a hole is the uninitialized
+/// marker); `None` past its capacity or for a sparse store.
+pub(crate) fn dense_bits(nogc: NoGc<'_>, e: Gc<'_, Elements>, i: u32) -> Option<u64> {
+    (!is_sparse(nogc, e) && i < cap_of(nogc, e)).then(|| nogc.read_u64(e, DATA + 8 * i))
+}
+
+/// Writes `v` into slot `i` of dense store `e` (which must have it).
+pub(crate) fn write_dense(nogc: NoGc<'_>, e: Gc<'_, Elements>, i: u32, v: Value) {
+    debug_assert!(dense_bits(nogc, e, i).is_some(), "slot out of range");
+    let bits = v.to_bits();
+    let referent = crate::value_ref(bits).and_then(|r| nogc.handle::<()>(r));
+    nogc.write_value_bits(e, DATA + 8 * i, bits, referent);
+}
+
+/// [`write_dense`] for bits from a rooted value.
+pub(crate) fn write_dense_bits(
+    nogc: NoGc<'_>,
+    e: Gc<'_, Elements>,
+    i: u32,
+    bits: u64,
+    referent: Option<Gc<'_, ()>>,
+) {
+    debug_assert!(dense_bits(nogc, e, i).is_some(), "slot out of range");
+    nogc.write_value_bits(e, DATA + 8 * i, bits, referent);
+}
+
+/// Overwrites the own element at `index` of `o` in place if it exists:
+/// no allocation. Returns whether it did.
+pub(crate) fn overwrite_own(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32, v: Value) -> bool {
+    let Some(e) = store(nogc, o) else {
+        return false;
+    };
+    let bits = v.to_bits();
+    let referent = crate::value_ref(bits).and_then(|r| nogc.handle::<()>(r));
+    let at = if is_sparse(nogc, e) {
+        match sparse_find(nogc, e, index) {
+            Some(i) => DATA + ENTRY * i + 8,
+            None => return false,
+        }
+    } else {
+        if index >= cap_of(nogc, e) || nogc.read_u64(e, DATA + 8 * index) == hole() {
+            return false;
+        }
+        DATA + 8 * index
+    };
+    nogc.write_value_bits(e, at, bits, referent);
+    true
 }
 
 /// The own element at `index`, if present.
@@ -560,16 +615,23 @@ pub fn define_property(
         let v = Value::from_bits_checked(v.resolve(nogc).0).expect("valid value");
         object::same_value(nogc, v, old)
     });
-    match desc.value {
+    let done = match desc.value {
         // Nothing changes: no store rewrite (a String object's frozen
         // dense store stays dense).
-        _ if attrs == cur && same_value => Ok(true),
+        _ if attrs == cur && same_value => true,
         Some(v) => {
             let frozen = store(nogc, o.get(nogc)).is_some_and(|e| dense_frozen(nogc, e));
-            put(s, o, index, v, Some(attrs), frozen)
+            put(s, o, index, v, Some(attrs), frozen)?
         }
-        None => put_attrs(s, o, index, attrs),
+        None => put_attrs(s, o, index, attrs)?,
+    };
+    if done && desc.writable == Some(false) {
+        // A mapped arguments object (§10.4.4.2 step 7.b): the parameter
+        // takes the new value, then goes its own way.
+        let nogc = s.nogc();
+        crate::arguments::unmap(nogc, o.get(nogc), index);
     }
+    Ok(done)
 }
 
 /// Changes an existing element's attributes, keeping its value.
@@ -653,6 +715,12 @@ pub fn set_integrity(
     for i in 0..nogc.read_u32(e, COUNT) {
         let at = DATA + ENTRY * i + 4;
         nogc.write_u32(e, at, nogc.read_u32(e, at) | extra);
+        if freeze {
+            // A mapped arguments object: as for `writable: false` in
+            // `define_property`.
+            let index = nogc.read_u32(e, DATA + ENTRY * i);
+            crate::arguments::unmap(nogc, o.get(nogc), index);
+        }
     }
     Ok(())
 }
@@ -774,6 +842,11 @@ fn regrow(
 /// non-configurable. Doesn't change an array's length. Returns whether
 /// the element is gone.
 pub fn delete(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> bool {
+    if nogc.read_u64(o, 0) & object::ARGS_MAP != 0 {
+        // A mapped arguments object stops aliasing the parameter (task
+        // 1.12d, D-095).
+        crate::arguments::unmap(nogc, o, index);
+    }
     let Some(e) = store(nogc, o) else {
         return true;
     };

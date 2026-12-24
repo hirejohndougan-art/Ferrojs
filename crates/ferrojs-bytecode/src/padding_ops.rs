@@ -1,4 +1,7 @@
-// Generated: 150 unused ops for the `padding-ops` feature (D-052).
+// Generated: unused ops for the `padding-ops` feature (D-052), as many
+// as fill the one-byte opcode space (254 ops; 0xFE and 0xFF are the
+// operand-width prefixes) together with the real ops (D-098). Remove the
+// last ones when real ops are added.
 all_ops! {
     /// Unused (`padding-ops`).
     Pad0(pad0) { dst: Reg }
@@ -1027,27 +1030,6 @@ all_ops! {
         flags()
         handler(cx) {
             cx.set(dst, Value::from_i32(146));
-            Flow::Next
-        }
-    /// Unused (`padding-ops`).
-    Pad147(pad147) { dst: Reg }
-        flags()
-        handler(cx) {
-            cx.set(dst, Value::from_i32(147));
-            Flow::Next
-        }
-    /// Unused (`padding-ops`).
-    Pad148(pad148) { dst: Reg }
-        flags()
-        handler(cx) {
-            cx.set(dst, Value::from_i32(148));
-            Flow::Next
-        }
-    /// Unused (`padding-ops`).
-    Pad149(pad149) { dst: Reg }
-        flags()
-        handler(cx) {
-            cx.set(dst, Value::from_i32(149));
             Flow::Next
         }
 }

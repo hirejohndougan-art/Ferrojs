@@ -105,7 +105,7 @@ fn errors_carry_their_kind_and_phase() {
         assert!(err.to_string().starts_with(&format!("Uncaught {name}: ")));
     }
     assert!(matches!(
-        e.run("function* g() {}"),
+        e.run("async function f() {}"),
         Err(Error::Unsupported(_))
     ));
     // The engine still works after every kind of failure.

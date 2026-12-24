@@ -18,13 +18,26 @@
 //! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c), bit 12
 //! a bound function ([`BOUND`], with [`HOST`]; task 1.13b), bit 13 a
 //! primitive wrapper ([`WRAPPER`], task 1.13d), bit 14 an object with
-//! internal value slots ([`INTERNALS`], task 1.14). Functions are
+//! internal value slots ([`INTERNALS`], task 1.14). The inline slot count
+//! takes bits 16-24 (at most [`MAX_INLINE`]); above it, bit 26 marks a
+//! mapped arguments object ([`ARGS_MAP`], task 1.12d), bit 27 an array
+//! iterator ([`ARRAY_ITER`], task 1.12c; its kind in bits 29-30), bit 28 a
+//! generator object ([`GENERATOR`], task 1.12f) and bit 31 any arguments
+//! object ([`ARGUMENTS`]; D-130).
+//! Functions are
 //! ordinary objects with one extra 8-byte internal word after the inline
 //! slots (task 1.10a, D-057): a closure's holds its template index (low
 //! half) and its environment cell (high half, 0 for none, traced); a host
 //! function's holds its index in the host function table; a bound
 //! function's holds its environment cell of target, `this` and arguments
-//! (high half, traced; D-091).
+//! (high half, traced; D-091). A mapped
+//! arguments object has the same internal word; its low half refers to
+//! the parameter map, an elements cell (`crate::arguments`). So does an
+//! array iterator: the low half refers to the iterated object (traced; 0
+//! once the iterator is done), the high half is the next index
+//! (`crate::builtins::iterator`). A generator object's low half refers to
+//! the environment cell holding its saved frame (traced), the high half
+//! is its state.
 //!
 //! A property's slot index comes from the shape; slots below N are
 //! inline, the rest live in the out-of-line `Slots` cell (header: kind |
@@ -216,13 +229,44 @@ pub mod tag {
     /// A PromiseResolveThenableJob.
     pub const THENABLE_JOB: u32 = 9;
 }
+/// Header flag of a mapped arguments object (task 1.12d, D-095): it has
+/// an internal word after its inline slots, like a function, whose low
+/// half is its parameter map (traced).
+pub const ARGS_MAP: u64 = 1 << 26;
+/// Header flag of an array iterator (task 1.12c, D-126): an internal word
+/// like a mapped arguments object's, whose low half is the iterated
+/// object (traced, 0 when done) and high half the next index. Its kind
+/// (keys, values, entries) is in [`ITER_KIND_MASK`].
+pub const ARRAY_ITER: u64 = 1 << 27;
+/// An array iterator's kind: 0 keys, 1 values, 2 entries, shifted by
+/// [`ITER_KIND_SHIFT`].
+pub const ITER_KIND_MASK: u64 = 3 << ITER_KIND_SHIFT;
+/// Where an array iterator's kind starts in the header.
+pub const ITER_KIND_SHIFT: u32 = 29;
+/// Header flag of a generator object (task 1.12f, D-097). Its internal
+/// word's low half is the environment
+/// cell its frame is saved in (traced, 0 once the generator is done),
+/// the high half its state (`crate::interp::generator`).
+pub const GENERATOR: u64 = 1 << 28;
+/// Header flag of every arguments object, mapped or not (its
+/// \[\[ParameterMap\]\] slot, which `Object.prototype.toString` looks for;
+/// D-130).
+pub const ARGUMENTS: u64 = 1 << 31;
+/// The header flags of objects with an internal word.
+pub const HAS_INTERNAL_WORD: u64 = CLOSURE | HOST | WRAPPER | ARGS_MAP | ARRAY_ITER | GENERATOR;
+
+/// Whether an object header is a generator object's.
+#[inline]
+pub fn is_generator_header(header: u64) -> bool {
+    header & GENERATOR != 0
+}
 
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
 
 #[inline]
 pub(crate) fn inline_count(header: u64) -> u32 {
-    ((header >> 16) & 0xffff) as u32
+    ((header >> 16) & 0x1ff) as u32
 }
 
 fn header(nogc: NoGc<'_>, o: Gc<'_, Object>) -> u64 {
@@ -255,7 +299,9 @@ pub fn new_object(
 }
 
 /// Allocates a function object of class `class` ([`CLOSURE`] or
-/// [`HOST`]) with prototype `proto` and `inline` inline slots, its
+/// [`HOST`]), a mapped arguments object ([`ARGS_MAP`]) or an array
+/// iterator ([`ARRAY_ITER`] with its kind bits), with prototype
+/// `proto` and `inline` inline slots, its
 /// internal word zero. The caller fills the internal word
 /// ([`internal_word`]) before the next allocation.
 pub fn new_function_object(
@@ -265,7 +311,13 @@ pub fn new_function_object(
     inline: u32,
     class: u64,
 ) -> Result<Unbound<Object>, AllocError> {
-    debug_assert!(class == CLOSURE || class == HOST);
+    debug_assert!(
+        class == CLOSURE
+            || class == HOST
+            || class == ARGS_MAP
+            || class == GENERATOR
+            || (class & !ITER_KIND_MASK == ARRAY_ITER && class & ITER_KIND_MASK != ITER_KIND_MASK)
+    );
     let inline = inline.min(MAX_INLINE);
     let root = shape::root_shape(s, t, Some(proto), inline)?.bind(s.nogc());
     let root = s.root(root);
@@ -378,11 +430,7 @@ pub fn internals(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Option<(u32, u32, u32)> {
     if h & INTERNALS == 0 {
         return None;
     }
-    let word = if h & (CLOSURE | HOST | WRAPPER) != 0 {
-        8
-    } else {
-        0
-    };
+    let word = if h & HAS_INTERNAL_WORD != 0 { 8 } else { 0 };
     let at = INLINE + 8 * inline_count(h) + word;
     let w = nogc.read_u64(o, at);
     Some((w as u32, at + 8, (w >> 32) as u32))
@@ -408,10 +456,14 @@ pub fn internal_set(nogc: NoGc<'_>, o: Gc<'_, Object>, tag: u32, i: u32, v: Valu
     nogc.write_value_bits(o, at + 8 * i, bits, referent);
 }
 
-/// Offset of function object `o`'s internal word.
+/// Offset of function object `o`'s internal word (or a mapped arguments
+/// object's or an array iterator's).
 pub fn internal_word(nogc: NoGc<'_>, o: Gc<'_, Object>) -> u32 {
     let h = header(nogc, o);
-    debug_assert!(h & (CLOSURE | HOST) != 0, "not a function object");
+    debug_assert!(
+        h & HAS_INTERNAL_WORD != 0,
+        "not a function, mapped arguments object or array iterator"
+    );
     INLINE + 8 * inline_count(h)
 }
 
@@ -427,6 +479,17 @@ pub fn set_bound(nogc: NoGc<'_>, o: Gc<'_, Object>) {
     let h = header(nogc, o);
     debug_assert!(h & HOST != 0, "bound functions are host functions");
     nogc.write_u32(o, 0, (h | BOUND) as u32);
+}
+
+/// Marks `o` as an arguments object ([`ARGUMENTS`]).
+pub(crate) fn set_arguments(nogc: NoGc<'_>, o: Gc<'_, Object>) {
+    let h = header(nogc, o);
+    nogc.write_u32(o, 0, (h | ARGUMENTS) as u32);
+}
+
+/// Whether `o` is an arguments object, mapped or not.
+pub fn is_arguments(nogc: NoGc<'_>, o: Gc<'_, Object>) -> bool {
+    header(nogc, o) & ARGUMENTS != 0
 }
 
 /// Whether `o` has an \[\[ErrorData\]\] internal slot.

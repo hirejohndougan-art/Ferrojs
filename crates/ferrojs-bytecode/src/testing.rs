@@ -468,6 +468,20 @@ impl OpCtx for ToyCtx {
             _ => self.fail(),
         }
     }
+    fn global_this(&self) -> Value {
+        // No global object in the toy.
+        Value::UNDEFINED
+    }
+    fn rt_create_arguments(&mut self, _: bool) -> Completion {
+        // No arguments objects in the toy: refuse cleanly.
+        self.fail()
+    }
+    fn rt_load_mapped_param(&mut self, _: Value, _: Count) -> Completion {
+        self.fail()
+    }
+    fn rt_store_mapped_param(&mut self, _: Value, _: Count, _: Value) -> Result<(), Thrown> {
+        self.fail()
+    }
     fn rt_instance_of(&mut self, _: Value, _: Value) -> Completion {
         // Toy functions have no `prototype`: refuse cleanly.
         self.fail()
@@ -667,6 +681,44 @@ impl OpCtx for ToyCtx {
     fn rt_create_rest(&mut self) -> Completion {
         self.fail()
     }
+    fn rt_get_iterator(&mut self, _v: Value) -> Result<(Value, Value), Thrown> {
+        self.fail()
+    }
+    fn rt_iterator_step(
+        &mut self,
+        _iter: Value,
+        _next: Value,
+        _read_value: bool,
+    ) -> Result<Option<Value>, Thrown> {
+        self.fail()
+    }
+    fn rt_iterator_rest(&mut self, _iter: Value, _next: Value, _finished: bool) -> Completion {
+        self.fail()
+    }
+    fn rt_iterator_close(&mut self, _iter: Value, _on_throw: bool) -> Result<(), Thrown> {
+        self.fail()
+    }
+    fn rt_to_property_key(&mut self, _v: Value) -> Completion {
+        self.fail()
+    }
+    fn rt_copy_data_properties(&mut self, _src: Value, _excluded: Value) -> Completion {
+        self.fail()
+    }
+    fn rt_generator_start(&mut self) -> Completion {
+        self.fail()
+    }
+    fn rt_create_iter_result(&mut self, _v: Value) -> Completion {
+        self.fail()
+    }
+    fn rt_yield_star_step(
+        &mut self,
+        _iter: Value,
+        _next: Value,
+        _received: Value,
+        _mode: i32,
+    ) -> Result<(Value, i32), Thrown> {
+        self.fail()
+    }
     fn rt_new_object(&mut self) -> Completion {
         let i = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
         if i >= OBJECT_BIT {
@@ -788,7 +840,8 @@ pub fn run_with_handlers(
     for _ in 0..max_steps {
         let (insn, len) = decode(code, pc).expect("verified bytecode decodes");
         let mut flow = execute(cx, insn);
-        if let Flow::Call = flow {
+        if let Flow::Call | Flow::Suspend = flow {
+            // The toy context has neither calls nor generators.
             flow = cx.rt_throw_error(ErrorKind::NotCallable);
         }
         match flow {
@@ -806,7 +859,7 @@ pub fn run_with_handlers(
                     _ => return Outcome::Threw(exception),
                 }
             }
-            Flow::Call => unreachable!("turned into a throw above"),
+            Flow::Call | Flow::Suspend => unreachable!("turned into a throw above"),
         }
     }
     Outcome::StepLimit
@@ -875,6 +928,10 @@ pub fn run_program(
         let f = &program[func];
         let (insn, len) = decode(&f.code, pc).expect("verified bytecode decodes");
         let mut flow = execute(cx, insn);
+        if let Flow::Suspend = flow {
+            // No generators in the toy context.
+            flow = cx.rt_throw_error(ErrorKind::NotCallable);
+        }
         if let Flow::Call = flow {
             let site = CallSite::of(&insn).expect("only calls return Flow::Call");
             flow = call(
@@ -925,7 +982,7 @@ pub fn run_program(
                     }
                 }
             }
-            Flow::Call => unreachable!("handled above"),
+            Flow::Call | Flow::Suspend => unreachable!("handled above"),
         }
     }
     Outcome::StepLimit

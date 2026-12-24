@@ -72,6 +72,7 @@ fn run_scripts(vm: &mut Vm, sources: &[&str]) -> String {
                         | ErrorKind::HostResult
                         | ErrorKind::NotAConstructor
                         | ErrorKind::BadInstanceOf
+                        | ErrorKind::RestrictedProperty
                         | ErrorKind::NotIterable
                         | ErrorKind::ClassConstructorCall
                         | ErrorKind::BadHeritage

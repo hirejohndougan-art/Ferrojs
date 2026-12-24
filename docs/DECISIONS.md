@@ -2613,3 +2613,206 @@ planning document and gets logged here as each is implemented.
   step accepted in its own lane (D-072, D-125, D-127).
 - **Rejected:** dropping five Test262 ids so that 1.12d could join: that
   is John's call (see `docs/held/COMBINED.md`).
+
+## D-095 Arguments objects: mapped parameters live in the object; lexical `this` in an environment slot
+- **Status:** Accepted (autopilot, 2026-12-22; lane D, held for John)
+- **Choice:** (task 1.12d) a function whose code (or a nested arrow)
+  uses an unresolved `arguments`, or that has a `var arguments`, makes
+  its arguments object as its first instruction, before anything writes
+  a parameter register: `CreateUnmappedArguments` for strict functions
+  and non-simple parameter lists, `CreateMappedArguments` for sloppy
+  functions with simple parameter lists. Both are ordinary objects with
+  prototype `Object.prototype`: a dense store of exactly argc elements,
+  `length` (writable, configurable), and `callee`, the function for a
+  mapped object, a %ThrowTypeError% accessor pair otherwise (a new
+  built-in; length 0 and name "" non-configurable, not extensible).
+  Mapping runs the other way round from the spec's exotic object: a
+  mapped parameter has no storage of its own while it is mapped, its
+  value is the element, and the function reads and writes it with
+  `LoadMappedParam` / `StoreMappedParam` through the object. The object
+  has header flag `ARGS_MAP` (bit 12) and, like a function, an internal
+  word after its inline slots holding the *parameter map* (a dense
+  elements cell of P slots, traced): a hole while parameter i is mapped,
+  the parameter's value once it isn't. Parameters past argc start
+  unmapped (`undefined`). Only removing an element ends a mapping, so
+  `elements::delete` is the only object-model path that looks at the
+  map: it copies the element's last value into the slot first. Element
+  reads, writes, `in`, enumeration and `length` need no special case and
+  cost nothing extra on objects that aren't arguments objects. The
+  compiler finds `arguments` uses and arrows' `this` with one AST walk
+  (oxc leaves `arguments` unresolved and `this` is no reference); a use
+  from an arrow (or a closure using a mapped parameter) puts the object
+  in an environment slot of the function's scope after its symbol
+  slots, and likewise `this`, which the function binds once in its
+  prologue for its arrows. `this` at the top level of a script and in
+  arrows outside every function is the global object
+  (`LoadGlobalThis`).
+- **Why:** the spec's exotic \[\[Get\]\], \[\[Set\]\], \[\[GetOwnProperty\]\],
+  \[\[DefineOwnProperty\]\] and \[\[Delete\]\] would put a check on every
+  element access of every object, or a new object kind through every
+  path of the object model; with the value in the element the aliasing
+  is exact and only `delete` (and, later, defining an element as an
+  accessor or non-writable) can break it. Parameters of functions that
+  don't use `arguments` are untouched (registers, as before).
+- **Rejected:** keeping parameters in registers and syncing at every
+  element write (needs a hook in every keyed write path); boxing mapped
+  parameters in environment cells referenced from the object (the
+  object model would still need exotic reads and writes); always
+  unmapped objects (wrong for sloppy code, which Test262's harness and
+  much web code is).
+- **Not supported yet:** repeated parameter names with `arguments`
+  (only the last of a name is mapped: needs per-index mapping), assigning
+  to `arguments` in a function with mapped parameters (the mapped
+  parameters are read through the binding's register), `Symbol.iterator`
+  on arguments objects (1.13c). **For 1.13a:** defining an element of a
+  mapped arguments object with an accessor or `writable: false`
+  descriptor must apply the value and then call `arguments::unmap`
+  (§10.4.4.2 steps 5-8); freezing and sealing likewise.
+
+## D-126 Destructuring through bytecode iterator ops; array iterators as flagged objects
+- **Status:** Accepted (autopilot, 2026-12-23; task 1.12c, lane D taken
+  over, held for John's merge).
+- **Choice:** destructuring compiles to ordinary bytecode plus eight new
+  ops: `GetIterator` (the Iterator Record in two registers), `IteratorStep`
+  / `IteratorSkip` / `IteratorRest` (each with a `done` register that is
+  set before the step, so a throw from `next` leaves it true),
+  `IteratorClose`, `IteratorCloseOnThrow`, `RequireObjectCoercible`,
+  `ToPropertyKey` and `CopyDataProperties`. An array pattern's element
+  code is covered by an exception-table entry whose handler closes the
+  iterator unless `done` and rethrows (IteratorClose with a throw
+  completion); the normal path closes it after the range. Binding
+  patterns (declarations, catch, parameters) and assignment patterns
+  share one code path (`codegen/destructure.rs`). A function with a
+  destructuring parameter initializes every parameter name in order with
+  the TDZ marker first (the D-046 path); its arguments object is
+  unmapped. An array iterator is an ordinary object with header flag
+  `ARRAY_ITER` (bit 13), its kind in bits 14-15 and an internal word like
+  a mapped arguments object's: the iterated object (traced; 0 once done)
+  and the next index (`u32::MAX` while its closure runs, so a re-entrant
+  `next` is GeneratorValidate's `TypeError`). `Array.prototype` gets
+  `keys`, `values`, `entries` and `@@iterator`; arguments objects get
+  `@@iterator`. Spread now uses the iterator protocol, reading an array
+  directly only when that is unobservable (an array with
+  `Array.prototype` as prototype, no own `@@iterator`, and the original
+  `Array.prototype[@@iterator]` and `%ArrayIteratorPrototype%.next`).
+- **Benchmarks:** the baseline is re-measured in this commit. `arguments`
+  is about 13% slower (the spec's `@@iterator` own property on every
+  arguments object, now inline) and `arrays` about 10% (spread checks
+  that iterating an array is unobservable instead of ignoring
+  user-defined iterators, which was wrong). `array_grow` was 12% above
+  the estimated baseline before any 1.12c code: the merge of 1.12b with
+  1.13a/1.13c (the baseline was main plus each branch's change, an
+  estimate); 1.13f's append fast path (lane B) removes most of it once
+  the branches are combined.
+- **Rejected:** a desugaring into calls of the existing property and call
+  ops (no way to express the `done` flag's interplay with exceptions
+  without new ops anyway, and much larger bytecode); hidden symbol-keyed
+  properties for array iterator state (observable through
+  `Object.getOwnPropertySymbols`).
+- **Known gaps:** strings are not iterable until `%StringIteratorPrototype%`
+  (1.13e) and fail cleanly, as does `{...r} = "str"` (ToObject, 1.13d);
+  destructuring in `for-in`/`for-of` heads waits for those loops; a
+  parameter redeclared by `var` in a body whose parameters have closures
+  and patterns is unsupported; array patterns have no fast path like
+  spread's (an iterator and a result object per element); closures inside
+  catch-parameter patterns are unsupported.
+
+## D-096 Five empty Test262 passes leave the baseline
+- **Status:** Accepted (John, 2026-12-23, in his chat). Task 1.12c.
+- **Choice:** remove exactly these ids from
+  `conformance/test262-baseline.txt` where 1.12d meets 1.13a:
+  - `language/eval-code/direct/non-definable-global-var.js:default`
+  - `language/eval-code/indirect/non-definable-global-var.js:default`
+  - `language/eval-code/indirect/non-definable-global-var.js:strict`
+  - `staging/sm/extensions/shareddataview.js:default`
+  - `staging/sm/extensions/shareddataview.js:strict`
+- **Why:** each file only asserts behind a guard (is the global object
+  non-extensible; is there a `SharedArrayBuffer`). On `hold/1.12d` the
+  guard was false because `Object` and `SharedArrayBuffer` were missing,
+  so they passed without testing anything: copies with a `throw` inside
+  the guarded block passed too. With `Object` the guarded code runs and
+  needs `eval` and `SharedArrayBuffer`, which don't exist yet.
+- **Limits:** a one-time exception for these five ids. The rule against
+  shrinking the baseline stands for everything else. They must pass again
+  when `eval` and `SharedArrayBuffer` are built.
+- **Rejected:** building both features first (holds up 1.12f and 1.12g).
+
+## D-097 Generators: frames saved into an environment cell, resumed by a nested dispatch loop
+- **Status:** Accepted (autopilot, 2026-12-24). Task 1.12f (lane D,
+  held for John's merge).
+- **Choice:** a generator function's call runs its parameter
+  initialization (FunctionDeclarationInstantiation, hoisting included)
+  in an ordinary frame; then the `GeneratorStart` op makes the
+  generator object (OrdinaryCreateFromConstructor with
+  %GeneratorPrototype% as fallback) and an `Env` cell sized for the
+  frame's header and registers, saves the frame into it and returns the
+  generator object (`Flow::Suspend`, a new dispatch-loop flow that, like
+  `Flow::Call`, re-reads its instruction's operands). `next`, `return`
+  and `throw` copy the frame back to the top of the frame stack as an
+  entry frame, write the received value and the resume mode (0 next,
+  1 return, 2 throw) into the `Yield` instruction's registers, and run a
+  nested dispatch loop (as built-ins calling script code do, D-070)
+  until the frame yields again (into the same cell: no allocation per
+  yield besides the iterator result), returns or throws. The compiled
+  code after each `Yield` acts on the mode: it throws the value where
+  the `yield` is or returns it through open `finally` blocks, after
+  closing the iterators of array patterns whose elements are being
+  evaluated (IteratorClose with a return completion). `yield*` is a
+  bytecode loop around `YieldStarStep`, one call of the inner
+  iterator's `next`/`throw`/`return` per turn, yielding inner results
+  as they are. A generator object is an ordinary object with header
+  bit 14 set and bit 13 (`ARRAY_ITER`) clear, and an internal word: the
+  saved-frame cell (low half, traced, cleared when done) and
+  [[GeneratorState]] (high half). Arguments past the declared
+  parameters aren't saved (only parameter initialization reads them).
+  Generator bodies have no tail calls (§15.10.2). New intrinsics:
+  %GeneratorFunction%, %GeneratorFunction.prototype%,
+  %GeneratorPrototype% (`next`, `return`, `throw`, `@@toStringTag`).
+- **Why:** the frame layout (D-047) stays exactly as it is while a
+  generator runs, so every op, the unwinder and the future JIT tiers
+  see ordinary frames; only suspended generators pay, with one copy of
+  the frame per suspension. The mode dispatch in bytecode lets
+  `finally` and `catch` work through the compiler's existing
+  completion routing. The same suspension serves 1.12g (`await`).
+- **Rejected:** heap-allocated frames for generator functions (every
+  op's register access would need two frame kinds); a CPS/state-machine
+  rewrite of the generator body into a switch over resume points (the
+  compiler would have to spill every live register and re-enter
+  `try` blocks by hand); handling `return` resumes in the runtime (it
+  can't run `finally` blocks).
+- **Known gaps:** calling %GeneratorFunction% fails cleanly (it needs
+  `eval`'s parsing entry points, Phase 2); its [[Prototype]] is
+  `Function.prototype` until `%Function%` exists (1.13b); each
+  suspension copies the whole register file (cost grows with the
+  function's register count); the saved cell keeps a stale copy of the
+  frame while the generator runs; computed-key method names stay `""`
+  (D-057). `for-of`, which most generator code uses, isn't in any task
+  yet.
+- **Review:** see the held note (`docs/held/1.12f.md`).
+
+## D-098 The dispatch gate's padding fills the one-byte opcode space
+- **Status:** Accepted (autopilot, 2026-12-24). Task 1.12f (lane D,
+  held for John's merge). **John: please look at this one**; it changes
+  how a gate step is built, though not what it checks.
+- **Problem:** opcodes are one byte, and 0xFE and 0xFF are the operand
+  width prefixes, so at most 254 ops exist. D-052's `padding-ops`
+  feature added exactly 150 unused ops; with 1.12f's four generator ops
+  the real op count is 107, and 107 + 150 no longer fits: the padded
+  build stops compiling and the dispatch gate can't run. Every lane that
+  adds ops hits the same wall (the held lanes together add about 45).
+- **Choice:** the padded build fills the opcode space: as many padding
+  ops as fit beside the real ones (147 now). The padding test checks
+  that all 254 opcode bytes are used and that there are still at least
+  100 padding ops. The 1% limit is unchanged. Adding a real op now means
+  deleting the last padding op.
+- **Why this doesn't weaken the gate:** the padded build is the biggest
+  dispatch table one-byte opcodes allow, so the check compares the real
+  engine with the worst case it could ever reach. That is at least as
+  strong as "+150" was (253 ops before this task). The floor of 100 makes
+  sure the comparison still spans a big difference. Once real ops push
+  the padding below 100, the opcode space itself has to grow (a page
+  prefix), which is a decision of its own.
+- **Rejected:** fewer generator ops by folding four into one op that
+  switches on an operand (worse code, and it only delays the problem by
+  three ops); lowering the 150 to a smaller fixed number (that would
+  weaken the check for no reason).

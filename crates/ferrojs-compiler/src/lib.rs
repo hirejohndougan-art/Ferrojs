@@ -18,6 +18,7 @@
 pub mod call_target;
 pub mod codegen;
 pub mod early;
+mod synthetic;
 
 pub use codegen::{
     compile_function, compile_function_source, compile_script, compile_script_source, ClassKind,

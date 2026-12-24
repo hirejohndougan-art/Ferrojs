@@ -695,6 +695,62 @@ define_ops! {
             cx.complete(dst, c)
         }
 
+    // The arguments object and top-level `this` (task 1.12d, D-095).
+
+    /// `dst = ` the global object: `this` at a script's top level and in
+    /// arrow functions outside every other function.
+    LoadGlobalThis(load_global_this) { dst: Reg }
+        flags()
+        handler(cx) {
+            let v = cx.global_this();
+            cx.set(dst, v);
+            Flow::Next
+        }
+
+    /// `dst = ` a new unmapped arguments object of the running function
+    /// (CreateUnmappedArgumentsObject): strict functions and functions
+    /// with non-simple parameter lists.
+    CreateUnmappedArguments(create_unmapped_arguments) { dst: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let c = cx.rt_create_arguments(false);
+            cx.complete(dst, c)
+        }
+
+    /// `dst = ` a new mapped arguments object of the running function
+    /// (CreateMappedArgumentsObject): sloppy functions with simple,
+    /// distinct parameters. Its first min(argc, parameter count) elements
+    /// alias the parameters, which the function then reads and writes
+    /// with `LoadMappedParam` and `StoreMappedParam`.
+    CreateMappedArguments(create_mapped_arguments) { dst: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let c = cx.rt_create_arguments(true);
+            cx.complete(dst, c)
+        }
+
+    /// `dst = ` parameter `index` of a function whose mapped arguments
+    /// object is in `args`.
+    LoadMappedParam(load_mapped_param) { dst: Reg, args: Reg, index: Count }
+        flags(may_throw)
+        handler(cx) {
+            let a = cx.reg(args);
+            let c = cx.rt_load_mapped_param(a, index);
+            cx.complete(dst, c)
+        }
+
+    /// Parameter `index` ` = src`, for a function whose mapped arguments
+    /// object is in `args`.
+    StoreMappedParam(store_mapped_param) { args: Reg, index: Count, src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (a, v) = (cx.reg(args), cx.reg(src));
+            match cx.rt_store_mapped_param(a, index, v) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
     /// `dst = ` the global name `constants[name]`.
     LoadName(load_name) { dst: Reg, name: Const }
         flags(may_throw, may_gc)
@@ -1089,7 +1145,8 @@ define_ops! {
         }
 
     /// `dst = ToPropertyKey(src)`: a computed key converted once, to a
-    /// string or symbol, for use later (a class field's key).
+    /// string or symbol, for use later (a class field's key, a computed key
+    /// of an object pattern).
     ToPropertyKey(to_property_key) { dst: Reg, src: Reg }
         flags(may_throw, may_gc)
         handler(cx) {
@@ -1106,6 +1163,196 @@ define_ops! {
             let v = cx.reg(src);
             match cx.rt_bind_this(v) {
                 Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    // Destructuring and iteration (task 1.12c, D-126).
+
+    /// GetIterator(`src`, sync): the iterator in `iter` and its `next`
+    /// method in `next` (the Iterator Record).
+    GetIterator(get_iterator) { iter: Reg, next: Reg, src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let v = cx.reg(src);
+            match cx.rt_get_iterator(v) {
+                Ok((i, n)) => {
+                    cx.set(iter, i);
+                    cx.set(next, n);
+                    Flow::Next
+                }
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// Unless `done` is true, IteratorStepValue of the record (`iter`,
+    /// `next`): its value in `dst`, `undefined` once it is done. `done`
+    /// becomes true when the iterator is done or the step throws (then no
+    /// IteratorClose may follow).
+    IteratorStep(iterator_step) { dst: Reg, iter: Reg, next: Reg, done: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            if cx.reg(done) == Value::TRUE {
+                cx.set(dst, Value::UNDEFINED);
+                return Flow::Next;
+            }
+            let (i, n) = (cx.reg(iter), cx.reg(next));
+            cx.set(done, Value::TRUE);
+            match cx.rt_iterator_step(i, n, true) {
+                Ok(Some(v)) => {
+                    cx.set(done, Value::FALSE);
+                    cx.set(dst, v);
+                    Flow::Next
+                }
+                Ok(None) => {
+                    cx.set(dst, Value::UNDEFINED);
+                    Flow::Next
+                }
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// An elision: unless `done` is true, IteratorStep of the record
+    /// (`iter`, `next`), whose result's `value` is not read; `done`
+    /// becomes true when the iterator is done or the step throws.
+    IteratorSkip(iterator_skip) { iter: Reg, next: Reg, done: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            if cx.reg(done) == Value::TRUE {
+                return Flow::Next;
+            }
+            let (i, n) = (cx.reg(iter), cx.reg(next));
+            cx.set(done, Value::TRUE);
+            match cx.rt_iterator_step(i, n, false) {
+                Ok(Some(_)) => {
+                    cx.set(done, Value::FALSE);
+                    Flow::Next
+                }
+                Ok(None) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// A rest element: a new array of the values the record (`iter`,
+    /// `next`) still gives (none if `done` is true) in `dst`; `done`
+    /// becomes true.
+    IteratorRest(iterator_rest) { dst: Reg, iter: Reg, next: Reg, done: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (i, n) = (cx.reg(iter), cx.reg(next));
+            let finished = cx.reg(done) == Value::TRUE;
+            cx.set(done, Value::TRUE);
+            let c = cx.rt_iterator_rest(i, n, finished);
+            cx.complete(dst, c)
+        }
+
+    /// IteratorClose of iterator `iter` with a normal completion, unless
+    /// `done` is true.
+    IteratorClose(iterator_close) { iter: Reg, done: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            if cx.reg(done) == Value::TRUE {
+                return Flow::Next;
+            }
+            let i = cx.reg(iter);
+            match cx.rt_iterator_close(i, false) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// IteratorClose of iterator `iter` with a throw completion, unless
+    /// `done` is true: whatever `return` does is ignored (the code after
+    /// it rethrows).
+    IteratorCloseOnThrow(iterator_close_on_throw) { iter: Reg, done: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            if cx.reg(done) == Value::TRUE {
+                return Flow::Next;
+            }
+            let i = cx.reg(iter);
+            match cx.rt_iterator_close(i, true) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// RequireObjectCoercible(`src`): a `TypeError` for `undefined` and
+    /// `null` (an object pattern's value).
+    RequireObjectCoercible(require_object_coercible) { src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            if cx.reg(src).is_nullish() {
+                return cx.rt_throw_error(ErrorKind::NullishBase);
+            }
+            Flow::Next
+        }
+
+    /// An object pattern's rest property: a new object with the own
+    /// enumerable properties of `src` whose keys are not among the
+    /// elements of array `excluded` (CopyDataProperties).
+    CopyDataProperties(copy_data_properties) { dst: Reg, src: Reg, excluded: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (v, x) = (cx.reg(src), cx.reg(excluded));
+            let c = cx.rt_copy_data_properties(v, x);
+            cx.complete(dst, c)
+        }
+
+    // Generators (task 1.12f, D-097).
+
+    /// The end of a generator function's FunctionDeclarationInstantiation
+    /// (EvaluateGeneratorBody steps 2-4): `gen = ` a new generator object
+    /// (its prototype from the function's `prototype`), the frame is
+    /// saved into it and the generator object returned. The first `next`
+    /// resumes after this instruction.
+    GeneratorStart(generator_start) { gen: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            match cx.rt_generator_start() {
+                Ok(g) => {
+                    cx.set(gen, g);
+                    Flow::Suspend
+                }
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// GeneratorYield: suspends generator `gen` (this frame's), whose
+    /// `next`, `return` or `throw` call returns `value` (an iterator
+    /// result object) as it is. When resumed, `received` holds the value
+    /// passed in and `mode` how: 0 `next`, 1 `return`, 2 `throw`.
+    Yield(yield_) { gen: Reg, value: Reg, received: Reg, mode: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let _ = (gen, value, received, mode);
+            Flow::Suspend
+        }
+
+    /// `dst = ` CreateIterResultObject(`value`, false).
+    CreateIterResult(create_iter_result) { dst: Reg, value: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let v = cx.reg(value);
+            let c = cx.rt_create_iter_result(v);
+            cx.complete(dst, c)
+        }
+
+    /// One turn of the `yield*` loop on the record (`iter`, `next`) with
+    /// `received` and resume mode `mode` (0 `next`, 1 `return`, 2
+    /// `throw`): `dst` gets the inner result to yield (`mode` 0), the
+    /// expression's value (`mode` 1) or the value to return (`mode` 2).
+    YieldStarStep(yield_star_step) { dst: Reg, mode: Reg, iter: Reg, next: Reg, received: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (i, n, r) = (cx.reg(iter), cx.reg(next), cx.reg(received));
+            let m = cx.reg(mode).as_int32().unwrap_or(0);
+            match cx.rt_yield_star_step(i, n, r, m) {
+                Ok((v, out)) => {
+                    cx.set(dst, v);
+                    cx.set(mode, Value::from_i32(out));
+                    Flow::Next
+                }
                 Err(Thrown) => Flow::Throw,
             }
         }

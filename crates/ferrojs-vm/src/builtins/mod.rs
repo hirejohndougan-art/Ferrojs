@@ -15,8 +15,11 @@
 mod array;
 mod array_iter;
 mod array_sort;
+mod destructure;
 mod error;
 mod function;
+mod generator;
+pub(crate) mod iterator;
 mod json;
 mod math;
 mod number_format;
@@ -30,6 +33,8 @@ mod symbol;
 mod unfinished;
 mod unicode_case;
 
+pub(crate) use generator::GeneratorIntrinsics;
+pub(crate) use iterator::IteratorIntrinsics;
 pub(crate) use primitives::PrimitiveIntrinsics;
 pub(crate) use symbol::{SymbolIntrinsics, WellKnown};
 pub(crate) use unfinished::{
@@ -247,9 +252,22 @@ pub(crate) enum Builtin {
     MathTan,
     MathTanh,
     MathTrunc,
+    /// %ThrowTypeError% (§10.2.4.1), task 1.12d.
+    ThrowTypeError,
+    // Iteration (task 1.12c).
+    IteratorProtoIterator,
+    ArrayIteratorProtoNext,
+    ArrayProtoEntries,
+    ArrayProtoKeys,
+    ArrayProtoValues,
+    // Generators (task 1.12f).
+    GeneratorFunction,
+    GeneratorProtoNext,
+    GeneratorProtoReturn,
+    GeneratorProtoThrow,
 }
 
-const BUILTINS: [Builtin; 180] = [
+const BUILTINS: [Builtin; 190] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -430,6 +448,16 @@ const BUILTINS: [Builtin; 180] = [
     Builtin::MathTan,
     Builtin::MathTanh,
     Builtin::MathTrunc,
+    Builtin::ThrowTypeError,
+    Builtin::IteratorProtoIterator,
+    Builtin::ArrayIteratorProtoNext,
+    Builtin::ArrayProtoEntries,
+    Builtin::ArrayProtoKeys,
+    Builtin::ArrayProtoValues,
+    Builtin::GeneratorFunction,
+    Builtin::GeneratorProtoNext,
+    Builtin::GeneratorProtoReturn,
+    Builtin::GeneratorProtoThrow,
 ];
 
 impl Builtin {
@@ -460,6 +488,7 @@ impl Builtin {
                 | Builtin::Boolean
                 | Builtin::Number
                 | Builtin::Promise
+                | Builtin::GeneratorFunction
         )
     }
 
@@ -680,7 +709,8 @@ pub(crate) fn describe(k: ErrorKind) -> (ErrorType, &'static str) {
             ErrorType::Type,
             "the right side of 'instanceof' is not callable or has no object prototype",
         ),
-        ErrorKind::NotIterable => (ErrorType::Type, "the spread value is not iterable"),
+        ErrorKind::RestrictedProperty => (ErrorType::Type, "this property can't be accessed here"),
+        ErrorKind::NotIterable => (ErrorType::Type, "the value is not iterable"),
         ErrorKind::ClassConstructorCall => (
             ErrorType::Type,
             "a class constructor can't be called without 'new'",
@@ -746,6 +776,17 @@ pub(crate) fn call(
         // The interpreter's call path applies `call` and `apply` before it
         // calls anything (`function::unwrap_call`), so they never get here.
         Builtin::FunctionApply | Builtin::FunctionCall => it.fail(),
+        // %ThrowTypeError% (§10.2.4.1): step 1.
+        Builtin::ThrowTypeError => Err(it.error(ErrorKind::RestrictedProperty)),
+        Builtin::IteratorProtoIterator
+        | Builtin::ArrayIteratorProtoNext
+        | Builtin::ArrayProtoEntries
+        | Builtin::ArrayProtoKeys
+        | Builtin::ArrayProtoValues => iterator::call(it, b, this),
+        Builtin::GeneratorFunction
+        | Builtin::GeneratorProtoNext
+        | Builtin::GeneratorProtoReturn
+        | Builtin::GeneratorProtoThrow => generator::call(it, b, this, args),
         _ if b.error_type().is_some() => {
             let ty = b.error_type().expect("an error constructor");
             error::construct(it, ty, args, new_target)
@@ -927,6 +968,8 @@ pub(crate) fn make_intrinsics(
     intr.symbols = Some(symbol::make_intrinsics(s, tables, intr)?);
     symbol::define_species(s, tables, intr, &array)?;
     intr.primitives = Some(primitives::make_intrinsics(s, tables, intr)?);
+    intr.iterators = Some(iterator::make_intrinsics(s, tables, intr)?);
+    intr.generators = Some(generator::make_intrinsics(s, tables, intr)?);
     for ty in ERROR_TYPES {
         // %Error.prototype% inherits from Object.prototype, the
         // NativeError prototypes from %Error.prototype%; %Error% is a
@@ -973,8 +1016,31 @@ pub(crate) fn make_intrinsics(
         });
     }
     intr.promise = Some(promise::make_intrinsics(s, tables, intr)?);
+    intr.throw_type_error = Some(make_throw_type_error(s, tables, intr)?);
     // Function.prototype's methods (§20.2.3; task 1.13b).
     function::install(s, tables, intr)
+}
+
+/// %ThrowTypeError% (§10.2.4.1): a built-in that throws a `TypeError`,
+/// with `length` 0 and `name` "" (neither writable, enumerable nor
+/// configurable), not extensible. Task 1.12d.
+fn make_throw_type_error(
+    s: &mut Scope<'_>,
+    tables: &mut Tables,
+    intr: &Intrinsics,
+) -> Result<Global<Object>, ()> {
+    let f = new_builtin(s, tables, intr, Builtin::ThrowTypeError, "", 0, None)?;
+    define_value(s, tables, &f, "length", Value::from_i32(0), Attrs(0))?;
+    let empty = crate::string::atom(s, tables, "")
+        .map_err(|_| ())?
+        .bind(s.nogc());
+    let empty = Value::string(HeapRef(empty.offset()));
+    define_value(s, tables, &f, "name", empty, Attrs(0))?;
+    s.scope(|n| {
+        let o = n.root(f.get(n.nogc()));
+        object::prevent_extensions(n, o).map_err(|_| ())
+    })?;
+    Ok(f)
 }
 
 /// Installs the built-in globals on the new global object `global`: the

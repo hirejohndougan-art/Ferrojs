@@ -72,6 +72,7 @@ fn run_scripts(sources: &[&str]) -> String {
                         | ErrorKind::HostResult
                         | ErrorKind::NotAConstructor
                         | ErrorKind::BadInstanceOf
+                        | ErrorKind::RestrictedProperty
                         | ErrorKind::NotIterable
                         | ErrorKind::ClassConstructorCall
                         | ErrorKind::BadHeritage
@@ -127,10 +128,8 @@ fn properties_match_node() {
 #[test]
 fn script_level_unsupported_things_are_refused() {
     for src in [
-        "this;",
         "class C { #x; }",
-        "function f() { return () => this; }",
-        "x => this",
+        "function f() { return () => new.target; }",
     ] {
         assert!(
             matches!(
@@ -152,8 +151,7 @@ fn property_forms_not_supported_yet_are_refused() {
         "var o = {}; o?.f();",
         "var o = {}; delete o?.x;",
         "var x = 1; delete x;",
-        "var r = this;",
-        "var [a] = [1, 2];",
+        "for (var [a] in {}) ;",
         "var o = { [1n]: 1 };",
     ] {
         assert!(

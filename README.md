@@ -4,8 +4,9 @@ A JavaScript engine in 100% Rust, aiming for 100% Test262 accuracy on the
 current ECMAScript edition and V8-class speed through a tiered JIT. MIT licensed.
 
 Status: **early development.** The interpreter runs scripts with functions,
-closures, strings and plain objects; most built-ins, classes, array literals
-and generators are still to come (see `docs/ROADMAP.md`).
+closures, strings, objects, classes, destructuring, generators, promises and
+the basic built-ins; async functions, `for-of`, modules and the other built-ins
+are still to come (see `docs/ROADMAP.md`).
 
 ## Layout
 

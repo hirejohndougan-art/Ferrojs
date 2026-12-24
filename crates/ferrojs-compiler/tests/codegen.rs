@@ -94,6 +94,7 @@ fn show_outcome((o, cx): (Outcome, ToyCtx)) -> String {
                 | ErrorKind::HostResult
                 | ErrorKind::NotAConstructor
                 | ErrorKind::BadInstanceOf
+                | ErrorKind::RestrictedProperty
                 | ErrorKind::NotIterable
                 | ErrorKind::ClassConstructorCall
                 | ErrorKind::BadHeritage
@@ -240,30 +241,25 @@ fn unsupported(src: &str) -> String {
 #[test]
 fn everything_else_is_unsupported_not_miscompiled() {
     for src in [
+        // The arguments object (task 1.12d): what stays out.
+        "function f(a, a) { return arguments; }",
+        "function f(a) { arguments = 1; return a; }",
         "function f() { return '\\uD800'; }",
         "function f() { return `a\\uDC00${1}`; }",
         "function f() { return f`x`; }",
         "function f() { if (1) { function g() {} } }",
         "function f() { return { get '\\uD800'() { return 1; } }; }",
-        "function f([a]) { return a; }",
-        "function f(...[a]) { return a; }",
         "function f(a = () => r, ...r) { var r; return a; }",
         "function f(a) { return { ...a }; }",
         "function f() { return () => new.target; }",
         "function f(a, g = () => a) { var a = 2; }",
         "function f(a = 1, g = function () { return a; }) { function a() {} }",
-        "function f() { return arguments; }",
-        "function f() { return () => typeof arguments; }",
-        "function f() { arguments = 1; }",
-        "function f(a = arguments) {}",
-        "function f({ a }) {}",
-        "function f() { let [a] = [1]; }",
-        "function f() { return () => this; }",
+        // Destructuring (task 1.12c): what stays out.
+        "function f() { for (const [k] of []) ; }",
+        "function f({ a } = () => 1) { var a; }",
         "function f(o) { return o?.p; }",
-        "function f() { try {} catch ({ e }) {} }",
         "function f() { try {} catch (e) { var e = 1; } }",
         "function f() { for (var k in {}) ; }",
-        "function* f() {}",
         "async function f() {}",
         "function f() { return 1n; }",
     ] {

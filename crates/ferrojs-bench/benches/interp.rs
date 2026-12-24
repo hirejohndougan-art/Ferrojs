@@ -3,7 +3,8 @@
 //! with the number of ops (D-036, D-052: `tools/dispatch-flat.sh` runs these
 //! again with 150 extra ops and fails if any moves by more than 1%). Task
 //! 1.7c (D-050) adds a script loop on global variables with string
-//! concatenation; task 1.7e (D-053) a loop of property reads and writes.
+//! concatenation; task 1.7e (D-053) a loop of property reads and writes;
+//! task 1.12d (D-095) calls that make a mapped arguments object.
 //!
 //! Linux-only like the other benchmarks: every item is behind
 //! `cfg(target_os = "linux")`, and other platforms get an empty `main`.
@@ -96,6 +97,20 @@ fn accessors() -> (Vm, u32) {
     )
 }
 
+/// A function: 1,000 calls of a sloppy function that makes a mapped
+/// arguments object, writes a mapped parameter and reads elements and
+/// `length` (task 1.12d).
+#[cfg(target_os = "linux")]
+fn arguments() -> (Vm, u32) {
+    loaded(
+        &compile_function_source(
+            "function f(n) { function g(a, b) { a = a + arguments[1]; return a + arguments.length; } \
+             let s = 0; for (let i = 0; i < n; i++) s += g(i, 2, 3) % 7; return s; }",
+        )
+        .expect("compiles"),
+    )
+}
+
 /// A function: 1,000 iterations of an array literal, a spread call and a
 /// rest parameter (task 1.12b).
 #[cfg(target_os = "linux")]
@@ -111,6 +126,37 @@ fn arrays() -> (Vm, u32) {
     )
 }
 
+/// A function: 1,000 iterations of an array pattern (the iterator
+/// protocol), an object pattern with a default and a swap (task 1.12c).
+#[cfg(target_os = "linux")]
+fn destructuring() -> (Vm, u32) {
+    loaded(
+        &compile_function_source(
+            "function f(n) { 'use strict'; let s = 0, p = 1, q = 2; \
+             for (let i = 0; i < n; i++) { const [a, b] = [i, 1]; const { x, y = 2 } = { x: a }; \
+             [p, q] = [q, p]; s += a + b + x + y + p; } return s; }",
+        )
+        .expect("compiles"),
+    )
+}
+
+/// A function: a generator yielding 1,000 values, drained with `next`
+/// (each a suspension, a resume and an iterator result), half of them
+/// through `yield*` (task 1.12f).
+#[cfg(target_os = "linux")]
+fn generators() -> (Vm, u32) {
+    loaded(
+        &compile_function_source(
+            "function f(n) { 'use strict'; \
+             function* inner(k) { for (let i = 0; i < k; i++) yield i; } \
+             function* g(k) { for (let i = 0; i < k; i++) yield i; yield* inner(k); } \
+             let s = 0, r; const it = g(n / 2); \
+             while (!(r = it.next()).done) s += r.value; return s; }",
+        )
+        .expect("compiles"),
+    )
+}
+
 // loop_with_calls: 1,000 iterations, each with a call and a return.
 #[cfg(target_os = "linux")]
 #[library_benchmark]
@@ -118,7 +164,10 @@ fn arrays() -> (Vm, u32) {
 #[bench::global_strings(setup = global_strings)]
 #[bench::properties(setup = properties)]
 #[bench::accessors(setup = accessors)]
+#[bench::arguments(setup = arguments)]
 #[bench::arrays(setup = arrays)]
+#[bench::destructuring(setup = destructuring)]
+#[bench::generators(setup = generators)]
 fn run(setup: (Vm, u32)) -> Outcome {
     work(black_box(setup))
 }

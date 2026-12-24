@@ -612,6 +612,8 @@ fn to_string(it: &mut Interp<'_, '_>, this: Value) -> Completion {
         Kind::Object(_) => match crate::interp::cell_of::<Object>(nogc, this, CellKind::Object) {
             // Step 4. IsArray(O).
             Some(o) if elements::is_array(nogc, o) => "Array",
+            // Step 6. [[ParameterMap]].
+            Some(o) if crate::object::is_arguments(nogc, o) => "Arguments",
             // Step 7. [[Call]].
             Some(_) if props::is_callable(it, this) => "Function",
             // Step 8. [[ErrorData]].
@@ -623,8 +625,8 @@ fn to_string(it: &mut Interp<'_, '_>, this: Value) -> Completion {
                 Some(Kind::String(_)) => "String",
                 _ => "Object",
             },
-            // Step 14. "Object" (Date and RegExp objects and arguments
-            // objects don't exist yet).
+            // Step 14. "Object" (Date and RegExp objects don't
+            // exist yet).
             None => "Object",
         },
         _ => return it.fail(),
