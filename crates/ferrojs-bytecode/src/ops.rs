@@ -1356,6 +1356,65 @@ define_ops! {
                 Err(Thrown) => Flow::Throw,
             }
         }
+
+    // Async functions (task 1.12g, D-100).
+
+    /// The start of an async function (EvaluateAsyncFunctionBody step 1):
+    /// `promise = ` a new promise (NewPromiseCapability(%Promise%)) and
+    /// `gen = ` an object to save the frame in at each `await`. The
+    /// function returns `promise` from its first `await` or its end.
+    AsyncStart(async_start) { gen: Reg, promise: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            match cx.rt_async_start() {
+                Ok((g, p)) => {
+                    cx.set(gen, g);
+                    cx.set(promise, p);
+                    Flow::Next
+                }
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// Await(`value`) (§27.7.5.3) in the async function whose frame
+    /// object is `gen`: PromiseResolve(%Promise%, value), reactions that
+    /// resume it, then the frame is saved and returns `promise`. When
+    /// resumed, `received` holds the value and `mode` how: 0 fulfilled,
+    /// 2 rejected (then `received` is the reason, to throw).
+    Await(await_) { gen: Reg, promise: Reg, value: Reg, received: Reg, mode: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (g, v) = (cx.reg(gen), cx.reg(value));
+            let _ = (promise, received, mode);
+            match cx.rt_await(g, v) {
+                Ok(()) => Flow::Suspend,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// The async function whose frame object is `gen` finishes: resolves
+    /// `promise` with `value` (or rejects it, `AsyncReject`) and returns
+    /// `promise`.
+    AsyncReturn(async_return) { gen: Reg, promise: Reg, value: Reg }
+        flags(terminator, may_throw, may_gc)
+        handler(cx) {
+            let (g, p, v) = (cx.reg(gen), cx.reg(promise), cx.reg(value));
+            match cx.rt_async_finish(g, p, v, false) {
+                Ok(()) => Flow::Return(p),
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// See `AsyncReturn`: rejects `promise` with `value`.
+    AsyncReject(async_reject) { gen: Reg, promise: Reg, value: Reg }
+        flags(terminator, may_throw, may_gc)
+        handler(cx) {
+            let (g, p, v) = (cx.reg(gen), cx.reg(promise), cx.reg(value));
+            match cx.rt_async_finish(g, p, v, true) {
+                Ok(()) => Flow::Return(p),
+                Err(Thrown) => Flow::Throw,
+            }
+        }
     $($extra)*
 }
     };

@@ -39,7 +39,7 @@ pub enum Flow {
     /// continues after the instruction, and a throw unwinds from it.
     Accessor,
     /// A generator suspends (task 1.12f, D-097): `GeneratorStart` or
-    /// `Yield`. The dispatch loop reads the instruction's operands again,
+    /// `Yield` (or an async function at an `Await`, task 1.12g). The dispatch loop reads the instruction's operands again,
     /// saves the frame into the generator object and returns from the
     /// frame (the generator object for `GeneratorStart`, the yielded
     /// result object for `Yield`). Resuming continues after the
@@ -635,6 +635,24 @@ pub trait OpCtx {
         received: Value,
         mode: i32,
     ) -> Result<(Value, i32), Thrown>;
+
+    // Async functions (task 1.12g, D-100).
+
+    /// The frame object and the promise of a new async function call
+    /// (see `AsyncStart`).
+    fn rt_async_start(&mut self) -> Result<(Value, Value), Thrown>;
+    /// The part of Await(`v`) before the suspension, for the async
+    /// function whose frame object is `gen` (see `Await`).
+    fn rt_await(&mut self, gen: Value, v: Value) -> Result<(), Thrown>;
+    /// Resolves (or, if `reject`, rejects) `promise` with `v`; the async
+    /// function whose frame object is `gen` is done.
+    fn rt_async_finish(
+        &mut self,
+        gen: Value,
+        promise: Value,
+        v: Value,
+        reject: bool,
+    ) -> Result<(), Thrown>;
 
     /// Stores a completion's value in `dst`, or reports the throw.
     #[inline]

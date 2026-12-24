@@ -92,12 +92,41 @@ impl Gen<'_> {
             self.free(d);
         }
         match self.finallies.last().map(|f| f.value) {
-            None => self.asm.ret(r),
+            None => self.emit_ret(r),
             Some(value) => {
                 self.asm.mov(value, r);
                 self.return_value(value);
             }
         }
+        Ok(())
+    }
+
+    /// Returns the value in `r` from the function: `Ret`, or in an async
+    /// function `AsyncReturn` (resolve its promise, return the promise).
+    pub(super) fn emit_ret(&mut self, r: Reg) {
+        match self.async_regs {
+            Some((gen, promise)) => self.asm.async_return(gen, promise, r),
+            None => self.asm.ret(r),
+        }
+    }
+
+    /// `await e` (§27.7.5.3), its value in `dst`: a rejection throws the
+    /// reason where the `await` is.
+    pub(super) fn await_expression(&mut self, a: &AwaitExpression<'_>, dst: Reg) -> CResult<()> {
+        let Some((gen, promise)) = self.async_regs else {
+            // `await` outside an async body (parameters: an early error).
+            return unsupported("`await` outside an async function body", a.span);
+        };
+        let v = self.temp()?;
+        self.expr_to(&a.argument, v)?;
+        let mode = self.temp()?;
+        self.asm.await_(gen, promise, v, dst, mode);
+        let next = self.asm.new_label();
+        self.asm.jump_if_false(mode, next);
+        self.asm.throw(dst);
+        self.asm.bind(next);
+        self.free(mode);
+        self.free(v);
         Ok(())
     }
 

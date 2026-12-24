@@ -157,6 +157,21 @@ fn generators() -> (Vm, u32) {
     )
 }
 
+/// A function: 1,000 async calls, each running to its first `await`
+/// (the promise, the frame object, the await reactions and a queued job,
+/// which the benchmark doesn't run; task 1.12g).
+#[cfg(target_os = "linux")]
+fn async_calls() -> (Vm, u32) {
+    loaded(
+        &compile_function_source(
+            "function f(n) { 'use strict'; \
+             async function a(x) { const y = await x; return y; } \
+             let s = 0; for (let i = 0; i < n; i++) { a(i); s += i; } return s; }",
+        )
+        .expect("compiles"),
+    )
+}
+
 // loop_with_calls: 1,000 iterations, each with a call and a return.
 #[cfg(target_os = "linux")]
 #[library_benchmark]
@@ -168,6 +183,7 @@ fn generators() -> (Vm, u32) {
 #[bench::arrays(setup = arrays)]
 #[bench::destructuring(setup = destructuring)]
 #[bench::generators(setup = generators)]
+#[bench::async_calls(setup = async_calls)]
 fn run(setup: (Vm, u32)) -> Outcome {
     work(black_box(setup))
 }

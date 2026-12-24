@@ -31,7 +31,7 @@ use super::props::{self, is_callable, PropKey};
 use super::symbol::{define_species, define_to_string_tag, well_known_key};
 use super::{define_value, error, new_builtin, value_of, Builtin, ErrorType, WellKnown, METHOD};
 use crate::host::JobId;
-use crate::interp::{cell_of, define_fixed, Interp, Intrinsics, Outcome};
+use crate::interp::{cell_of, define_fixed, Interp, Intrinsics, Outcome, Resume};
 use crate::object::tag;
 use crate::shape::Attrs;
 use crate::{object, CellKind, JsString, Object, RootedValue, Tables};
@@ -87,6 +87,16 @@ const REACTION_JOB: u32 = tag::REACTION_JOB;
 /// A PromiseResolveThenableJob: the promise, the thenable and its
 /// `then`.
 const THENABLE_JOB: u32 = tag::THENABLE_JOB;
+
+/// Frame stack temporaries `trigger_reactions` pushes.
+const TRIGGER_TEMPS: u32 = 2;
+/// Temporaries a resolution needs before it settles or queues a job
+/// (`resolve_promise_inner` pushes three; settling reserves its own).
+const RESOLVE_TEMPS: u32 = 3 + TRIGGER_TEMPS;
+
+/// An Await Fulfilled or Await Rejected function: the async function's
+/// frame object (task 1.12g).
+const AWAIT: u32 = tag::AWAIT;
 
 /// Inline slots of a built-in function (`length`, `name`, one more).
 const FUNCTION_INLINE: u32 = 3;
@@ -232,6 +242,16 @@ fn keep_and_call(
         Builtin::Thrower => {
             let v = slot(it, callee, THUNK, 0);
             Err(it.throw_value(v))
+        }
+        // §27.7.5.3 steps 3.a-e and 5.a-e: resume the async function with
+        // a normal or a throw completion; return undefined.
+        Builtin::AwaitFulfilled => {
+            let gen = slot(it, callee, AWAIT, 0);
+            it.async_resume(gen, Resume::Next, arg(0))
+        }
+        Builtin::AwaitRejected => {
+            let gen = slot(it, callee, AWAIT, 0);
+            it.async_resume(gen, Resume::Throw, arg(0))
         }
         _ => unreachable!("not a Promise built-in: {b:?}"),
     }
@@ -504,6 +524,10 @@ fn resolve_function(it: &mut Interp<'_, '_>, f: Value, resolution: Value) -> Com
     if slot(it, already, ALREADY, 0) == Value::TRUE {
         return Ok(Value::UNDEFINED);
     }
+    // Steps 7-16 may not fail catchably once [[AlreadyResolved]] is set
+    // (the promise would stay pending for good): room for their
+    // temporaries first (review of 1.12g).
+    it.reserve_temps(RESOLVE_TEMPS)?;
     // Step 6.
     set_slot(it, already, ALREADY, 0, Value::TRUE);
     resolve_promise(it, promise, resolution)?;
@@ -578,6 +602,8 @@ fn reject_function(it: &mut Interp<'_, '_>, f: Value, reason: Value) -> Completi
     if slot(it, already, ALREADY, 0) == Value::TRUE {
         return Ok(Value::UNDEFINED);
     }
+    // As in the resolve function: no catchable failure after step 6.
+    it.reserve_temps(TRIGGER_TEMPS)?;
     // Step 6.
     set_slot(it, already, ALREADY, 0, Value::TRUE);
     // Step 7. Perform RejectPromise(promise, reason).
@@ -608,6 +634,10 @@ fn settle(it: &mut Interp<'_, '_>, promise: Value, v: Value, state: i32) -> Resu
         REJECT_REACTIONS
     };
     let reactions = slot(it, promise, PROMISE, list);
+    // Once the state is written nothing may fail catchably (the reactions
+    // would be lost): room for TriggerPromiseReactions' temporaries
+    // first (review of 1.12g).
+    it.reserve_temps(TRIGGER_TEMPS)?;
     // Steps 3-6.
     set_slot(it, promise, PROMISE, RESULT, v);
     set_slot(it, promise, PROMISE, FULFILL_REACTIONS, Value::UNDEFINED);
@@ -1123,4 +1153,62 @@ fn thenable_job(it: &mut Interp<'_, '_>, job: Value) -> Completion {
     })();
     it.pop_temps(mark);
     r
+}
+
+// ---------------------------------------------------------------------
+// Async functions (task 1.12g, D-100).
+
+/// A new pending promise from %Promise.prototype%: what
+/// NewPromiseCapability(%Promise%) makes, since %Promise%'s executor and
+/// resolving functions can't be observed.
+pub(crate) fn new_intrinsic_promise(it: &mut Interp<'_, '_>) -> Completion {
+    let proto = promise_prototype(it);
+    new_promise_object(it, proto)
+}
+
+/// Await(`v`) (§27.7.5.3) steps 2-9 for async function `gen`: `promise =
+/// ? PromiseResolve(%Promise%, v)`, then PerformPromiseThen(promise,
+/// onFulfilled, onRejected) with functions that resume `gen`. Both
+/// values must be reachable; temporaries are left to the caller.
+pub(crate) fn await_then(it: &mut Interp<'_, '_>, gen: Value, v: Value) -> Result<(), Thrown> {
+    let gi = it.push_temp(gen)?;
+    // Step 2. Let promise be ? PromiseResolve(%Promise%, value).
+    let c = promise_constructor(it);
+    let promise = promise_resolve(it, c, v)?;
+    let pi = it.push_temp(promise)?;
+    // Steps 3-4. onFulfilled: CreateBuiltinFunction(fulfilledClosure, 1, "").
+    let on_fulfilled = new_function(it, Builtin::AwaitFulfilled, 1, AWAIT, &[it.temp(gi)])?;
+    let fi = it.push_temp(on_fulfilled)?;
+    // Steps 5-6. onRejected.
+    let on_rejected = new_function(it, Builtin::AwaitRejected, 1, AWAIT, &[it.temp(gi)])?;
+    let ri = it.push_temp(on_rejected)?;
+    // Step 7. Perform PerformPromiseThen(promise, onFulfilled, onRejected).
+    perform_then(it, it.temp(pi), it.temp(fi), it.temp(ri), None)?;
+    Ok(())
+}
+
+/// Call(promiseCapability.[[Resolve]] or [[Reject]], undefined, « v »)
+/// for the capability of an async function's promise (made by
+/// [`new_intrinsic_promise`], never resolved before): the promise
+/// resolve function's steps 7-16, or RejectPromise. Temporaries are left
+/// to the caller.
+pub(crate) fn settle_capability(
+    it: &mut Interp<'_, '_>,
+    promise: Value,
+    v: Value,
+    reject: bool,
+) -> Result<(), Thrown> {
+    // Like the resolving functions' [[AlreadyResolved]]: a promise that is
+    // no longer pending stays as it is. (Settling writes the state before
+    // it triggers the reactions, and that can still fail catchably, e.g.
+    // with a full frame stack; code catching it can reach AsyncReturn or
+    // AsyncReject again.)
+    if slot(it, promise, PROMISE, STATE) != Value::from_i32(PENDING) {
+        return Ok(());
+    }
+    if reject {
+        reject_promise(it, promise, v)
+    } else {
+        resolve_promise(it, promise, v)
+    }
 }

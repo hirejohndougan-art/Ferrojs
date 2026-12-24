@@ -199,9 +199,14 @@ fn chain<'a>(nogc: NoGc<'a>, shape: Gc<'_, Shape>) -> Vec<(Gc<'a, JsString>, Att
 // longer matches), and every table has at least twice as many buckets as
 // entries, so probing always reaches an empty bucket.
 
-fn mix(key: u32) -> u32 {
+/// The bucket `key` (a heap offset) starts probing at, for an index of
+/// `mask + 1` buckets. Two multiplications with a shift between them, so
+/// the number of probes doesn't depend on how the atoms happen to be laid
+/// out in the heap (D-131).
+fn bucket(key: u32, mask: u32) -> u32 {
+    debug_assert!(mask > 0 && (mask + 1).is_power_of_two());
     let h = key.wrapping_mul(0x9E37_79B9);
-    h ^ (h >> 15)
+    (h ^ (h >> 15)).wrapping_mul(0x85EB_CA6B) >> (mask.leading_zeros() & 31)
 }
 
 /// Finds the entry whose key offset is `key` through the index at
@@ -216,7 +221,7 @@ fn probe<T>(
 ) -> Option<u32> {
     debug_assert!(buckets.is_power_of_two());
     let mask = buckets - 1;
-    let mut b = mix(key) & mask;
+    let mut b = bucket(key, mask);
     loop {
         let e = nogc.read_u32(t, index + 4 * b);
         if e == 0 {
@@ -232,7 +237,7 @@ fn probe<T>(
 /// Records entry `entry` with key offset `key` in the index.
 fn index_insert<T>(nogc: NoGc<'_>, t: Gc<'_, T>, index: u32, buckets: u32, key: u32, entry: u32) {
     let mask = buckets - 1;
-    let mut b = mix(key) & mask;
+    let mut b = bucket(key, mask);
     while nogc.read_u32(t, index + 4 * b) != 0 {
         b = (b + 1) & mask;
     }

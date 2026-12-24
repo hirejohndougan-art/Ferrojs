@@ -20,12 +20,12 @@ fn padding_fills_the_opcode_space_and_dispatches_through_the_table() {
     assert!(pads >= 100, "only {pads} padding ops");
     // The last padding op runs through `step` like any other.
     let mut a = Assembler::new();
-    a.pad138(Reg(0));
+    a.pad134(Reg(0));
     let code = a.finish().unwrap();
     let mut cx = ToyCtx::new(&Limits {
         registers: 1,
         ..Limits::default()
     });
     assert_eq!(step(&mut cx, &code, 0), (Flow::Next, code.len()));
-    assert_eq!(cx.regs[0], Value::from_i32(138));
+    assert_eq!(cx.regs[0], Value::from_i32(134));
 }

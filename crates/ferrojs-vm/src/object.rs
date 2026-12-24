@@ -228,6 +228,9 @@ pub mod tag {
     pub const REACTION_JOB: u32 = 8;
     /// A PromiseResolveThenableJob.
     pub const THENABLE_JOB: u32 = 9;
+    /// An Await Fulfilled or Await Rejected function: the async
+    /// function's frame object (task 1.12g).
+    pub const AWAIT: u32 = 10;
 }
 /// Header flag of a mapped arguments object (task 1.12d, D-095): it has
 /// an internal word after its inline slots, like a function, whose low
@@ -457,7 +460,7 @@ pub fn internal_set(nogc: NoGc<'_>, o: Gc<'_, Object>, tag: u32, i: u32, v: Valu
 }
 
 /// Offset of function object `o`'s internal word (or a mapped arguments
-/// object's or an array iterator's).
+/// object's, an array iterator's or a generator's).
 pub fn internal_word(nogc: NoGc<'_>, o: Gc<'_, Object>) -> u32 {
     let h = header(nogc, o);
     debug_assert!(

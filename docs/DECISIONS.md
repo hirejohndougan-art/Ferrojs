@@ -2817,6 +2817,74 @@ planning document and gets logged here as each is implemented.
   three ops); lowering the 150 to a smaller fixed number (that would
   weaken the check for no reason).
 
+## D-099 Combining 1.12d and 1.14: header bits 13-15 name the internal-word objects
+- **Replaced on `hold/combined`:** D-130 and D-131 lay the header flags
+  out differently; the bits below are lane D's.
+- **Status:** Accepted (autopilot, 2026-12-24). Merge of `hold/1.14`
+  into lane D's `hold/1.12g` (1.12g builds on both).
+- **Problem:** 1.12d gave mapped arguments objects header bit 12
+  (`ARGS_MAP`, D-095); 1.14 gave objects with internal value slots the
+  same bit (`INTERNALS`, D-110). Bits 8-15 are all in use.
+- **Choice:** `INTERNALS` keeps bit 12. Bits 13-15 become one field for
+  the non-function objects with an internal word: bit 13 an array
+  iterator (kind in bits 14-15, as in D-126), bit 14 alone a generator
+  (D-097), bit 15 alone a mapped arguments object. The checks go through
+  `object::is_args_map_header` and `is_generator_header`, which compare
+  the whole field. `object::internals` finds the slots after any
+  internal word (`HAS_INTERNAL_WORD`), the same rule the tracer uses.
+  The merge also takes 1.14's `nested` call path for built-ins (depth
+  limit 300, D-111/D-070); a generator resume counts one level.
+- **Rejected:** moving arguments objects and iterators onto 1.14's
+  internal slots (a rewrite of two held tasks inside a merge); widening
+  the header's flag byte (the inline count and shape share the word).
+- **Note for John:** the same collision appears whenever `hold/1.12d`
+  (or anything built on it) and `hold/1.14` are merged; this entry is
+  the resolution.
+
+## D-100 Async functions: the generator suspension, with the promise settled in bytecode
+- **Status:** Accepted (autopilot, 2026-12-24). Task 1.12g (lane D,
+  held for John's merge). Builds on D-097 (generators) and D-110–D-114
+  (promises, task 1.14).
+- **Choice:** an async function starts with `AsyncStart`, which makes
+  its promise (a new %Promise% object: NewPromiseCapability(%Promise%)
+  can't be observed) and a frame object (a generator object no script
+  sees, already running). An exception handler around the parameters
+  and the body ends in `AsyncReject`, and every return becomes
+  `AsyncReturn`: both settle the promise (the resolve function's steps,
+  or RejectPromise), mark the frame object done and return the promise.
+  `Await` runs PromiseResolve(%Promise%, v) and PerformPromiseThen with
+  two new built-in functions (Await Fulfilled / Rejected, internal slot
+  tag 10 holding the frame object), then suspends like `Yield`: the frame
+  is saved and returns the promise, which only the first part of the call
+  has a caller to see. A reaction job resumes the frame with the value
+  (mode 0) or the reason (mode 2, thrown where the `await` is). Async
+  arrows and methods work the same way; async functions have
+  %AsyncFunction.prototype% as prototype, no `prototype`, no
+  [[Construct]]. Four new ops (padding ops: 143, D-098).
+- **Why:** one suspension mechanism for generators and async functions
+  (the frame layout stays ordinary while running); settling in bytecode
+  keeps returns through `finally` and throws through `catch` on the
+  compiler's existing paths, with no hook in the dispatch loop's return.
+- **Rejected:** desugaring to a generator driven by a promise loop in
+  script or Rust (extra allocations per await, and an observable `next`
+  object); settling the promise in the dispatch loop when the frame
+  returns (needs to know which frames are async on every return).
+- **Known gaps:** async generators and `for await` aren't compiled
+  (unsupported); calling %AsyncFunction% fails cleanly (Phase 2, with
+  `eval`); `await` at the top level needs modules. Near a full frame
+  stack: an `AsyncReturn` that fails before settling leaves the function
+  running (a `catch` around the `return` runs), and a failing
+  `AsyncReject` in the first part of a call throws out of the call; deep
+  async recursion runs out of heap (an uncatchable out-of-memory stop)
+  before the stack fills; every `await` allocates two functions and,
+  for a non-promise, a capability.
+- **Review fixes (also in task 1.14's code):** an async function's
+  promise is settled once; `settle`, the resolve function and the reject
+  function reserve their frame stack temporaries before writing
+  [[PromiseState]] or [[AlreadyResolved]], so a full stack fails before
+  anything changes instead of losing reactions or leaving a promise
+  pending for good.
+
 ## D-130 Combining 1.12c, 1.12d and 1.12f with the other lanes
 - **Status:** Accepted (combine run, 2026-12-24, on `hold/combined`;
   held for John's merge).
@@ -2852,3 +2920,35 @@ planning document and gets logged here as each is implemented.
 - **Rejected:** array iterators and generators as `INTERNALS` objects
   (D-129's idea): a bigger rewrite of two reviewed lanes, with larger
   objects, for bits that were not in use.
+
+## D-131 Combining 1.12g with the other lanes
+- **Status:** Accepted (combine run, 2026-12-24, on `hold/combined`;
+  held for John's merge).
+- **Choice:**
+  - **Object header flags:** D-130's layout stands and replaces D-099's.
+    Both fix the same collision (`ARGS_MAP` against 1.14's flag); D-130's
+    also has room for `BOUND`, `WRAPPER` and `ARGUMENTS`, which lane D's
+    branch doesn't have. Mapped arguments, array iterators and generators
+    keep one bit each, so no field comparison is needed.
+  - **Calls from built-ins:** the combined call path (D-129) stays;
+    lane D's `nested` helper was the same path before 1.13b's bound
+    functions joined it. The Await functions are Promise built-ins, which
+    keep their callee and arguments in temporaries themselves.
+  - Async methods work in classes, static ones and `super` included.
+  - An anonymous async function that takes its name from a variable or
+    property was a constructor with a `prototype` (a bug of the lane's,
+    found in this run's review); it is neither now (§15.8.4).
+  - **Dispatch padding:** 119 real ops, so D-098's rule leaves 135
+    padding ops (its floor is 100).
+  - **Property index hash:** a second multiplication (`shape::bucket`).
+    With one, the probe count depended on how the atoms lie in the heap:
+    `global_strings` moved by +4% to +16% at each combine and by +11%
+    here, all of it in `shape::lookup`. In a simulation over evenly
+    spaced and random keys the worst average was 5.6 probes per hit
+    before and 3.1 now, for a slightly higher mean (1.29 against
+    1.14-1.29). `global_strings` is 16% below the last combine;
+    `get_large` is +1.7%. This settles the open point in D-130.
+- **Rejected:** taking only the high bits of the single multiplication
+  (faster on this benchmark by luck, up to 10.6 probes per hit in the
+  simulation); D-099's shared field for bits 13-15 (two of its three
+  bits are taken here).

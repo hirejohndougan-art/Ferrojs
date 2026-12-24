@@ -25,7 +25,7 @@ mod math;
 mod number_format;
 mod objects;
 mod primitives;
-mod promise;
+pub(crate) mod promise;
 pub(crate) mod props;
 mod string;
 mod string_methods;
@@ -265,9 +265,15 @@ pub(crate) enum Builtin {
     GeneratorProtoNext,
     GeneratorProtoReturn,
     GeneratorProtoThrow,
+    // Async functions (task 1.12g).
+    AsyncFunction,
+    /// Await Fulfilled Functions (§27.7.5.3 step 3).
+    AwaitFulfilled,
+    /// Await Rejected Functions (§27.7.5.3 step 5).
+    AwaitRejected,
 }
 
-const BUILTINS: [Builtin; 190] = [
+const BUILTINS: [Builtin; 193] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -458,6 +464,9 @@ const BUILTINS: [Builtin; 190] = [
     Builtin::GeneratorProtoNext,
     Builtin::GeneratorProtoReturn,
     Builtin::GeneratorProtoThrow,
+    Builtin::AsyncFunction,
+    Builtin::AwaitFulfilled,
+    Builtin::AwaitRejected,
 ];
 
 impl Builtin {
@@ -489,6 +498,7 @@ impl Builtin {
                 | Builtin::Number
                 | Builtin::Promise
                 | Builtin::GeneratorFunction
+                | Builtin::AsyncFunction
         )
     }
 
@@ -770,7 +780,9 @@ pub(crate) fn call(
         | Builtin::ThenFinally
         | Builtin::CatchFinally
         | Builtin::ValueThunk
-        | Builtin::Thrower => promise::call(it, b, callee, this, args, new_target),
+        | Builtin::Thrower
+        | Builtin::AwaitFulfilled
+        | Builtin::AwaitRejected => promise::call(it, b, callee, this, args, new_target),
         Builtin::FunctionBind => function::bind(it, this, args),
         Builtin::FunctionToString => function::to_string(it, this),
         // The interpreter's call path applies `call` and `apply` before it
@@ -784,6 +796,7 @@ pub(crate) fn call(
         | Builtin::ArrayProtoKeys
         | Builtin::ArrayProtoValues => iterator::call(it, b, this),
         Builtin::GeneratorFunction
+        | Builtin::AsyncFunction
         | Builtin::GeneratorProtoNext
         | Builtin::GeneratorProtoReturn
         | Builtin::GeneratorProtoThrow => generator::call(it, b, this, args),

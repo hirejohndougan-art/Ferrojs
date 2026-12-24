@@ -64,7 +64,7 @@ fn syntax_errors_report_a_position_and_run_nothing() {
 
 #[test]
 fn unsupported_features_and_usage_errors_have_their_own_status() {
-    let out = ferrojs(&["-e", "async function f() {}"]);
+    let out = ferrojs(&["-e", "async function* f() {}"]);
     assert_eq!(out.status.code(), Some(3));
     assert!(text(&out.stderr).contains("not supported"));
 
