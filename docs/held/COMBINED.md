@@ -1,7 +1,7 @@
 # Held Phase 1 tasks, combined
 
 Branch `hold/combined`, from `main` at 073fc6a. Not merged: only
-John lifts the merge hold. Run finished @@NOW@@
+John lifts the merge hold. Run finished 2026-12-24 06:07 UTC
 
 ## Included: 16 of 17 tasks
 
