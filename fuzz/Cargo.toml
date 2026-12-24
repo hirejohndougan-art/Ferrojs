@@ -19,6 +19,8 @@ ferrojs-bytecode = { path = "../crates/ferrojs-bytecode" }
 ferrojs-compiler = { path = "../crates/ferrojs-compiler" }
 ferrojs = { path = "../crates/ferrojs" }
 oxc_ast = "=0.158.0"
+ferrojs-core = { path = "../crates/ferrojs-core" }
+ferrojs-test262 = { path = "../crates/ferrojs-test262" }
 
 # Keeps this crate out of the parent workspace.
 [workspace]
