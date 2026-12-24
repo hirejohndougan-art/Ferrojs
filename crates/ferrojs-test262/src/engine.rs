@@ -144,6 +144,28 @@ impl FerroJs {
     }
 }
 
+/// How a thrown value without a name is reported: by its `typeof` and
+/// its string form, the same way `drivers/node-driver.js` reports one, so
+/// the differential test (D-013) compares a thrown primitive equally on
+/// both engines. A `typeof` result is never the name of an error type, so
+/// a thrown primitive can't pass a Test262 negative test.
+fn unnamed_thrown(value: &ferrojs::JsValue) -> Thrown {
+    use ferrojs::JsValue;
+    let name = match value {
+        JsValue::Undefined => "undefined",
+        JsValue::Null | JsValue::Object => "object",
+        JsValue::Bool(_) => "boolean",
+        JsValue::Number(_) => "number",
+        JsValue::String(_) => "string",
+        JsValue::Function => "function",
+    };
+    Thrown {
+        phase: Some(Phase::Runtime),
+        name: name.into(),
+        message: value.to_string(),
+    }
+}
+
 /// The body of a job thread: makes the engine, hands its interrupt flag to
 /// the runner, installs the host hooks and runs the script.
 fn run_in_fresh_engine(source: &str, stop: &mpsc::Sender<Arc<AtomicBool>>) -> Execution {
@@ -183,12 +205,13 @@ fn run_in_fresh_engine(source: &str, stop: &mpsc::Sender<Arc<AtomicBool>>) -> Ex
             value,
             name,
             message,
-        }) => Some(Thrown {
-            phase: Some(Phase::Runtime),
-            // A thrown primitive has no name: report it as the value, so
-            // it can never match an expected error type.
-            name: name.unwrap_or_else(|| format!("(thrown {value})")),
-            message: message.unwrap_or_default(),
+        }) => Some(match name {
+            Some(name) => Thrown {
+                phase: Some(Phase::Runtime),
+                name,
+                message: message.unwrap_or_default(),
+            },
+            None => unnamed_thrown(&value),
         }),
         Err(ferrojs::Error::Terminated) => return Execution::Timeout,
         Err(ferrojs::Error::OutOfMemory) => return Execution::Crash("out of memory".into()),
@@ -518,6 +541,29 @@ mod tests {
         );
         let e = ferrojs().run(&job(Mode::NonStrict, "", "throw 'TypeError';", None));
         assert_ne!(completed(&e).0.as_ref().expect("threw").name, "TypeError");
+    }
+
+    #[test]
+    fn ferrojs_reports_thrown_primitives_like_the_node_driver() {
+        // drivers/node-driver.js names an unnamed thrown value by its
+        // typeof and gives String(value) as the message.
+        for (source, name, message) in [
+            ("throw 'plain string';", "string", "plain string"),
+            ("throw 42;", "number", "42"),
+            ("throw -0;", "number", "0"),
+            ("throw true;", "boolean", "true"),
+            ("throw undefined;", "undefined", "undefined"),
+            ("throw null;", "object", "null"),
+        ] {
+            let e = ferrojs().run(&job(Mode::NonStrict, "", source, None));
+            let t = completed(&e).0.clone().expect("threw");
+            assert_eq!(t.phase, Some(Phase::Runtime), "{source}");
+            assert_eq!(
+                (t.name.as_str(), t.message.as_str()),
+                (name, message),
+                "{source}"
+            );
+        }
     }
 
     #[test]
