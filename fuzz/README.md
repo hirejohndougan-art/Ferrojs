@@ -21,6 +21,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `string_ropes` | Random allocations, atoms, concatenations, appends, prepends, flattenings and reads of VM strings (task 1.17 ropes) agree with plain UTF-16 vectors and `concat`'s shape rules, optionally under GC stress with the heap verifier on |
 
+| `number_ops` | `%`, `**`, ToInt32/ToUint32, the bitwise, shift, relational and unary operators against exact references written in the target; the int32 fast paths give the same `Value` as the double paths and decline only results that aren't int32 |
+
 ## Running
 
 ```
