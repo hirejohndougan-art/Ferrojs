@@ -758,5 +758,5 @@ One entry per autopilot run, newest at the bottom. Format is in
   `[object Arguments]`, object rest on strings. Two independent reviews;
   all findings from the first are fixed, the second found nothing serious.
 - Decisions: D-130 (and D-095 to D-098, D-126 from the lanes)
-- Test262: 35811 (+23498 vs main, +8669 vs the last combine)
+- Test262: 35817 (+23504 vs main, +8675 vs the last combine)
 - Next: 1.12g (in progress on `hold/1.12g`), then the last combine

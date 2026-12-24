@@ -1,7 +1,7 @@
 # Held Phase 1 tasks, combined
 
 Branch `hold/combined`, from `main` at 073fc6a. Not merged: only
-John lifts the merge hold. Run finished 2026-12-24 06:07 UTC
+John lifts the merge hold. Run finished 2026-12-24 06:09 UTC
 
 ## Included: 16 of 17 tasks
 
@@ -42,8 +42,8 @@ unchanged against `main`) and passed in CI run 51521344069.
 so the script compares with `main` instead of the stored baseline and sees
 all lanes' costs added up: 12 benchmarks are more than 3% slower than
 `main`, the worst `global_strings` at +29% (the next is `index_grow` at
-+8%). It will also fail on `main` after a merge until `main` holds this
-code. The other CI jobs pass (macOS and Windows run only weekly or on
++8%). After a merge CI compares `main` with itself, so it should pass
+again. The other CI jobs pass (macOS and Windows run only weekly or on
 demand, so not on this branch).
 
 Two independent reviews. The first found a refused `delete` that ended an
@@ -52,7 +52,7 @@ both are fixed. The second, on the fixes, found nothing serious.
 
 ## Test262
 
-35811 passing, against 12313 on `main` (+23498). No id from the baseline
+35817 passing, against 12313 on `main` (+23504). No id from the baseline
 of `main` or of any included branch is lost, except the five John allowed
 on 2026-12-23 (D-096), which only `hold/1.12d` had:
 `language/eval-code/direct/non-definable-global-var.js:default`,
