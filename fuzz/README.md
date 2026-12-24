@@ -17,6 +17,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `test262_metadata` | Test262 front matter through the runner's metadata parser: any text never panics and only the block decides the answer; a random `Metadata` written in many YAML spellings parses back to itself, and planted mistakes are rejected |
 
+| `object_model` | Random named-property operations (get, set, define with partial data and accessor descriptors, delete, prevent extensions) and element operations (get, set, delete, array length) on `ferrojs-vm` objects with prototype chains, checked against a Rust model of the spec algorithms; keys reach dictionary mode, indices reach sparse stores, and fresh strings held only by the heap catch missed tracer edges |
+
 ## Running
 
 ```

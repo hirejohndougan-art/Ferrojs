@@ -21,6 +21,7 @@ ferrojs = { path = "../crates/ferrojs" }
 oxc_ast = "=0.158.0"
 ferrojs-core = { path = "../crates/ferrojs-core" }
 ferrojs-test262 = { path = "../crates/ferrojs-test262" }
+ferrojs-vm = { path = "../crates/ferrojs-vm" }
 
 # Keeps this crate out of the parent workspace.
 [workspace]
@@ -107,6 +108,13 @@ bench = false
 [[bin]]
 name = "test262_metadata"
 path = "fuzz_targets/test262_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "object_model"
+path = "fuzz_targets/object_model.rs"
 test = false
 doc = false
 bench = false
