@@ -2136,3 +2136,30 @@ planning document and gets logged here as each is implemented.
   (D-057). `for-of`, which most generator code uses, isn't in any task
   yet.
 - **Review:** see the held note (`docs/held/1.12f.md`).
+
+## D-098 The dispatch gate's padding fills the one-byte opcode space
+- **Status:** Accepted (autopilot, 2026-12-24). Task 1.12f (lane D,
+  held for John's merge). **John: please look at this one**; it changes
+  how a gate step is built, though not what it checks.
+- **Problem:** opcodes are one byte, and 0xFE and 0xFF are the operand
+  width prefixes, so at most 254 ops exist. D-052's `padding-ops`
+  feature added exactly 150 unused ops; with 1.12f's four generator ops
+  the real op count is 107, and 107 + 150 no longer fits: the padded
+  build stops compiling and the dispatch gate can't run. Every lane that
+  adds ops hits the same wall (the held lanes together add about 45).
+- **Choice:** the padded build fills the opcode space: as many padding
+  ops as fit beside the real ones (147 now). The padding test checks
+  that all 254 opcode bytes are used and that there are still at least
+  100 padding ops. The 1% limit is unchanged. Adding a real op now means
+  deleting the last padding op.
+- **Why this doesn't weaken the gate:** the padded build is the biggest
+  dispatch table one-byte opcodes allow, so the check compares the real
+  engine with the worst case it could ever reach. That is at least as
+  strong as "+150" was (253 ops before this task). The floor of 100 makes
+  sure the comparison still spans a big difference. Once real ops push
+  the padding below 100, the opcode space itself has to grow (a page
+  prefix), which is a decision of its own.
+- **Rejected:** fewer generator ops by folding four into one op that
+  switches on an operand (worse code, and it only delays the problem by
+  three ops); lowering the 150 to a smaller fixed number (that would
+  weaken the check for no reason).

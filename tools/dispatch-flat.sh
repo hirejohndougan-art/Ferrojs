@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that interpreter dispatch doesn't get slower as ops are added
 # (decision D-052): runs the `interp` benchmarks as built normally and with
-# the `padding-ops` feature (150 extra ops that are never executed), and
+# the `padding-ops` feature (unused ops that fill the opcode space, D-098), and
 # fails if any benchmark's instruction count differs by more than 1%.
 #
 # Needs valgrind and gungraun-runner, like tools/bench.sh.
@@ -13,7 +13,7 @@ limit="${FERROJS_DISPATCH_LIMIT:-1.0}"
 
 command -v valgrind >/dev/null || { echo "dispatch-flat: need valgrind"; exit 2; }
 
-# The padded build really has 150 more ops (else both runs would measure
+# The padded build really fills the opcode space (else both runs would measure
 # the same thing and the check would pass vacuously).
 cargo test --locked -q -p ferrojs-bytecode --features padding-ops --test padding
 
@@ -35,7 +35,7 @@ plain="$(measure)"
 padded="$(measure --features padding-ops)"
 [ -n "$plain" ] || { echo "dispatch-flat: no benchmark results"; exit 1; }
 
-echo "Dispatch against the op count (instructions; +150 unused ops):"
+echo "Dispatch against the op count (instructions; +unused ops filling the opcode space):"
 status=0
 while read -r id case count; do
   other="$(awk -v id="$id" -v c="$case" '$1==id && $2==c {print $3}' <<<"$padded")"
