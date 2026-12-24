@@ -740,8 +740,9 @@ impl Gen<'_> {
         }
     }
 
-    /// The home object of the running method into `dst`.
-    fn home_object(&mut self, dst: Reg, span: oxc_span::Span) -> CResult<()> {
+    /// The super base (GetSuperBase: the prototype, now, of the running
+    /// method's home object) into `dst`.
+    fn super_base(&mut self, dst: Reg, span: oxc_span::Span) -> CResult<()> {
         let Some(cx) = self.class.filter(|_| self.this_ok) else {
             return unsupported("super outside class methods", span);
         };
@@ -753,6 +754,7 @@ impl Gen<'_> {
         };
         let depth = self.depth_to(self.current_scope(), cx.scope, span)?;
         self.asm.load_env(dst, EnvSlot { depth, slot });
+        self.asm.get_prototype_of(dst, dst);
         Ok(())
     }
 
@@ -818,10 +820,10 @@ impl Gen<'_> {
         let this = self.temp()?;
         self.this_checked(this);
         let key = self.super_key(m)?;
-        let home = self.temp()?;
-        self.home_object(home, m.span())?;
-        self.asm.get_super(dst, home, key, this);
-        self.free(home);
+        let base = self.temp()?;
+        self.super_base(base, m.span())?;
+        self.asm.get_super(dst, base, key, this);
+        self.free(base);
         self.free(key);
         self.free(this);
         Ok(())
@@ -841,10 +843,10 @@ impl Gen<'_> {
         self.super_ok(m.span())?;
         self.this_checked(this);
         let key = self.super_key(m)?;
-        let home = self.temp()?;
-        self.home_object(home, m.span())?;
-        self.asm.get_super(callee, home, key, this);
-        self.free(home);
+        let base = self.temp()?;
+        self.super_base(base, m.span())?;
+        self.asm.get_super(callee, base, key, this);
+        self.free(base);
         self.free(key);
         Ok(())
     }
@@ -863,15 +865,19 @@ impl Gen<'_> {
         let this = self.temp()?;
         self.this_checked(this);
         let key = self.super_key(m)?;
-        let home = self.temp()?;
-        self.home_object(home, m.span())?;
+        let base = self.temp()?;
+        self.super_base(base, m.span())?;
+        if a.operator != AssignmentOperator::Assign && m.is_computed() {
+            // Read and written under the same key, converted once.
+            self.asm.to_property_key(key, key);
+        }
         match a.operator {
             AssignmentOperator::Assign => {
                 self.expr_to(&a.right, dst)?;
-                self.asm.set_super(home, key, dst, this);
+                self.asm.set_super(base, key, dst, this);
             }
             op if op.is_logical() => {
-                self.asm.get_super(dst, home, key, this);
+                self.asm.get_super(dst, base, key, this);
                 let end = self.asm.new_label();
                 match op {
                     AssignmentOperator::LogicalAnd => self.asm.jump_if_false(dst, end),
@@ -879,19 +885,19 @@ impl Gen<'_> {
                     _ => self.asm.jump_if_not_nullish(dst, end),
                 }
                 self.expr_to(&a.right, dst)?;
-                self.asm.set_super(home, key, dst, this);
+                self.asm.set_super(base, key, dst, this);
                 self.asm.bind(end);
             }
             op => {
                 let bop = op.to_binary_operator().expect("arithmetic assignment");
-                self.asm.get_super(dst, home, key, this);
+                self.asm.get_super(dst, base, key, this);
                 let rhs = self.expr_any(&a.right)?;
                 self.binary_op(bop, dst, dst, rhs.reg)?;
                 self.release(rhs);
-                self.asm.set_super(home, key, dst, this);
+                self.asm.set_super(base, key, dst, this);
             }
         }
-        self.free(home);
+        self.free(base);
         self.free(key);
         self.free(this);
         Ok(())

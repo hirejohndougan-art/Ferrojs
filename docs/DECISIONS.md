@@ -2579,3 +2579,37 @@ planning document and gets logged here as each is implemented.
   the ARCHITECTURE §7 stub format; 1.20 a fast path for `set` on an
   existing own data property (no GC scope); 1.21 call frames without
   heap allocation; then re-measure with `tools/vs-quickjs.sh`.
+
+## D-129 Combining the held Phase 1 lanes: what changed where they meet
+- **Status:** Accepted (combine run, 2026-12-24, on `hold/combined`;
+  held for John's merge).
+- **Choice:**
+  - **Header flags:** bit 12 `BOUND` (1.13b), 13 `WRAPPER` (1.13d), 14
+    `INTERNALS` (1.14, was 12). Bit 15 is the last free one; 1.12d's
+    `ARGS_MAP` and 1.12c's `ARRAY_ITER` both still need a place (the
+    second can be an `INTERNALS` tag).
+  - **Math** (amends D-120): its functions are unit variants of
+    `Builtin`, not one variant with a payload, because the other lanes
+    cast `Builtin` to `u32` and use index ranges.
+  - **Species** (supersedes D-113 and the species part of D-125): symbols
+    exist now, so `Array` and `Promise` have a real `@@species` getter,
+    and ArraySpeciesCreate and SpeciesConstructor read it like any
+    property. `concat` reads `@@isConcatSpreadable`.
+  - **ToObject** in built-ins keeps a new wrapper object as a temporary.
+    1.13f's methods were written when ToObject never allocated; on a
+    primitive `this` they used a freed cell (found under GC stress).
+  - **Classes:** entry frames (calls from built-ins) check class
+    constructors and derived results; class elements and `super` use
+    `builtins::props`, so symbol, object and index keys work. `GetSuper`
+    and `SetSuper` take the super base, read when the reference is made.
+  - **Nesting limit:** 300 (1.14's), the lower of the two.
+- **Benchmarks:** against `hold/1.13i`'s baseline nothing is more than 3%
+  slower. `jobs.promise_chain` is 10.6% above `hold/1.14`'s own count
+  (18,595,706 to 20,575,027): `then` now does real property reads for
+  `constructor` and `@@species` and goes through the call path that
+  unwraps bound functions; the split between the two was not measured.
+  Against `main`, the lanes together cost `global_strings` +8.4%,
+  `index_grow` +6%, `many_props` +6%, `accessors` and `concat` +4%, each
+  step accepted in its own lane (D-072, D-125, D-127).
+- **Rejected:** dropping five Test262 ids so that 1.12d could join: that
+  is John's call (see `docs/held/COMBINED.md`).

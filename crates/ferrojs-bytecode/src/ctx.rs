@@ -543,24 +543,24 @@ pub trait OpCtx {
         self.throw(Value::UNDEFINED);
         Err(Thrown)
     }
-    /// `super[key]` in a method whose home object is `home`: the
-    /// property of `home`'s prototype, with `this` as the receiver (a
+    /// `super[key]` with super base `base` (the home object's prototype;
+    /// a `TypeError` for `null`): the property of `base`, with `this` as the receiver (a
     /// getter is left in the context like for `rt_get_property`).
-    fn rt_get_super(&mut self, home: Value, key: Value, this: Value) -> Access {
-        let _ = (home, key, this);
+    fn rt_get_super(&mut self, base: Value, key: Value, this: Value) -> Access {
+        let _ = (base, key, this);
         self.throw(Value::UNDEFINED);
         Err(Detour::Thrown)
     }
-    /// `super[key] = v` (always strict code): OrdinarySet on `home`'s
-    /// prototype with `this` as the receiver.
+    /// `super[key] = v` (always strict code): OrdinarySet on `base`
+    /// with `this` as the receiver.
     fn rt_set_super(
         &mut self,
-        home: Value,
+        base: Value,
         key: Value,
         v: Value,
         this: Value,
     ) -> Result<(), Detour> {
-        let _ = (home, key, v, this);
+        let _ = (base, key, v, this);
         self.throw(Value::UNDEFINED);
         Err(Detour::Thrown)
     }

@@ -205,7 +205,7 @@ pub(crate) fn to_lookup_key(it: &mut Interp<'_, '_>, v: Value) -> Result<LookupK
 /// have it, and the name's text (not for indices).
 pub(crate) struct LookupKey {
     pub(crate) key: Option<PropKey>,
-    name: Option<Vec<u16>>,
+    pub(crate) name: Option<Vec<u16>>,
 }
 
 /// Fails cleanly if reflecting on `o`'s own property `k` (all its own

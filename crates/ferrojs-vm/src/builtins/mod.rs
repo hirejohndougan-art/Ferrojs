@@ -1130,6 +1130,17 @@ pub(crate) mod convert {
         r
     }
 
+    /// ToPropertyKey (§7.1.19) for a key that is only looked up.
+    pub(crate) fn to_lookup_key(
+        it: &mut Interp<'_, '_>,
+        v: Value,
+    ) -> Result<props::LookupKey, Thrown> {
+        let mark = it.temps_mark();
+        let r = props::to_lookup_key(it, v);
+        it.pop_temps(mark);
+        r
+    }
+
     /// ToPropertyKey (§7.1.19), as a [`PropKey`] (a name is an atom, which
     /// never dies; a symbol only the caller's operand may hold).
     pub(crate) fn to_prop_key(it: &mut Interp<'_, '_>, v: Value) -> Result<PropKey, Thrown> {

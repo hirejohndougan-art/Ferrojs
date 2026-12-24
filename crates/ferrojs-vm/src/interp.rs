@@ -3425,17 +3425,17 @@ impl OpCtx for Interp<'_, '_> {
     fn rt_get_prototype_of(&mut self, v: Value) -> Completion {
         self.get_prototype_of(v)
     }
-    fn rt_get_super(&mut self, home: Value, key: Value, this: Value) -> Access {
-        self.get_super(home, key, this)
+    fn rt_get_super(&mut self, base: Value, key: Value, this: Value) -> Access {
+        self.get_super(base, key, this)
     }
     fn rt_set_super(
         &mut self,
-        home: Value,
+        base: Value,
         key: Value,
         v: Value,
         this: Value,
     ) -> Result<(), Detour> {
-        self.set_super(home, key, v, this)
+        self.set_super(base, key, v, this)
     }
     fn rt_bind_this(&mut self, v: Value) -> Result<(), Thrown> {
         self.bind_this(v)

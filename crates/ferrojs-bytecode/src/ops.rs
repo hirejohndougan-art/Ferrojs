@@ -1039,12 +1039,14 @@ define_ops! {
             cx.complete(dst, c)
         }
 
-    /// `dst = super[key]` in a method with home object `home`, receiver
+    /// `dst = super[key]` on super base `base` (the home object's
+    /// prototype, read by `GetPrototypeOf` when the reference is made; a
+    /// `TypeError` if it is `null`), receiver
     /// `this`.
-    GetSuper(get_super) { dst: Reg, home: Reg, key: Reg, this: Reg }
+    GetSuper(get_super) { dst: Reg, base: Reg, key: Reg, this: Reg }
         flags(may_throw, may_gc)
         handler(cx) {
-            let (h, k, t) = (cx.reg(home), cx.reg(key), cx.reg(this));
+            let (h, k, t) = (cx.reg(base), cx.reg(key), cx.reg(this));
             match cx.rt_get_super(h, k, t) {
                 Ok(v) => {
                     cx.set(dst, v);
@@ -1054,12 +1056,12 @@ define_ops! {
             }
         }
 
-    /// `super[key] = src` in a method with home object `home`, receiver
+    /// `super[key] = src` on super base `base` (see `GetSuper`), receiver
     /// `this` (strict: a refusal throws).
-    SetSuper(set_super) { home: Reg, key: Reg, src: Reg, this: Reg }
+    SetSuper(set_super) { base: Reg, key: Reg, src: Reg, this: Reg }
         flags(may_throw, may_gc)
         handler(cx) {
-            let (h, k, v, t) = (cx.reg(home), cx.reg(key), cx.reg(src), cx.reg(this));
+            let (h, k, v, t) = (cx.reg(base), cx.reg(key), cx.reg(src), cx.reg(this));
             match cx.rt_set_super(h, k, v, t) {
                 Ok(()) => Flow::Next,
                 Err(d) => d.flow(),

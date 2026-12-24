@@ -130,3 +130,45 @@ fn lanes_combined_match_node() {
         }
     }
 }
+
+/// Cases where V8 departs from the specification; the expected strings
+/// follow ECMA-262 (review of the combined branch).
+const SPEC_CASES: &[(&str, &str)] = &[
+    // `super[key] op= v` converts the key once.
+    (
+        "var n = 0, k = { toString: function () { return 'p' + n++; } }; class A {} A.prototype.p0 = 1; class B extends A { t() { super[k] += 4; } u() { super[k] ||= 7; } } var b = new B(); b.t(); b.u(); var log = Object.keys(b).join() + ' ' + b.p0 + b.p1 + ' ' + n;",
+        "p0,p1 57 2",
+    ),
+    // GetSuperBase runs before ToPropertyKey and before the right side.
+    (
+        "var log = ''; class A { m() {} set w(v) { log += 'A'; } } class B extends A { t() { return super[{ toString: function () { Object.setPrototypeOf(B.prototype, { m: 'X' }); return 'm'; } }]; } u() { super.w = (Object.setPrototypeOf(B.prototype, { set w(v) { log += 'X'; } }), 1); } } log += typeof new B().t(); Object.setPrototypeOf(B.prototype, A.prototype); new B().u();",
+        "functionA",
+    ),
+];
+
+#[test]
+fn lanes_combined_follow_the_spec() {
+    for stress in [false, true] {
+        for (src, want) in SPEC_CASES {
+            assert_eq!(&run(src, stress), want, "{src} (gc stress: {stress})");
+        }
+    }
+}
+
+/// Reading `super[k]` under many different keys keeps none of them (names
+/// are interned for good, so this used to run out of memory).
+#[test]
+fn super_reads_do_not_intern_their_keys() {
+    let mut vm = Vm::new(VmOptions {
+        heap_size: 32 * ferrojs_core::cage::CHUNK_SIZE as u64,
+        ..VmOptions::default()
+    })
+    .unwrap();
+    let f = compile_script_source(
+        "class A {} class B extends A { g(k) { return super[k]; } } var b = new B(), s = 0; \
+         for (var i = 0; i < 300000; i++) if (b.g('k' + i) === undefined) s++;",
+    )
+    .unwrap();
+    assert!(matches!(vm.run_script(&f).unwrap(), Outcome::Returned(_)));
+    assert_eq!(vm.global("s").unwrap().as_number(), Some(300000.0));
+}

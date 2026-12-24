@@ -269,18 +269,16 @@ impl Interp<'_, '_> {
         Ok(object::prototype(nogc, o).map_or(Value::NULL, |p| Value::object(HeapRef(p.offset()))))
     }
 
-    /// The object `super` properties are looked up on: \[\[GetPrototypeOf\]\]
-    /// of home object `home` (GetSuperBase); a `TypeError` for `null`
-    /// (the property reference's base is converted with ToObject).
-    fn super_base(&mut self, home: Value) -> Completion {
-        if !matches!(self.base(home), Base::Object(_)) {
-            return self.fail();
+    /// ToObject of a super base (GetValue and PutValue, §6.2.5.5-6): a
+    /// `TypeError` for `null`. The compiler reads the base when the
+    /// reference is made (GetSuperBase), before the key is converted and
+    /// before an assignment's right side.
+    fn check_super_base(&mut self, base: Value) -> Result<(), Thrown> {
+        match self.base(base) {
+            Base::Object(_) => Ok(()),
+            Base::Nullish => Err(self.error(ErrorKind::NullishBase)),
+            _ => self.fail(),
         }
-        let base = props::prototype_value(self, home);
-        if base.is_null() {
-            return Err(self.error(ErrorKind::NullishBase));
-        }
-        Ok(base)
     }
 
     /// The property `key` found on `base` or up its prototype chain; a
@@ -308,11 +306,22 @@ impl Interp<'_, '_> {
         Ok(found)
     }
 
-    /// `super[key]`: \[\[Get\]\] on the home object's prototype with `this`
+    /// `super[key]`: \[\[Get\]\] on the super base with `this`
     /// as the receiver (a getter is called with `this`).
-    pub(super) fn get_super(&mut self, home: Value, key: Value, this: Value) -> Access {
-        let key = convert::to_prop_key(self, key)?;
-        let base = self.super_base(home)?;
+    pub(super) fn get_super(&mut self, base: Value, key: Value, this: Value) -> Access {
+        self.check_super_base(base)?;
+        // A name no atom exists for is on no object: reads don't intern
+        // the keys they see.
+        let key = convert::to_lookup_key(self, key)?;
+        let Some(key) = key.key else {
+            let nogc = self.s.nogc();
+            let global = self.global_value();
+            let units = key.name.unwrap_or_default();
+            if builtins::unfinished_name(nogc, self.tables, self.intrinsics, global, base, &units) {
+                return Ok(self.fail()?);
+            }
+            return Ok(Value::UNDEFINED);
+        };
         match self.super_lookup(base, key)? {
             None => Ok(Value::UNDEFINED),
             Some((PropertyValue::Data(v), _)) => Ok(v),
@@ -330,18 +339,18 @@ impl Interp<'_, '_> {
         }
     }
 
-    /// `super[key] = v`: OrdinarySet on the home object's prototype with
+    /// `super[key] = v`: OrdinarySet on the super base with
     /// `this` as the receiver (ECMA-262 §10.1.9.2), in strict code (a
     /// refusal is a `TypeError`).
     pub(super) fn set_super(
         &mut self,
-        home: Value,
+        base: Value,
         key: Value,
         v: Value,
         this: Value,
     ) -> Result<(), Detour> {
+        self.check_super_base(base)?;
         let key = convert::to_prop_key(self, key)?;
-        let base = self.super_base(home)?;
         // OrdinarySetWithOwnDescriptor on the base's chain.
         let refused = match self.super_lookup(base, key)? {
             Some((PropertyValue::Accessor { set, .. }, _)) => {
