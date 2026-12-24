@@ -13,7 +13,7 @@ no corpus file covered before (only one destructuring case used a
 custom `return()`):
 
 - `tests/diff/functions/iterator-protocol.js` — runs and **matches Node
-  today** (53 printed lines). A traced iterable records every protocol
+  today** (50 printed lines). A traced iterable records every protocol
   step, so the file checks the exact order of `[Symbol.iterator]`, the
   `next` read, `next()` calls (with zero arguments), and the `done` and
   `value` reads. It covers spread into arrays and calls; array
