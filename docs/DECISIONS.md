@@ -2841,6 +2841,14 @@ planning document and gets logged here as each is implemented.
     index stays an int32, nothing is interned.
   - Generator methods work in classes. Object rest patterns read a
     string's characters through its wrapper (1.13d).
+  - **Dispatch padding:** 115 real ops now, so D-098's rule leaves 139
+    padding ops (its floor is 100). D-098 still waits for John's look.
+- **Benchmarks:** the baseline is re-measured. Against the last combine
+  `arrays` is +11% and `spread` +4%: D-126's check that iterating an
+  array is unobservable. `global_strings` is +16%: the extra
+  instructions are in `shape::lookup`, whose code is unchanged; the keys
+  of the globals sit at other heap offsets now and collide more in the
+  linear probing. That points at the hash (`shape::mix`), worth a look.
 - **Rejected:** array iterators and generators as `INTERNALS` objects
   (D-129's idea): a bigger rewrite of two reviewed lanes, with larger
   objects, for bits that were not in use.

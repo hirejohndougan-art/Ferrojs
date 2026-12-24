@@ -749,3 +749,14 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Decisions: D-129
 - Test262: 27142 (+14829 vs main)
 - Next: John's confirmation on the five ids, then 1.12d and 1.12c
+
+## 2026-12-24 06:03 UTC — combine run: 1.12c, 1.12d and 1.12f join hold/combined
+- Result: partial (branch hold/combined, not merged: John's merge hold)
+- Changed: 16 held tasks combined. Fixed where they meet: object header
+  flags, `this` in arrows inside classes, generator class methods, mapped
+  arguments under `defineProperty`, `freeze` and a refused `delete`,
+  `[object Arguments]`, object rest on strings. Two independent reviews;
+  all findings from the first are fixed, the second found nothing serious.
+- Decisions: D-130 (and D-095 to D-098, D-126 from the lanes)
+- Test262: 35811 (+23498 vs main, +8669 vs the last combine)
+- Next: 1.12g (in progress on `hold/1.12g`), then the last combine
