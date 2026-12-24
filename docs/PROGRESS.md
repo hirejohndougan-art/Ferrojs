@@ -772,3 +772,14 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Decisions: D-131 (and D-099, D-100 from the lane)
 - Test262: 36313 (+24000 vs main, +496 vs the last combine)
 - Next: John's word to merge
+
+## 2026-12-24 18:45 UTC — merge: Phase 1 held work into main
+- Result: merged (John lifted the merge hold)
+- Changed: `hold/combined` (all 17 Phase 1 lane tasks) plus 18 held side
+  branches, through `hold/merge-all`. Fuzz heaps of `gc_stress` and
+  `gen_script` raised to 16 chunks; bench baseline rewritten (D-131's
+  slowdowns). `hold/side-syntax-corpus` left out (unfinished).
+- Decisions: D-135
+- Test262: 36333 (+24020)
+- Next: trace the 4-7.5% slowdowns D-131 lists; tasks for `for-of`,
+  string iterators and spread in `super(...)` (see COMBINED.md)

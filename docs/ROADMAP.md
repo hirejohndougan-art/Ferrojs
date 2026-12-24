@@ -218,55 +218,55 @@ Order matters: each task builds on the ones above it.
   default values needs objects, iterators or the interpreter):
   - [x] 1.12a (2026-11-23) Default parameter values: left-to-right
     initialization, parameter TDZ, `length` (D-046). needs: 1.6d
-  - [x] 1.12b (2026-12-24, on hold/combined) Rest parameters, spread arguments and array literals.
+  - [x] 1.12b (2026-12-24, merged) Rest parameters, spread arguments and array literals.
     needs: 1.7, 1.8c
-  - [x] 1.12c (2026-12-24, on hold/combined) Destructuring (declarations, parameters, assignment,
+  - [x] 1.12c (2026-12-24, merged) Destructuring (declarations, parameters, assignment,
     catch), with the iterator protocol for arrays. needs: 1.12b, 1.8b,
     1.13c (`Symbol.iterator`, D-063)
-  - [x] 1.12d (2026-12-24, on hold/combined) The arguments object (mapped and unmapped), sloppy `this`.
+  - [x] 1.12d (2026-12-24, merged) The arguments object (mapped and unmapped), sloppy `this`.
     needs: 1.7, 1.8c
-  - [x] 1.12e (2026-12-24, on hold/combined) Classes: constructors, methods, fields, `super`.
+  - [x] 1.12e (2026-12-24, merged) Classes: constructors, methods, fields, `super`.
     needs: 1.7, 1.8e
-  - [x] 1.12f (2026-12-24, on hold/combined) Generators as state machines. needs: 1.7, 1.12c
-  - [x] 1.12g (2026-12-24, on hold/combined) Async functions and await. needs: 1.12f, 1.14
+  - [x] 1.12f (2026-12-24, merged) Generators as state machines. needs: 1.7, 1.12c
+  - [x] 1.12g (2026-12-24, merged) Async functions and await. needs: 1.12f, 1.14
 - 1.13 Basic built-ins (split 2026-12-22, D-063; hand-written, one file
   each under `crates/ferrojs-vm/src/builtins/`, with `// Step N.`
   comments; spec generation comes in Phase 2; Error types are 1.10c):
-  - [x] 1.13a (2026-12-24, on hold/combined) `Object`: the constructor, `defineProperty(ies)`,
+  - [x] 1.13a (2026-12-24, merged) `Object`: the constructor, `defineProperty(ies)`,
     `getOwnPropertyDescriptor(s)`, `getOwnPropertyNames`, `keys`,
     `values`, `entries`, `getPrototypeOf`, `setPrototypeOf`, `create`,
     `assign`, `freeze`/`seal`/`preventExtensions` and their `is…`
     tests; `Object.prototype` `hasOwnProperty`, `isPrototypeOf`,
     `propertyIsEnumerable`, `toString`, `valueOf`. needs: 1.10c
-  - [x] 1.13b (2026-12-24, on hold/combined) `Function.prototype` `call`, `apply`, `bind` (bound
+  - [x] 1.13b (2026-12-24, merged) `Function.prototype` `call`, `apply`, `bind` (bound
     function objects, `[[Construct]]` through them) and a minimal
     `toString`. needs: 1.10c
-  - [x] 1.13c (2026-12-24, on hold/combined) Symbols: symbol cells, `Symbol()`, `description`,
+  - [x] 1.13c (2026-12-24, merged) Symbols: symbol cells, `Symbol()`, `description`,
     `Symbol.for`/`keyFor`, the well-known symbols, symbol-keyed
     properties, `typeof`. needs: 1.13a
-  - [x] 1.13d (2026-12-24, on hold/combined) Primitive wrappers and conversions: ToPrimitive (with
+  - [x] 1.13d (2026-12-24, merged) Primitive wrappers and conversions: ToPrimitive (with
     `valueOf`/`toString` and `Symbol.toPrimitive`), ToObject, `Boolean`
     and `Number` (constructors, statics, `toString(radix)`, `toFixed`,
     `toPrecision`, `toExponential`); bind sloppy `this` once per call
     (D-059 gap). needs: 1.13a, 1.13c
-  - [x] 1.13e (2026-12-24, on hold/combined) `String`: the constructor, `fromCharCode`/`fromCodePoint`,
+  - [x] 1.13e (2026-12-24, merged) `String`: the constructor, `fromCharCode`/`fromCodePoint`,
     and the `String.prototype` methods that need no RegExp (`charAt`,
     `charCodeAt`, `codePointAt`, `indexOf`, `slice`, `substring`,
     `split` by string, `trim…`, case mapping, `padStart`/`padEnd`,
     `repeat`, `includes`, `startsWith`, `endsWith`, `at`, `concat`).
     needs: 1.13d
-  - [x] 1.13f (2026-12-24, on hold/combined) `Array`, part 1: the constructor, `isArray`, `of`, and
+  - [x] 1.13f (2026-12-24, merged) `Array`, part 1: the constructor, `isArray`, `of`, and
     `push`, `pop`, `shift`, `unshift`, `slice`, `splice`, `concat`,
     `join`, `toString`, `indexOf`, `lastIndexOf`, `includes`,
     `reverse`, `fill`, `at`. needs: 1.13a, 1.12b
-  - [x] 1.13g (2026-12-24, on hold/combined) `Array`, part 2: callback methods (`forEach`, `map`,
+  - [x] 1.13g (2026-12-24, merged) `Array`, part 2: callback methods (`forEach`, `map`,
     `filter`, `reduce`, `reduceRight`, `some`, `every`, `find…`,
     `findLast…`) and a stable `sort`. needs: 1.13f, 1.13b
-  - [x] 1.13h (2026-12-24, on hold/combined) `Math` (random through the host hook, D-041). needs: 1.10c
-  - [x] 1.13i (2026-12-24, on hold/combined) `JSON.parse` and `JSON.stringify`, with a fuzz target for
+  - [x] 1.13h (2026-12-24, merged) `Math` (random through the host hook, D-041). needs: 1.10c
+  - [x] 1.13i (2026-12-24, merged) `JSON.parse` and `JSON.stringify`, with a fuzz target for
     `parse`. needs: 1.13e, 1.13f
-- [x] 1.14 (2026-12-24, on hold/combined) Promise and the job queue.
-- [x] 1.15 (2026-12-24, on hold/combined) Benchmarks against QuickJS (or the closest available engine);
+- [x] 1.14 (2026-12-24, merged) Promise and the job queue.
+- [x] 1.15 (2026-12-24, merged) Benchmarks against QuickJS (or the closest available engine);
   record the interpreter-vs-QuickJS ratio. Phase 1 gate: real scripts run
   and the interpreter is within 2× of QuickJS.
 

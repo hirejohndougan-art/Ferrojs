@@ -3063,3 +3063,30 @@ planning document and gets logged here as each is implemented.
   a full 2 MiB heap (fails by design, see above); one large-cell filler
   instead of linked objects (string doubling never fills the heap:
   ropes stay small and hit the length limit first).
+
+## D-135 Merging the held Phase 1 work into main
+- **Status:** Accepted (autopilot, 2026-12-24). John lifted the merge hold
+  in his own chat on 2026-12-24 ("Merge everything in the chats you can").
+- **Choice:** `main` fast-forwards to `hold/merge-all`: `hold/combined`
+  (all 17 Phase 1 lane tasks, D-129 to D-131) with every side branch whose
+  held note says "Status: HELD" merged on top (18 branches, D-128 and
+  D-132 to D-134 among them). `hold/side-syntax-corpus` was left out: it
+  had no held note yet and another run may still be on it.
+  - Conflicts were in list files only (bench and Test262 baselines,
+    `docs/DECISIONS.md`, the fuzz manifest and lock), except
+    `is_js_whitespace`, which `hold/combined` and `hold/side-number-fuzz`
+    had both fixed for U+0085; the side branch's explicit Zs list (the
+    same set) was kept with its exact non-decimal conversion.
+  - `gc_stress` and `gen_script` (written against old `main`) used an
+    8-chunk heap, which engine setup no longer fits since the Phase 1
+    built-ins: raised to 16 chunks, as D-072 and D-121 did for the others.
+  - **Benchmark baseline rewritten** (`rm` + `--write`): 9 of 54
+    benchmarks are 4% to 7.5% slower than old `main`, all of them the
+    lanes' added costs that D-131 already lists (`index_grow`,
+    `global_strings`, `many_props`, `concat`, `loop_with_calls`).
+    Tracing them is left to a later run.
+  - Test262: 36333 passing (+24020 against old `main`), no regressions.
+- **Rejected:** rebasing the held branches onto each other (the rules
+  forbid rewriting branches; merge commits keep each branch's history);
+  merging the lane branches one by one instead of `hold/combined` (it
+  already resolved where they meet, with two independent reviews).
