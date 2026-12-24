@@ -2298,4 +2298,16 @@ planning document and gets logged here as each is implemented.
   returns (needs to know which frames are async on every return).
 - **Known gaps:** async generators and `for await` aren't compiled
   (unsupported); calling %AsyncFunction% fails cleanly (Phase 2, with
-  `eval`); `await` at the top level needs modules.
+  `eval`); `await` at the top level needs modules. Near a full frame
+  stack: an `AsyncReturn` that fails before settling leaves the function
+  running (a `catch` around the `return` runs), and a failing
+  `AsyncReject` in the first part of a call throws out of the call; deep
+  async recursion runs out of heap (an uncatchable out-of-memory stop)
+  before the stack fills; every `await` allocates two functions and,
+  for a non-promise, a capability.
+- **Review fixes (also in task 1.14's code):** an async function's
+  promise is settled once; `settle`, the resolve function and the reject
+  function reserve their frame stack temporaries before writing
+  [[PromiseState]] or [[AlreadyResolved]], so a full stack fails before
+  anything changes instead of losing reactions or leaving a promise
+  pending for good.
