@@ -132,3 +132,10 @@ path = "fuzz_targets/number_ops.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "engine_api"
+path = "fuzz_targets/engine_api.rs"
+test = false
+doc = false
+bench = false

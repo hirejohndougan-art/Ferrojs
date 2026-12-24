@@ -23,6 +23,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `number_ops` | `%`, `**`, ToInt32/ToUint32, the bitwise, shift, relational and unary operators against exact references written in the target; the int32 fast paths give the same `Value` as the double paths and decline only results that aren't int32 |
 
+| `engine_api` | Sequences of embedding-API operations (host functions that return, throw, echo or log their arguments; scripts that store results in globals; global `var`/`let`/`const` redeclaration and the TDZ; interrupt; stack overflow; a too-long string; a full heap), sometimes with GC stress: after each step every global matches a model of what ECMA-262 says it holds |
+
 ## Running
 
 ```

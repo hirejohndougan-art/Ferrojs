@@ -3028,3 +3028,38 @@ planning document and gets logged here as each is implemented.
   SetFunctionName at run time); class expressions come with 1.12e.
 - **Rejected:** a run-time SetFunctionName op for every assignment (an
   extra op on a hot path where the name is known at compile time).
+
+## D-134 Too-long strings throw a RangeError; the embedding API is fuzzed against a model
+- **Status:** Accepted (autopilot, 2026-12-24; side task on hold/side-engine-api)
+- **Context:** a concatenation (or a new string) longer than
+  `MAX_STRING_UNITS` (2^28 UTF-16 units) still took the interpreter's
+  "can't do this yet" path, which throws `undefined` (the CLI printed
+  `Uncaught undefined`), although its comment said it would become a
+  `RangeError` once error objects existed; they have since 1.10c. Found
+  by the new `engine_api` fuzz target. The embedding API (task 1.9,
+  D-054) had only the `run_script` target, which checks nothing but the
+  absence of panics.
+- **Decision:** both length checks throw a `RangeError` ("the string
+  would be too long"), as V8 and SpiderMonkey do at their own limits;
+  the spec's limit (2^53 - 1 units) can't be reached. The limit itself
+  is unchanged. The `engine_api` target runs sequences of operations
+  (host functions with chosen behaviors, scripts storing results in
+  globals, global `var`/`let`/`const` across scripts, the TDZ, the
+  interrupt flag, stack overflow, a too-long string, a full heap,
+  optional GC stress) and after each one compares every global with a
+  model built from ECMA-262 (PutValue 6.2.5.6, GlobalDeclaration
+  Instantiation 16.1.7). Heaps are 2–3.75 MiB: below about 2 MiB the
+  built-ins and one error object don't fit. The heap is filled only on
+  the 3.75 MiB heap, and an out-of-memory after that stops the checks
+  instead of failing: small cells of one size class share 256 KiB chunks
+  (D-022), so after one class has filled a 2 MiB heap a chunk pinned by
+  a single live cell can't serve another class and an error object may
+  not fit (seen: `d0; let d0 = 0;` out of memory after the heap was
+  filled with one-property objects). That is the accepted heap design;
+  whether small heaps need chunk sharing across classes is for John
+  (D-062), not changed here.
+- **Rejected:** keeping the silent `undefined` throw until a built-ins
+  task (nothing in 1.13 touches concatenation); asserting recovery after
+  a full 2 MiB heap (fails by design, see above); one large-cell filler
+  instead of linked objects (string doubling never fills the heap:
+  ropes stay small and hit the length limit first).
