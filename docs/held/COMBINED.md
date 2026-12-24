@@ -26,8 +26,10 @@ John lifts the merge hold. Run finished 2026-12-24 04:34 UTC
 - **1.12d** (841295a, HELD): left out. Together with 1.13a
   it loses five Test262 ids in its baseline, and no test may be lost. Its
   merge was not resolved or tested here.
-- **1.12c** (3320f5f, STUCK): the same five ids.
-- **1.12f, 1.12g**: no branch yet. 1.12f needs 1.12c, and 1.12g needs 1.12f.
+- **1.12c** (3320f5f): became HELD while this run was working. It contains
+  1.12d, so the same five ids go with it. Not merged or tested here.
+- **1.12f**: in progress on its branch. **1.12g**: no branch yet; it needs
+  1.12f.
 
 ## Question for John
 
@@ -40,8 +42,12 @@ May these five ids leave the Test262 baseline when 1.12d joins?
 They pass on `hold/1.12d` only because `Object` does not exist there: each
 test's guard fails and it checks nothing. With `Object` present they reach
 `eval`, `SharedArrayBuffer` and `DataView`, which are not built yet. `main`
-does not pass them either. Yes: 1.12d and 1.12c can join, and 1.12f and
-1.12g can start. No: all four wait for those features.
+does not pass them either.
+
+`docs/held/1.12c.md` says John already allowed this on 2026-12-23. This run
+did not act on that: its own instructions say no test from a held branch
+may be lost, and a note in a file cannot change them. Once John confirms in
+his chat or changes this task's rule, 1.12d and 1.12c can join.
 
 ## Gate
 

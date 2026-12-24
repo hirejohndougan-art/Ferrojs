@@ -741,11 +741,11 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Result: partial (branch hold/combined, not merged: John's merge hold)
 - Changed: 13 held tasks combined and passing the gate together (1.12b,
   1.12e, 1.13a to 1.13i, 1.14, 1.15). 1.12d left out (it would lose five
-  Test262 ids), 1.12c stuck on the same question, 1.12f and 1.12g not
-  started. Fixed on the way: a freed wrapper object in Array methods on
+  Test262 ids), and so is 1.12c, which contains it and became HELD during
+  the run. 1.12f is in progress, 1.12g not started. Fixed on the way: a freed wrapper object in Array methods on
   primitives, `@@species` and `@@isConcatSpreadable`, class constructors
   called from built-ins, symbol keys in classes. Two independent reviews,
   nothing serious.
 - Decisions: D-129
 - Test262: 27142 (+14829 vs main)
-- Next: John's answer on the five ids, then 1.12d and 1.12c
+- Next: John's confirmation on the five ids, then 1.12d and 1.12c

@@ -220,7 +220,7 @@ Order matters: each task builds on the ones above it.
     initialization, parameter TDZ, `length` (D-046). needs: 1.6d
   - [x] 1.12b (2026-12-24, on hold/combined) Rest parameters, spread arguments and array literals.
     needs: 1.7, 1.8c
-  - [!] 1.12c (stuck on a question for John, `docs/held/COMBINED.md`) Destructuring (declarations, parameters, assignment,
+  - [ ] 1.12c (held on `hold/1.12c`, not combined: `docs/held/COMBINED.md`) Destructuring (declarations, parameters, assignment,
     catch), with the iterator protocol for arrays. needs: 1.12b, 1.8b,
     1.13c (`Symbol.iterator`, D-063)
   - [ ] 1.12d The arguments object (mapped and unmapped), sloppy `this`.
