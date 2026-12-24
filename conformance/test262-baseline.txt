@@ -4207,7 +4207,6 @@ language/eval-code/direct/lex-env-no-init-let.js:default
 language/eval-code/direct/lex-env-no-init-let.js:strict
 language/eval-code/direct/non-definable-function-with-function.js:default
 language/eval-code/direct/non-definable-function-with-variable.js:default
-language/eval-code/direct/non-definable-global-var.js:default
 language/eval-code/direct/strictness-override.js:default
 language/eval-code/direct/strictness-override.js:strict
 language/eval-code/direct/super-prop-expr-no-home-no-eval.js:default
@@ -4222,8 +4221,6 @@ language/eval-code/indirect/non-definable-function-with-function.js:default
 language/eval-code/indirect/non-definable-function-with-function.js:strict
 language/eval-code/indirect/non-definable-function-with-variable.js:default
 language/eval-code/indirect/non-definable-function-with-variable.js:strict
-language/eval-code/indirect/non-definable-global-var.js:default
-language/eval-code/indirect/non-definable-global-var.js:strict
 language/export/escaped-as-export-specifier.js:module
 language/export/escaped-default.js:module
 language/export/escaped-from.js:module
@@ -18221,8 +18218,6 @@ staging/sm/extensions/regress-591450.js:default
 staging/sm/extensions/regress-591450.js:strict
 staging/sm/extensions/regress-bug629723.js:default
 staging/sm/extensions/regress-bug629723.js:strict
-staging/sm/extensions/shareddataview.js:default
-staging/sm/extensions/shareddataview.js:strict
 staging/sm/fields/await-identifier-module-1.js:module
 staging/sm/fields/await-identifier-module-2.js:module
 staging/sm/fields/await-identifier-module-3.js:module

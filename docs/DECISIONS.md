@@ -2063,3 +2063,23 @@ planning document and gets logged here as each is implemented.
   and patterns is unsupported; array patterns have no fast path like
   spread's (an iterator and a result object per element); closures inside
   catch-parameter patterns are unsupported.
+
+## D-096 Five empty Test262 passes leave the baseline
+- **Status:** Accepted (John, 2026-12-23, in his chat). Task 1.12c.
+- **Choice:** remove exactly these ids from
+  `conformance/test262-baseline.txt` where 1.12d meets 1.13a:
+  - `language/eval-code/direct/non-definable-global-var.js:default`
+  - `language/eval-code/indirect/non-definable-global-var.js:default`
+  - `language/eval-code/indirect/non-definable-global-var.js:strict`
+  - `staging/sm/extensions/shareddataview.js:default`
+  - `staging/sm/extensions/shareddataview.js:strict`
+- **Why:** each file only asserts behind a guard (is the global object
+  non-extensible; is there a `SharedArrayBuffer`). On `hold/1.12d` the
+  guard was false because `Object` and `SharedArrayBuffer` were missing,
+  so they passed without testing anything: copies with a `throw` inside
+  the guarded block passed too. With `Object` the guarded code runs and
+  needs `eval` and `SharedArrayBuffer`, which don't exist yet.
+- **Limits:** a one-time exception for these five ids. The rule against
+  shrinking the baseline stands for everything else. They must pass again
+  when `eval` and `SharedArrayBuffer` are built.
+- **Rejected:** building both features first (holds up 1.12f and 1.12g).
