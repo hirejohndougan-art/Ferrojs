@@ -11,6 +11,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 | `value_roundtrip` | Every constructor's output is accepted by the checked decoder and decodes to what went in; `Value::number` keeps value, sign of zero and the right int32/double form |
 | `gc_stress` | Generated allocation-heavy scripts (objects, ropes, closures, getters, thrown values) print the same and end the same way with and without GC stress on a small heap; the generator must only make scripts FerroJS runs |
 
+| `gen_script` | Valid scripts generated from the input (bindings, operators, objects, functions, closures, `new`, loops, `try`/`throw`) run on a large heap, a small heap and under GC stress with the heap verifier: printed output and outcome must match, and compiler output must verify |
+
 ## Running
 
 ```

@@ -87,3 +87,10 @@ path = "fuzz_targets/gc_stress.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "gen_script"
+path = "fuzz_targets/gen_script.rs"
+test = false
+doc = false
+bench = false
