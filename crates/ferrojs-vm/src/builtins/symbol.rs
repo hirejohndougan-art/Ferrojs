@@ -214,6 +214,28 @@ pub(super) fn define_symbol_or_name(
     })
 }
 
+/// Defines `o[@@toStringTag]` as `tag`, configurable only: what every
+/// built-in object with a tag has.
+pub(super) fn define_to_string_tag(
+    s: &mut Scope<'_>,
+    tables: &mut Tables,
+    intr: &Intrinsics,
+    o: &Global<Object>,
+    tag: &str,
+) -> Result<(), ()> {
+    let sym = intr.symbols.as_ref().ok_or(())?;
+    let key = symbol::value(sym.well_known[WellKnown::ToStringTag as usize].get(s.nogc()));
+    define_symbol_or_name(s, tables, o, Key::Symbol(key), |n| {
+        let t = crate::string::alloc_str(n, tag)
+            .map(|t| t.bind(n.nogc()))
+            .map(|t| n.root(t));
+        match t {
+            Ok(t) => Descriptor::data(RootedValue::String(t), Attrs::CONFIGURABLE),
+            Err(_) => Descriptor::default(),
+        }
+    })
+}
+
 /// Runs `Symbol` or one of its functions.
 pub(super) fn call(
     it: &mut Interp<'_, '_>,

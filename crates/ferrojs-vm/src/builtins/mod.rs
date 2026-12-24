@@ -18,6 +18,7 @@ mod array_sort;
 mod error;
 mod function;
 mod json;
+mod math;
 mod number_format;
 mod objects;
 mod primitives;
@@ -182,9 +183,46 @@ pub(crate) enum Builtin {
     StringTrimStart,
     JsonParse,
     JsonStringify,
+    // The `Math` functions, in `math::MathFn` order (`Builtin::math_fn`).
+    MathAbs,
+    MathAcos,
+    MathAcosh,
+    MathAsin,
+    MathAsinh,
+    MathAtan,
+    MathAtanh,
+    MathAtan2,
+    MathCbrt,
+    MathCeil,
+    MathClz32,
+    MathCos,
+    MathCosh,
+    MathExp,
+    MathExpm1,
+    MathF16round,
+    MathFloor,
+    MathFround,
+    MathHypot,
+    MathImul,
+    MathLog,
+    MathLog1p,
+    MathLog10,
+    MathLog2,
+    MathMax,
+    MathMin,
+    MathPow,
+    MathRandom,
+    MathRound,
+    MathSign,
+    MathSin,
+    MathSinh,
+    MathSqrt,
+    MathTan,
+    MathTanh,
+    MathTrunc,
 }
 
-const BUILTINS: [Builtin; 128] = [
+const BUILTINS: [Builtin; 164] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -313,6 +351,42 @@ const BUILTINS: [Builtin; 128] = [
     Builtin::StringTrimStart,
     Builtin::JsonParse,
     Builtin::JsonStringify,
+    Builtin::MathAbs,
+    Builtin::MathAcos,
+    Builtin::MathAcosh,
+    Builtin::MathAsin,
+    Builtin::MathAsinh,
+    Builtin::MathAtan,
+    Builtin::MathAtanh,
+    Builtin::MathAtan2,
+    Builtin::MathCbrt,
+    Builtin::MathCeil,
+    Builtin::MathClz32,
+    Builtin::MathCos,
+    Builtin::MathCosh,
+    Builtin::MathExp,
+    Builtin::MathExpm1,
+    Builtin::MathF16round,
+    Builtin::MathFloor,
+    Builtin::MathFround,
+    Builtin::MathHypot,
+    Builtin::MathImul,
+    Builtin::MathLog,
+    Builtin::MathLog1p,
+    Builtin::MathLog10,
+    Builtin::MathLog2,
+    Builtin::MathMax,
+    Builtin::MathMin,
+    Builtin::MathPow,
+    Builtin::MathRandom,
+    Builtin::MathRound,
+    Builtin::MathSign,
+    Builtin::MathSin,
+    Builtin::MathSinh,
+    Builtin::MathSqrt,
+    Builtin::MathTan,
+    Builtin::MathTanh,
+    Builtin::MathTrunc,
 ];
 
 impl Builtin {
@@ -360,6 +434,9 @@ impl Builtin {
             _ => {
                 if let Some(ty) = self.error_type() {
                     return ty.name();
+                }
+                if let Some(f) = self.math_fn() {
+                    return f.name();
                 }
                 Self::OBJECT_FUNCTIONS
                     .iter()
@@ -465,6 +542,14 @@ impl Builtin {
         (Builtin::ArrayProtoSome, "some", 1),
         (Builtin::ArrayProtoSort, "sort", 1),
     ];
+
+    /// The `Math` function it is, if it is one (module [`math`], D-120).
+    #[inline]
+    fn math_fn(self) -> Option<math::MathFn> {
+        (self as u32)
+            .checked_sub(Builtin::MathAbs as u32)
+            .and_then(math::MathFn::from_index)
+    }
 
     /// Whether it is `Array` or one of its functions (module [`array`]).
     fn is_array_builtin(self) -> bool {
@@ -641,6 +726,7 @@ pub(crate) fn call(
         | Builtin::StringTrimEnd
         | Builtin::StringTrimStart => string_methods::call(it, b, this, args),
         Builtin::JsonParse | Builtin::JsonStringify => json::call(it, b, args),
+        _ if b.math_fn().is_some() => math::call(it, b.math_fn().expect("a Math function"), args),
         _ => objects::call(it, b, callee, this, args, new_target),
     };
     it.pop_temps(mark);
@@ -809,8 +895,8 @@ pub(crate) fn make_intrinsics(
 }
 
 /// Installs the built-in globals on the new global object `global`: the
-/// error constructors, `String`, `Object`, `Array`, `Symbol`, `JSON` and
-/// the primitives' constructors and functions.
+/// error constructors, `String`, `Object`, `Array`, `Symbol`, `JSON`,
+/// `Math` and the primitives' constructors and functions.
 pub(crate) fn install_globals(
     s: &mut Scope<'_>,
     tables: &mut Tables,
@@ -847,7 +933,9 @@ pub(crate) fn install_globals(
     let v = value_of(&sym.constructor, s);
     define_value(s, tables, global, "Symbol", v, METHOD)?;
     // `JSON` (§25.5; task 1.13i).
-    json::install(s, tables, intr, global)
+    json::install(s, tables, intr, global)?;
+    // `Math` (§21.3; task 1.13h).
+    math::install(s, tables, intr, global)
 }
 
 /// A new error object (with \[\[ErrorData\]\]) whose prototype is the

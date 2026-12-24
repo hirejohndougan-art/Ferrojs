@@ -392,7 +392,7 @@ impl Vm {
             tables,
             interp,
             interrupt,
-            ..
+            host,
         } = self;
         cx.scope(|s| {
             if prepare(s, tables, interp).is_err() {
@@ -413,6 +413,7 @@ impl Vm {
                 intrinsics: interp.intrinsics.as_ref().expect("made by prepare"),
                 tables,
                 natives: &mut interp.natives,
+                host: &mut **host,
                 interrupt: interrupt.as_ref(),
                 fp: 0,
                 tmpl: t,
@@ -1019,6 +1020,8 @@ pub(crate) struct Interp<'r, 's> {
     pub(crate) intrinsics: &'r Intrinsics,
     pub(crate) tables: &'r mut Tables,
     natives: &'r mut Vec<NativeFn>,
+    /// The embedder's hooks (D-041), for built-ins such as `Math.random`.
+    pub(crate) host: &'r mut dyn crate::host::Host,
     interrupt: &'r std::sync::atomic::AtomicBool,
     fp: u32,
     tmpl: u32,

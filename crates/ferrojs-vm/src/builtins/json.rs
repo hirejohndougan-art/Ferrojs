@@ -37,9 +37,8 @@ use super::props::{
 };
 use super::{define_value, new_builtin, value_of, Builtin, ErrorType, METHOD};
 use crate::interp::{cell_of, Interp, Intrinsics, MAX_STRING_UNITS};
-use crate::object::Descriptor;
 use crate::shape::Attrs;
-use crate::{elements, object, CellKind, JsString, Object, RootedValue, Tables};
+use crate::{elements, object, CellKind, JsString, Object, Tables};
 
 /// How deep the reviver walk and `stringify` may nest, all running
 /// calls together.
@@ -79,18 +78,7 @@ pub(super) fn install(
         define_value(s, tables, &json, name, fv, METHOD)?;
     }
     // JSON[@@toStringTag] = "JSON", configurable only (§25.5.3).
-    let sym = intr.symbols.as_ref().ok_or(())?;
-    let tag =
-        crate::symbol::value(sym.well_known[super::WellKnown::ToStringTag as usize].get(s.nogc()));
-    super::symbol::define_symbol_or_name(s, tables, &json, super::symbol::Key::Symbol(tag), |n| {
-        let t = crate::string::alloc_str(n, "JSON")
-            .map(|t| t.bind(n.nogc()))
-            .map(|t| n.root(t));
-        match t {
-            Ok(t) => Descriptor::data(RootedValue::String(t), Attrs::CONFIGURABLE),
-            Err(_) => Descriptor::default(),
-        }
-    })?;
+    super::symbol::define_to_string_tag(s, tables, intr, &json, "JSON")?;
     let v = value_of(&json, s);
     define_value(s, tables, global, "JSON", v, METHOD)
 }
