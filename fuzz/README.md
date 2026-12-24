@@ -7,6 +7,7 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 | --- | --- |
 | `value_bits` | Any 64 bits through `Value::from_bits_checked`: accepted bits decode and re-encode to the same bits |
 | `bytecode_verify` | Any bytes through the bytecode verifier: no panics; accepted code disassembles, re-encodes to the same instructions, and runs on the toy context without panicking |
+| `bytecode_asm` | Random instructions, long runs and labels through the assembler: unbound labels are reported, the code decodes to what was emitted, every jump lands on its label, the label table agrees, and each instruction is at its narrowest width |
 | `value_roundtrip` | Every constructor's output is accepted by the checked decoder and decodes to what went in; `Value::number` keeps value, sign of zero and the right int32/double form |
 
 ## Running
