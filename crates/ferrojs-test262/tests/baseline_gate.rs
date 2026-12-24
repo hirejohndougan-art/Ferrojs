@@ -1,6 +1,6 @@
 //! The `test262` binary as the gate runs it: the same file passed to
 //! `--baseline` and `--write-baseline`. These tests pin down the rules that
-//! make the baseline a regression gate (side task, D-135):
+//! make the baseline a regression gate (side task, D-133):
 //!
 //! - a run that loses a baseline test exits with failure and leaves the
 //!   baseline file exactly as it was;

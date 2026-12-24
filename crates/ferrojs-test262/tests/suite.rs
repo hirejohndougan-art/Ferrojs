@@ -2,7 +2,7 @@
 //! discovery, the runs each test expands into, the harness prelude, files
 //! that are skipped, and the report built from the verdicts. The engine is
 //! a stand-in that records every job and answers from the test body, so
-//! these tests check the runner alone (side task, D-135).
+//! these tests check the runner alone (side task, D-133).
 
 use ferrojs_test262::engine::{Engine, Execution, Thrown};
 use ferrojs_test262::job::{Job, Mode, Selection};
