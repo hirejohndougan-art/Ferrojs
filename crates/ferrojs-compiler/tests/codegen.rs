@@ -81,7 +81,8 @@ fn show_outcome((o, cx): (Outcome, ToyCtx)) -> String {
             Some(
                 ErrorKind::UninitializedBinding
                 | ErrorKind::UnresolvableReference
-                | ErrorKind::InvalidAssignmentTarget,
+                | ErrorKind::InvalidAssignmentTarget
+                | ErrorKind::ThisAlreadyBound,
             ) => "throw:ReferenceError".into(),
             Some(ErrorKind::GlobalRedeclaration) => "throw:SyntaxError".into(),
             Some(
@@ -93,7 +94,10 @@ fn show_outcome((o, cx): (Outcome, ToyCtx)) -> String {
                 | ErrorKind::HostResult
                 | ErrorKind::NotAConstructor
                 | ErrorKind::BadInstanceOf
-                | ErrorKind::NotIterable,
+                | ErrorKind::NotIterable
+                | ErrorKind::ClassConstructorCall
+                | ErrorKind::BadHeritage
+                | ErrorKind::DerivedReturn,
             ) => "throw:TypeError".into(),
             Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),
             None => format!("throw:{}", show(v)),

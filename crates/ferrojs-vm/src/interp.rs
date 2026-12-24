@@ -70,7 +70,7 @@ use ferrojs_bytecode::{
     Count, Detour, EnvSlot, ErrorKind, Feedback, Flow, Func, GlobalKind, Handler, Ic, Limits,
     OpCtx, Reg, Thrown, VerifyError,
 };
-use ferrojs_compiler::{CompiledFunction, Constant};
+use ferrojs_compiler::{ClassKind, CompiledFunction, Constant};
 use ferrojs_core::gc::{Global, Scope};
 use ferrojs_core::{Gc, NoGc};
 use ferrojs_value::{HeapRef, Kind, Value};
@@ -84,6 +84,8 @@ use crate::{
     elements, object, string, value_ref, CellKind, Descriptor, JsString, Object, PropertyValue,
     RootedValue, SetResult, Tables, Vm,
 };
+
+mod class;
 
 /// Frame stack slots by default: 8 MB (ARCHITECTURE.md §3.1).
 pub const DEFAULT_STACK_SLOTS: u32 = 1 << 20;
@@ -214,6 +216,9 @@ pub struct Template {
     pub length: u32,
     /// Whether closures are constructors with a `prototype` object.
     pub constructor: bool,
+    /// Whether closures are class constructors, base or derived (task
+    /// 1.12e, D-105).
+    pub class_kind: ClassKind,
     /// The closures' `name` property: an atom.
     name_atom: Value,
     /// Template index of each nested function (`Func` operands).
@@ -654,6 +659,7 @@ fn load_tree(
         params: f.params,
         length: f.length,
         constructor: f.constructor,
+        class_kind: f.class_kind,
         name_atom,
         functions: Vec::new(),
         feedback: vec![Feedback::NONE; f.ics as usize],
@@ -1914,13 +1920,38 @@ impl Interp<'_, '_> {
                 Flow::Jump(l) => {
                     pc = usize::try_from(pc as i64 + i64::from(l.0)).expect("verified jump")
                 }
-                Flow::Return(v) => {
+                Flow::Return(mut v) => {
                     let caller = self.slot(CALLER_FP);
+                    let info = self.slot(RETURN_INFO);
+                    if info & CONSTRUCT != 0
+                        && !matches!(v.kind(), Kind::Object(_))
+                        && self.template().class_kind == ClassKind::Derived
+                    {
+                        // A derived constructor's result (task 1.12e).
+                        match self.derived_result(v) {
+                            Ok(this) => v = this,
+                            // Thrown by [[Construct]], outside the
+                            // constructor's own handlers: out of the entry
+                            // frame, or at the caller's call.
+                            Err(Thrown) if caller == NO_CALLER => return Err(Thrown),
+                            Err(Thrown) => {
+                                let call_pc = self.slot(CALL_PC) as usize;
+                                self.pop_frame();
+                                match self.unwind(call_pc) {
+                                    Some(target) => {
+                                        pc = target;
+                                        code = self.code();
+                                    }
+                                    None => return Err(Thrown),
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     if caller == NO_CALLER {
                         return Ok(v);
                     }
                     let call_pc = self.slot(CALL_PC) as usize;
-                    let info = self.slot(RETURN_INFO);
                     // A constructor's non-object result: the new object,
                     // already in the destination register.
                     let keep = info & CONSTRUCT != 0 && !matches!(v.kind(), Kind::Object(_));
@@ -2040,6 +2071,10 @@ impl Interp<'_, '_> {
         construct: bool,
     ) -> Completion {
         let t = self.template_of(callee).expect("a closure");
+        let kind = self.templates[t as usize].class_kind;
+        if !construct && kind != ClassKind::None {
+            return Err(self.error(ErrorKind::ClassConstructorCall));
+        }
         let (fp, tmpl, top) = (self.fp, self.tmpl, self.stack.top.get());
         if self.depth >= MAX_NATIVE_DEPTH || !self.fits(top, t, args.len() as u32) {
             return Err(self.error(ErrorKind::StackOverflow));
@@ -2047,7 +2082,11 @@ impl Interp<'_, '_> {
         if let Flow::Throw = self.check_interrupt() {
             return Err(Thrown);
         }
-        let this = if construct {
+        let this = if construct && kind == ClassKind::Derived {
+            // Unbound until `super()`; the dispatch loop checks the result
+            // (task 1.12e).
+            Value::UNINITIALIZED
+        } else if construct {
             // Kept in a temporary while the frame is written.
             let o = self.create_from_constructor(callee)?;
             self.push_temp(o)?;
@@ -2057,7 +2096,8 @@ impl Interp<'_, '_> {
         };
         let frame = self.stack.top.get();
         self.depth += 1;
-        let result = match self.push_frame(frame, callee, this, args, NO_CALLER, 0, 0) {
+        let info = if construct { CONSTRUCT } else { 0 };
+        let result = match self.push_frame(frame, callee, this, args, NO_CALLER, 0, info) {
             Ok(()) => {
                 if construct {
                     self.stack.put(self.fp + NEW_TARGET, callee.to_bits());
@@ -2274,6 +2314,9 @@ impl Interp<'_, '_> {
         pc: usize,
     ) -> Result<Called, Thrown> {
         let argc = u32::try_from(args.len()).unwrap_or(u32::MAX);
+        if self.templates[t as usize].class_kind != ClassKind::None {
+            return Err(self.error(ErrorKind::ClassConstructorCall));
+        }
         // Stack overflow before the interrupt check, as in the toy
         // context (`push_frame` checks again with the exact frame).
         let start = if tail { self.fp } else { self.frame_end() };
@@ -2310,23 +2353,35 @@ impl Interp<'_, '_> {
         // didn't make may put `dst` among them (review of 1.10b). Not a
         // constructor before the arguments: a spread call's may be
         // billions of holes.
-        if !self.is_constructor(self.reg(site.callee)) {
+        let callee = self.reg(site.callee);
+        if !self.is_constructor(callee) {
             return Err(self.error(ErrorKind::NotAConstructor));
         }
-        let args = self.call_args(&site)?;
+        let args = if site.forward {
+            self.frame_args()
+        } else {
+            self.call_args(&site)?
+        };
         // A bound function constructs its target, with its bound arguments
-        // first and `new.target` = the target (task 1.13b).
-        let (callee, args) = builtins::unwrap_construct(self, self.reg(site.callee), args)?;
+        // first (task 1.13b).
+        let (callee, args) = builtins::unwrap_construct(self, callee, args)?;
+        // `new.target` is the callee (a bound function's target), except
+        // that `super(...)` passes on the running constructor's (task
+        // 1.12e, D-106).
+        let new_target = if site.super_call {
+            self.new_target()
+        } else {
+            callee
+        };
         let t = match self.template_of(callee) {
             Some(t) if self.templates[t as usize].constructor => t,
             None => match builtin_of(self.s.nogc(), callee) {
                 Some(b) if b.is_constructor() => {
-                    // A built-in constructor runs without a frame, with
-                    // `new.target` = the callee (no `super` yet).
+                    // A built-in constructor runs without a frame.
                     if let Flow::Throw = self.check_interrupt() {
                         return Err(Thrown);
                     }
-                    return builtins::call(self, b, callee, Value::UNDEFINED, &args, callee)
+                    return builtins::call(self, b, callee, Value::UNDEFINED, &args, new_target)
                         .map(Called::Native);
                 }
                 // Host functions, non-constructor built-ins and
@@ -2344,8 +2399,20 @@ impl Interp<'_, '_> {
         if let Flow::Throw = self.check_interrupt() {
             return Err(Thrown);
         }
-        let this = self.create_from_constructor(callee)?;
-        self.set(site.dst, this);
+        // A derived constructor starts with `this` unbound (the TDZ
+        // marker); its result is checked on return, so `dst` needs no
+        // object (task 1.12e).
+        let this = if self.templates[t as usize].class_kind == ClassKind::Derived {
+            self.set(site.dst, Value::UNDEFINED);
+            Value::UNINITIALIZED
+        } else {
+            if !matches!(new_target.kind(), Kind::Object(_)) {
+                return self.fail();
+            }
+            let this = self.create_from_constructor(new_target)?;
+            self.set(site.dst, this);
+            this
+        };
         let info = u64::from(site.dst.0) | CONSTRUCT;
         self.push_frame(
             top,
@@ -2356,14 +2423,15 @@ impl Interp<'_, '_> {
             pc as u64,
             info,
         )?;
-        self.stack.put(self.fp + NEW_TARGET, callee.to_bits());
+        self.stack.put(self.fp + NEW_TARGET, new_target.to_bits());
         Ok(Called::Frame)
     }
 
     /// OrdinaryCreateFromConstructor(`f`, "%Object.prototype%"): a new
     /// ordinary object whose prototype is `f.prototype` if that is an
     /// object, else `Object.prototype`. A closure's `prototype` is a
-    /// non-configurable data property, so no getter can run here.
+    /// non-configurable data property, so no getter can run here (and a
+    /// `new.target` from `super()` is a class constructor).
     fn create_from_constructor(&mut self, f: Value) -> Completion {
         let nogc = self.s.nogc();
         let o = cell_of::<Object>(nogc, f, CellKind::Object).expect("a closure");
@@ -2626,7 +2694,9 @@ impl OpCtx for Interp<'_, '_> {
         Flow::Throw
     }
     fn this_value(&self) -> Value {
-        Value::from_bits_checked(self.slot(THIS)).unwrap_or(Value::UNDEFINED)
+        // The TDZ marker in a derived constructor before `super()` (task
+        // 1.12e) doesn't pass the check: frames hold nothing else invalid.
+        Value::from_bits_checked(self.slot(THIS)).unwrap_or(Value::UNINITIALIZED)
     }
     fn new_target(&self) -> Value {
         Value::from_bits_checked(self.slot(NEW_TARGET)).unwrap_or(Value::UNDEFINED)
@@ -3333,6 +3403,49 @@ impl OpCtx for Interp<'_, '_> {
             return Err(self.error(ErrorKind::PropertyRefused));
         }
         Ok(Value::from_bool(gone))
+    }
+    // Classes (task 1.12e): in `interp/class.rs`.
+    fn rt_create_class(
+        &mut self,
+        f: Func,
+        parent: Value,
+        heritage: bool,
+    ) -> Result<(Value, Value), Thrown> {
+        self.create_class(f, parent, heritage)
+    }
+    fn rt_define_method(
+        &mut self,
+        obj: Value,
+        key: Value,
+        f: Value,
+        kind: i32,
+    ) -> Result<(), Thrown> {
+        self.define_method(obj, key, f, kind)
+    }
+    fn rt_get_prototype_of(&mut self, v: Value) -> Completion {
+        self.get_prototype_of(v)
+    }
+    fn rt_get_super(&mut self, home: Value, key: Value, this: Value) -> Access {
+        self.get_super(home, key, this)
+    }
+    fn rt_set_super(
+        &mut self,
+        home: Value,
+        key: Value,
+        v: Value,
+        this: Value,
+    ) -> Result<(), Detour> {
+        self.set_super(home, key, v, this)
+    }
+    fn rt_bind_this(&mut self, v: Value) -> Result<(), Thrown> {
+        self.bind_this(v)
+    }
+    fn rt_to_property_key(&mut self, v: Value) -> Completion {
+        if v.is_string() {
+            return Ok(v);
+        }
+        let k = builtins::convert::to_prop_key(self, v)?;
+        builtins::props::key_value(self, k)
     }
     fn rt_has_property(&mut self, key: Value, obj: Value) -> Completion {
         match self.base(obj) {

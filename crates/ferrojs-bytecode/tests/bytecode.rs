@@ -837,12 +837,14 @@ fn table_dispatch_matches_decode_and_execute() {
     }
     assert!(checked > 2_000, "only {checked} programs verified");
     assert!(prefixed > 1_000, "only {prefixed} prefixed instructions");
-    // `CreateClosure` needs a nested-function table, which these programs
-    // don't have (it never verifies here); the interpreter's closure tests
-    // run it through `step`.
+    // `CreateClosure` and `CreateClass` need a nested-function table,
+    // which these programs don't have (they never verify here); the
+    // interpreter's closure and class tests run them through `step`.
     let missing: Vec<_> = Opcode::ALL
         .iter()
-        .filter(|op| !seen[**op as usize] && **op != Opcode::CreateClosure)
+        .filter(|op| {
+            !seen[**op as usize] && !matches!(**op, Opcode::CreateClosure | Opcode::CreateClass)
+        })
         .collect();
     assert!(missing.is_empty(), "never ran: {missing:?}");
 }

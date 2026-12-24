@@ -23,7 +23,7 @@ mod number_format;
 mod objects;
 mod primitives;
 mod promise;
-mod props;
+pub(crate) mod props;
 mod string;
 mod string_methods;
 mod symbol;
@@ -681,6 +681,22 @@ pub(crate) fn describe(k: ErrorKind) -> (ErrorType, &'static str) {
             "the right side of 'instanceof' is not callable or has no object prototype",
         ),
         ErrorKind::NotIterable => (ErrorType::Type, "the spread value is not iterable"),
+        ErrorKind::ClassConstructorCall => (
+            ErrorType::Type,
+            "a class constructor can't be called without 'new'",
+        ),
+        ErrorKind::BadHeritage => (
+            ErrorType::Type,
+            "a class can only extend a constructor or null",
+        ),
+        ErrorKind::ThisAlreadyBound => (
+            ErrorType::Reference,
+            "super() was already called in this constructor",
+        ),
+        ErrorKind::DerivedReturn => (
+            ErrorType::Type,
+            "a derived constructor may only return an object or undefined",
+        ),
     }
 }
 
@@ -1110,6 +1126,15 @@ pub(crate) mod convert {
     pub(crate) fn to_object(it: &mut Interp<'_, '_>, v: Value) -> Completion {
         let mark = it.temps_mark();
         let r = props::to_object(it, v);
+        it.pop_temps(mark);
+        r
+    }
+
+    /// ToPropertyKey (§7.1.19), as a [`PropKey`] (a name is an atom, which
+    /// never dies; a symbol only the caller's operand may hold).
+    pub(crate) fn to_prop_key(it: &mut Interp<'_, '_>, v: Value) -> Result<PropKey, Thrown> {
+        let mark = it.temps_mark();
+        let r = props::to_property_key(it, v);
         it.pop_temps(mark);
         r
     }

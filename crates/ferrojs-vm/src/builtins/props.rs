@@ -403,7 +403,7 @@ pub(crate) fn get(it: &mut Interp<'_, '_>, o: Value, k: PropKey, receiver: Value
 
 /// Whether named key `k` on `base` is a built-in property that doesn't
 /// exist yet ([`super::unfinished_name`]).
-fn unfinished(it: &Interp<'_, '_>, base: Value, k: PropKey) -> bool {
+pub(crate) fn unfinished(it: &Interp<'_, '_>, base: Value, k: PropKey) -> bool {
     let a = match k {
         PropKey::Name(a) => a,
         PropKey::Symbol(sym) => {

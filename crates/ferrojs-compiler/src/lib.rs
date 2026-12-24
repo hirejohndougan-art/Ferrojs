@@ -20,8 +20,8 @@ pub mod codegen;
 pub mod early;
 
 pub use codegen::{
-    compile_function, compile_function_source, compile_script, compile_script_source, CompileError,
-    CompiledFunction, Constant,
+    compile_function, compile_function_source, compile_script, compile_script_source, ClassKind,
+    CompileError, CompiledFunction, Constant,
 };
 
 /// The arena the AST is allocated in; re-exported so callers need no oxc

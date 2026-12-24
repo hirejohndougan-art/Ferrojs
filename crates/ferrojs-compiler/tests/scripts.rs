@@ -60,7 +60,8 @@ fn run_scripts(sources: &[&str]) -> String {
                     Some(
                         ErrorKind::UninitializedBinding
                         | ErrorKind::UnresolvableReference
-                        | ErrorKind::InvalidAssignmentTarget,
+                        | ErrorKind::InvalidAssignmentTarget
+                        | ErrorKind::ThisAlreadyBound,
                     ) => "throw:ReferenceError".into(),
                     Some(
                         ErrorKind::ConstAssignment
@@ -71,7 +72,10 @@ fn run_scripts(sources: &[&str]) -> String {
                         | ErrorKind::HostResult
                         | ErrorKind::NotAConstructor
                         | ErrorKind::BadInstanceOf
-                        | ErrorKind::NotIterable,
+                        | ErrorKind::NotIterable
+                        | ErrorKind::ClassConstructorCall
+                        | ErrorKind::BadHeritage
+                        | ErrorKind::DerivedReturn,
                     ) => "throw:TypeError".into(),
                     Some(ErrorKind::GlobalRedeclaration) => "throw:SyntaxError".into(),
                     Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),
@@ -124,7 +128,7 @@ fn properties_match_node() {
 fn script_level_unsupported_things_are_refused() {
     for src in [
         "this;",
-        "class C {}",
+        "class C { #x; }",
         "function f() { return () => this; }",
         "x => this",
     ] {

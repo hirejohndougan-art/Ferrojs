@@ -84,6 +84,42 @@ const CASES: &[(&str, &str)] = &[
         "var log = String(Math.max) + Promise.resolve + Promise.prototype.then + Promise + [].map + JSON.parse;",
         "function max() { [native code] }function resolve() { [native code] }function then() { [native code] }function Promise() { [native code] }function map() { [native code] }function parse() { [native code] }",
     ),
+    // Classes (1.12e) constructed and called by built-ins (1.13f, 1.14).
+    (
+        "var log = ''; class A extends Array { sum() { return this.reduce(function (a, b) { return a + b; }, 0); } } var a = new A(1, 2, 3); log += a.length + '' + a.sum() + Array.isArray(a); var m = a.map(function (x) { return x * 2; }); log += (m instanceof A) + '' + m.sum() + m.constructor.name; class B extends Array { static get [Symbol.species]() { return Array; } } var b = new B(4, 5).filter(function () { return true; }); log += (b instanceof B) + b.join();",
+        "36truetrue12Afalse4,5",
+    ),
+    (
+        "var log = ''; class P extends Promise { constructor(f) { super(f); log += 'c'; } get tag() { return 't'; } } var p = new P(function (r) { r(1); }); var q = p.then(function (v) { log += 'v' + v; }); log += (q instanceof P) + q.tag; P.resolve(2).then(function (v) { log += 'w' + v; }).finally(function () { log += 'f'; });",
+        "cctruetcccv1w2fccc",
+    ),
+    (
+        "var log = ''; class C {} try { [1].map(C); } catch (e) { log += e.name; } try { C.call({}); } catch (e) { log += e.name; } try { C.bind({})(); } catch (e) { log += e.name; } Promise.resolve(1).then(C).catch(function (e) { log += 'r' + e.name; }); class D extends C { constructor() {} } function S() {} S.resolve = Promise.resolve; class E extends C { constructor() { super(); return 1; } } var a = [1]; a.constructor = { [Symbol.species]: D }; try { a.map(function () {}); } catch (e) { log += e.name; } a.constructor = { [Symbol.species]: E }; try { a.map(function () {}); } catch (e) { log += e.name; } var g = { valueOf: C }; try { +g; } catch (e) { log += e.name; }",
+        "TypeErrorTypeErrorTypeErrorReferenceErrorTypeErrorTypeErrorrTypeError",
+    ),
+    // Bound functions as super constructors, and `new.target`.
+    (
+        "var log = ''; function F(a, b) { this.v = a + b; log += (new.target === G) + '|'; } F.prototype.m = function () { return 'm' + this.v; }; var BF = F.bind(null, 'x'); BF.prototype = F.prototype; class G extends BF { constructor(b) { super(b); } } var g = new G('y'); log += g.v + g.m() + (g instanceof G) + (g instanceof F); new (F.bind(null, 1))(2); class H {} var nt = null; class I { constructor() { nt = new.target; } } new (I.bind())(); log += nt === I; try { class Z extends F.bind() {} } catch (e) { log += e.name; }",
+        "true|xymxytruetruefalse|trueTypeError",
+    ),
+    // Symbol, object and index keys in classes.
+    (
+        "var log = ''; var s = Symbol('d'); var n = 0; var k = { toString: function () { n++; return 'k' + n; } }; class C { [s]() { return 'sm'; } get [Symbol.toStringTag]() { return 'Tag'; } static [s] = 'st'; [k] = 1; static [k]() { return 'two'; } 7() { return 'seven'; } [Symbol.iterator] = function () {}; static ['1' + '0'] = 'ten'; } var c = new C(); var c2 = new C(); log += c[s]() + Object.prototype.toString.call(c) + C[s] + c.k1 + c2.k1 + C.k2() + n + c[7]() + C[10] + C.prototype[s].name + Object.getOwnPropertyDescriptor(C.prototype, Symbol.toStringTag).get.name + c[Symbol.iterator].name + Object.keys(C.prototype).length + Object.keys(c).join();",
+        "sm[object Tag]st11two2seventen[d]get [Symbol.toStringTag][Symbol.iterator]0k1",
+    ),
+    (
+        "var log = ''; class A { get [Symbol.for('q')]() { return 'g' + this.z; } set w(v) { this.ww = v; } m() { return 'Am'; } } A.prototype[3] = 'el'; class B extends A { constructor() { super(); this.z = 1; } t() { super.w = 5; super.u = 6; super[4] = 7; super[Symbol.for('n')] = 8; return super[Symbol.for('q')] + super.m() + super[3] + this.ww + this.u + this[4] + this[Symbol.for('n')] + super[{ toString: function () { return 'm'; } }](); } } log += new B().t(); Object.defineProperty(A.prototype, 'ro', { value: 1 }); class D extends A { t() { try { super.ro = 2; } catch (e) { return e.name; } } u() { Object.freeze(this); try { super.zz = 2; } catch (e) { return e.name; } } } log += new D().t() + new D().u(); class L extends Array { s() { super.length = 1; return this.length; } } log += new L(1, 2, 3).s();",
+        "g1Amel5678AmTypeErrorTypeError1",
+    ),
+    // Classes with the Object built-ins, wrappers, JSON and rest arguments.
+    (
+        "var log = ''; class A { constructor(...r) { this.r = r; } toJSON() { return this.r; } } class B extends A {} log += JSON.stringify({ a: new B(1, ...[2, 3], 'x') }); class S extends String { up() { return this.toUpperCase(); } } var s = new S('abc'); log += s.up() + s.length + (s instanceof String); class N extends Number {} log += new N(4) + 1; class O extends Object { constructor() { super(1); } } log += (new O() instanceof O) + typeof new O(); log += Object.getOwnPropertyNames(class { static x = 1; }).join(); try { class X extends Symbol {} new X(); } catch (e) { log += e.name; } class Er extends Error { get name() { return 'Er'; } } log += new Er('msg') + (new Er() instanceof Er);",
+        "{\"a\":[1,2,3,\"x\"]}ABC3true5trueobjectlength,name,prototype,xTypeErrorEr: msgtrue",
+    ),
+    (
+        "var log = ''; class A { static make(...a) { return Reflect0(this, a); } } function Reflect0(c, a) { return new c(...a); } class B extends A { constructor(a, b) { super(); this.s = a + b; } } log += B.make('p', 'q').s; Object.setPrototypeOf(B, class { constructor() { this.other = 'o'; } }); log += new B(1, 2).other; Object.setPrototypeOf(B, Math.max); try { new B(1, 2); } catch (e) { log += e.name; }",
+        "pqoTypeError",
+    ),
 ];
 
 #[test]

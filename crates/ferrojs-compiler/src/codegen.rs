@@ -46,6 +46,10 @@ use oxc_span::GetSpan;
 
 use crate::{parse, Allocator, Goal, Parsed, SyntaxError};
 
+mod class;
+pub use class::ClassKind;
+use class::{ClassCtx, ClassScan, Layout};
+
 /// One compiled function: its bytecode and what the frame and the
 /// verifier need to know about it (the future `FunctionTemplate`).
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +76,9 @@ pub struct CompiledFunction {
     /// get a `prototype` object: ordinary `function` declarations and
     /// expressions, not arrows or methods (ECMA-262 §10.2.5, D-057).
     pub constructor: bool,
+    /// Whether it is a class constructor, and of which kind (task 1.12e,
+    /// D-105): calling one without `new` is a `TypeError`.
+    pub class_kind: ClassKind,
 }
 
 impl CompiledFunction {
@@ -167,7 +174,8 @@ pub fn compile_function<'a>(parsed: &Parsed<'a>, func: &Function<'a>) -> CResult
     let compile = || {
         let scoping = parsed.semantic.scoping();
         let f = FnLike::function(func)?;
-        let mut an = Analysis::new(scoping, f.scope, global_scope(parsed));
+        let scan = class::scan(parsed.program);
+        let mut an = Analysis::new(scoping, f.scope, global_scope(parsed), &scan);
         an.call_targets = parsed.call_targets.clone();
         compile_fn(&an, &f, None)
     };
@@ -208,7 +216,8 @@ fn compile_whole_script(parsed: &Parsed<'_>) -> CResult<CompiledFunction> {
         return unsupported("modules", parsed.program.span);
     };
     let scoping = parsed.semantic.scoping();
-    let mut an = Analysis::new(scoping, scope, Some(scope));
+    let scan = class::scan(parsed.program);
+    let mut an = Analysis::new(scoping, scope, Some(scope), &scan);
     an.call_targets = parsed.call_targets.clone();
     let mut g = Gen::new(&an, scope);
     g.claim_locals(0);
@@ -223,11 +232,9 @@ fn compile_whole_script(parsed: &Parsed<'_>) -> CResult<CompiledFunction> {
     for sym in scoping.iter_bindings_in(scope) {
         let flags = scoping.symbol_flags(sym);
         let name = scoping.symbol_ident(sym).as_str().to_owned();
-        if flags.intersects(SymbolFlags::Class) {
-            return unsupported("classes", parsed.program.span);
-        } else if flags.contains(SymbolFlags::ConstVariable) {
+        if flags.contains(SymbolFlags::ConstVariable) {
             lexical.push((name, ferrojs_bytecode::GlobalKind::Const));
-        } else if flags.contains(SymbolFlags::BlockScopedVariable) {
+        } else if flags.intersects(SymbolFlags::BlockScopedVariable | SymbolFlags::Class) {
             lexical.push((name, ferrojs_bytecode::GlobalKind::Let));
         } else if flags.contains(SymbolFlags::Function) {
             functions.push(name);
@@ -297,20 +304,31 @@ struct Analysis<'s> {
     /// initialized (D-046): every use checks the TDZ marker. Filled in by
     /// each function before its nested functions are compiled.
     param_tdz: RefCell<HashSet<SymbolId>>,
+    /// Each class scope's synthetic environment slots (task 1.12e).
+    classes: HashMap<ScopeId, Layout>,
+    /// The class scope of each named class declaration (its inner name
+    /// binding is a synthetic slot there).
+    class_decls: HashMap<SymbolId, ScopeId>,
 }
 
 impl<'s> Analysis<'s> {
-    fn new(scoping: &'s Scoping, root: ScopeId, global: Option<ScopeId>) -> Analysis<'s> {
+    fn new(
+        scoping: &'s Scoping,
+        root: ScopeId,
+        global: Option<ScopeId>,
+        scan: &ClassScan,
+    ) -> Analysis<'s> {
         let mut captured = HashSet::new();
         for sym in scoping.symbol_ids() {
             if Some(scoping.symbol_scope_id(sym)) == global {
                 continue;
             }
             let home = owner(scoping, scoping.symbol_scope_id(sym));
-            let used_elsewhere = scoping
-                .get_resolved_reference_ids(sym)
-                .iter()
-                .any(|&r| owner(scoping, scoping.get_reference(r).scope_id()) != home);
+            // A field initializer runs in a synthetic function (task 1.12e).
+            let used_elsewhere = scoping.get_resolved_reference_ids(sym).iter().any(|&r| {
+                owner(scoping, scoping.get_reference(r).scope_id()) != home
+                    || scan.field_refs.contains(&r)
+            });
             if used_elsewhere {
                 captured.insert(sym);
             }
@@ -324,6 +342,7 @@ impl<'s> Analysis<'s> {
             slot_of.insert(sym, slots.len() as u32);
             slots.push(sym);
         }
+        let (classes, class_decls) = class::layouts(&mut env_slots, scan);
         Analysis {
             scoping,
             captured,
@@ -333,6 +352,8 @@ impl<'s> Analysis<'s> {
             global,
             call_targets: Vec::new(),
             param_tdz: RefCell::new(HashSet::new()),
+            classes,
+            class_decls,
         }
     }
 
@@ -352,15 +373,21 @@ impl<'s> Analysis<'s> {
     fn has_env(&self, scope: ScopeId) -> bool {
         self.env_slots.contains_key(&scope)
     }
+
+    /// Synthetic slots after `scope`'s captured bindings (a class's).
+    fn extra_slots(&self, scope: ScopeId) -> usize {
+        self.classes.get(&scope).map_or(0, |l| l.extra as usize)
+    }
 }
 
 /// The function scope that owns `scope`: the nearest enclosing scope that
-/// is a function (arrows included) or the top level.
+/// is a function (arrows included), a class static block (compiled as a
+/// method, task 1.12e) or the top level.
 fn owner(scoping: &Scoping, mut scope: ScopeId) -> ScopeId {
     loop {
         if scoping
             .scope_flags(scope)
-            .intersects(ScopeFlags::Function | ScopeFlags::Top)
+            .intersects(ScopeFlags::Function | ScopeFlags::Top | ScopeFlags::ClassStaticBlock)
         {
             return scope;
         }
@@ -390,6 +417,8 @@ struct FnLike<'b, 'a> {
     arrow: bool,
     /// See [`CompiledFunction::constructor`].
     constructor: bool,
+    /// A class method, field initializer or constructor (task 1.12e).
+    class: Option<ClassCtx>,
 }
 
 impl<'b, 'a> FnLike<'b, 'a> {
@@ -417,6 +446,7 @@ impl<'b, 'a> FnLike<'b, 'a> {
             own_name,
             arrow: false,
             constructor: true,
+            class: None,
         })
     }
 
@@ -437,6 +467,7 @@ impl<'b, 'a> FnLike<'b, 'a> {
             own_name: None,
             arrow: true,
             constructor: false,
+            class: None,
         })
     }
 }
@@ -463,7 +494,7 @@ fn compile_fn(
             }
             if scoping
                 .scope_flags(scope)
-                .intersects(ScopeFlags::Function | ScopeFlags::Top)
+                .intersects(ScopeFlags::Function | ScopeFlags::Top | ScopeFlags::ClassStaticBlock)
             {
                 break;
             }
@@ -482,6 +513,7 @@ fn compile_fn(
     // enclosing function's: later.
     g.this_ok = !f.arrow;
     g.strict_this = scoping.scope_flags(f.scope).is_strict_mode();
+    g.class = f.class;
 
     // Parameters first, in order: r0..rP. A repeated name (sloppy mode)
     // binds the last parameter with that name.
@@ -589,6 +621,14 @@ fn compile_fn(
         g.init_binding(own, f.scope, t);
         g.free(t);
     }
+    if let Some(cx) = f.class.filter(|c| c.ctor) {
+        if cx.derived {
+            // The result is checked on return: no tail calls (D-107).
+            g.no_tail += 1;
+        } else if cx.has_fields {
+            g.class_prologue()?;
+        }
+    }
     if has_defaults {
         g.init_params(&params.items, &param_syms, rest, &tdz)?;
     }
@@ -621,6 +661,11 @@ fn compile_fn(
         scoping.scope_flags(f.scope).is_strict_mode(),
     )?;
     compiled.constructor = f.constructor;
+    compiled.class_kind = match f.class {
+        Some(c) if c.ctor && c.derived => ClassKind::Derived,
+        Some(c) if c.ctor => ClassKind::Base,
+        _ => ClassKind::None,
+    };
     Ok(compiled)
 }
 
@@ -752,6 +797,12 @@ struct Gen<'s> {
     /// Whether any scope of this function has an environment (then `try`
     /// saves and restores the current one).
     uses_envs: bool,
+    /// The class this function belongs to (task 1.12e).
+    class: Option<ClassCtx>,
+    /// A synthetic class function (field initializers, default
+    /// constructors) compiled with the class scope as its scope: every
+    /// scope it sees belongs to an enclosing function.
+    virtual_fn: bool,
 }
 
 const MAX_OPERAND: u32 = i32::MAX as u32;
@@ -786,6 +837,8 @@ impl<'s> Gen<'s> {
             strict_this: true,
             no_tail: 0,
             uses_envs,
+            class: None,
+            virtual_fn: false,
         }
     }
 
@@ -863,7 +916,7 @@ impl<'s> Gen<'s> {
         let Some(slots) = self.an.env_slots.get(&scope) else {
             return Ok(false);
         };
-        let n = u32::try_from(slots.len())
+        let n = u32::try_from(slots.len() + self.an.extra_slots(scope))
             .map_err(|_| CompileError::TooLarge("environment slots".into()))?;
         self.asm.push_env(Count(n));
         self.scope_stack.push(scope);
@@ -902,8 +955,19 @@ impl<'s> Gen<'s> {
     /// lexical bindings declared directly in `stmts` that need checks.
     fn enter_lexical<'b, 'c: 'b>(&mut self, stmts: impl Iterator<Item = &'b Statement<'c>>) {
         for s in stmts {
-            if let Statement::VariableDeclaration(d) = s {
-                self.mark_uninitialized(d);
+            match s {
+                Statement::VariableDeclaration(d) => self.mark_uninitialized(d),
+                Statement::ClassDeclaration(c) => {
+                    if let Some(id) = &c.id {
+                        let sym = symbol_of(id);
+                        if self.needs_tdz.contains(&sym) {
+                            if let Some(&r) = self.locals.get(&sym) {
+                                self.asm.load_uninitialized(r);
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -992,7 +1056,10 @@ impl<'s> Gen<'s> {
 
     /// Compiles a nested function and returns its index.
     fn nested(&mut self, f: &FnLike<'_, '_>) -> CResult<Func> {
-        let compiled = compile_fn(self.an, f, Some(&self.scope_stack))?;
+        // A synthetic class function enters no scopes of its own: its
+        // closures sit directly in the class environment (task 1.12e).
+        let stack = (!self.virtual_fn).then_some(&self.scope_stack[..]);
+        let compiled = compile_fn(self.an, f, stack)?;
         let i = u32::try_from(self.functions.len())
             .map_err(|_| CompileError::TooLarge("nested functions".into()))?;
         self.functions.push(compiled);
@@ -1036,6 +1103,7 @@ impl<'s> Gen<'s> {
             handlers,
             functions: self.functions,
             constructor: false,
+            class_kind: ClassKind::None,
         })
     }
 
@@ -1139,6 +1207,9 @@ impl<'s> Gen<'s> {
 
     /// Where `sym` lives, seen from code in scope `from`.
     fn locate(&mut self, sym: SymbolId, from: ScopeId, span: oxc_span::Span) -> CResult<Loc> {
+        if let Some(loc) = self.inner_class_binding(sym, from, span)? {
+            return Ok(loc);
+        }
         if Some(self.scoping.symbol_scope_id(sym)) == self.an.global {
             let name = self.scoping.symbol_ident(sym).as_str().to_owned();
             let lexical = is_lexical(self.scoping.symbol_flags(sym));
@@ -1159,7 +1230,7 @@ impl<'s> Gen<'s> {
         }
         let mut depth = 0u32;
         let mut s = from;
-        let mut in_this_function = true;
+        let mut in_this_function = !self.virtual_fn;
         loop {
             if s == home {
                 break;
@@ -1198,9 +1269,6 @@ impl<'s> Gen<'s> {
             return Ok(false);
         }
         let flags = self.scoping.symbol_flags(sym);
-        if flags.intersects(SymbolFlags::Class) {
-            return unsupported("class bindings", span);
-        }
         if !is_lexical(flags) && !self.an.param_tdz.borrow().contains(&sym) {
             return Ok(false);
         }
@@ -1295,7 +1363,12 @@ impl<'s> Gen<'s> {
         let own_name = self.own_name == Some(sym)
             || (flags.contains(SymbolFlags::FunctionExpression)
                 && !flags.intersects(SymbolFlags::Variable));
-        let mode = if let Loc::Global { .. } = loc {
+        let mode = if flags.contains(SymbolFlags::Class)
+            && self.is_class_inner_name(sym, self.reference_scope(id))
+        {
+            // A class's own name inside it is immutable.
+            WriteMode::Const
+        } else if let Loc::Global { .. } = loc {
             // The runtime throws for global consts.
             WriteMode::Normal
         } else if flags.contains(SymbolFlags::ConstVariable) {
@@ -1477,6 +1550,7 @@ impl<'s> Gen<'s> {
                 }
             },
             Statement::TryStatement(t) => self.try_statement(t),
+            Statement::ClassDeclaration(c) => self.class_declaration(c),
             Statement::ThrowStatement(t) => {
                 let v = self.expr_any(&t.argument)?;
                 self.asm.throw(v.reg);
@@ -1960,6 +2034,25 @@ impl<'s> Gen<'s> {
             let home = self.scoping.symbol_scope_id(sym);
             let loc = self.locate(sym, home, id.span)?;
             match (&decl.init, loc) {
+                // NamedEvaluation (`let f = function () {}`, `const C =
+                // class {}`): named after the binding (task 1.12e).
+                (Some(init), loc) if class::is_anonymous_function(init) => {
+                    let t = self.temp()?;
+                    self.property_value(init, Some(id.name.as_str()), false, t)?;
+                    match loc {
+                        Loc::Reg(r) => self.asm.mov(r, t),
+                        Loc::Env(slot) => self.asm.store_env(slot, t),
+                        Loc::Global {
+                            name,
+                            lexical: true,
+                        } => self.asm.init_global(name, t),
+                        Loc::Global { name, .. } if self.strict() => {
+                            self.asm.store_name_strict(name, t)
+                        }
+                        Loc::Global { name, .. } => self.asm.store_name(name, t),
+                    }
+                    self.free(t);
+                }
                 (Some(init), Loc::Reg(r)) => self.assign_local(r, sym, init)?,
                 (Some(init), Loc::Env(slot)) => {
                     let t = self.temp()?;
@@ -2190,6 +2283,9 @@ impl<'s> Gen<'s> {
                 }
                 if self.strict_this {
                     self.asm.load_this(dst);
+                    if self.this_needs_check() {
+                        self.asm.check_initialized(dst);
+                    }
                 } else {
                     self.asm.load_this_sloppy(dst);
                 }
@@ -2204,6 +2300,10 @@ impl<'s> Gen<'s> {
                 self.asm.load_new_target(dst);
                 Ok(())
             }
+            Expression::CallExpression(c) if matches!(c.callee, Expression::Super(_)) => {
+                self.super_call(c, dst)
+            }
+            Expression::ClassExpression(c) => self.class_to(c, None, dst),
             Expression::CallExpression(c) => {
                 let call = self.call_operands(c)?;
                 if call.spread {
@@ -2221,6 +2321,9 @@ impl<'s> Gen<'s> {
             | Expression::ComputedMemberExpression(_)
             | Expression::PrivateFieldExpression(_) => {
                 let m = e.as_member_expression().expect("a member expression");
+                if matches!(m.object(), Expression::Super(_)) {
+                    return self.super_get(m, dst);
+                }
                 let r = self.prop_ref(m, false)?;
                 self.get_prop(dst, &r)?;
                 self.release_ref(r);
@@ -2241,7 +2344,11 @@ impl<'s> Gen<'s> {
         }
         let callee = self.temp()?;
         let this = self.temp()?;
-        if let Some(m) = c.callee.without_parentheses().as_member_expression() {
+        let callee_member = c.callee.without_parentheses().as_member_expression();
+        if let Some(m) = callee_member.filter(|m| matches!(m.object(), Expression::Super(_))) {
+            // `super.m(...)`: `this` is the running `this` (task 1.12e).
+            self.super_callee(m, callee, this)?;
+        } else if let Some(m) = callee_member {
             // A method call: `this` is the object the method was read from.
             self.check_member(m)?;
             self.expr_to(m.object(), this)?;
@@ -2785,6 +2892,9 @@ impl Gen<'_> {
         m: &MemberExpression<'_>,
         dst: Reg,
     ) -> CResult<()> {
+        if matches!(m.object(), Expression::Super(_)) {
+            return self.super_assign(a, m, dst);
+        }
         let r = self.prop_ref(m, has_side_effects(&a.right))?;
         match a.operator {
             AssignmentOperator::Assign => {
@@ -3007,6 +3117,7 @@ impl Gen<'_> {
                 self.asm.create_closure(v, func);
                 Ok(())
             }
+            Expression::ClassExpression(c) if c.id.is_none() => self.class_to(c, name, v),
             _ => self.expr_to(value, v),
         }
     }
@@ -3158,6 +3269,13 @@ impl<'a> Visit<'a> for UseOrder<'_> {
         }
         walk::walk_variable_declarator(self, it);
     }
+
+    fn visit_class(&mut self, it: &Class<'a>) {
+        if let (true, Some(id)) = (it.is_declaration(), &it.id) {
+            self.decl_end.insert(symbol_of(id), it.span.end);
+        }
+        walk::walk_class(self, it);
+    }
 }
 
 /// A register holding an operand, and whether it is a temporary to free.
@@ -3167,9 +3285,11 @@ struct Operand {
     temp: bool,
 }
 
-/// `let` and `const` (the bindings with a TDZ that this part compiles).
+/// `let`, `const` and classes (the bindings with a TDZ).
 fn is_lexical(flags: SymbolFlags) -> bool {
-    flags.intersects(SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable)
+    flags.intersects(
+        SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable | SymbolFlags::Class,
+    )
 }
 
 fn is_loop(s: &Statement<'_>) -> bool {

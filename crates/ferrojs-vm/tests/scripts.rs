@@ -61,7 +61,8 @@ fn run_scripts(vm: &mut Vm, sources: &[&str]) -> String {
                     Some(
                         ErrorKind::UninitializedBinding
                         | ErrorKind::UnresolvableReference
-                        | ErrorKind::InvalidAssignmentTarget,
+                        | ErrorKind::InvalidAssignmentTarget
+                        | ErrorKind::ThisAlreadyBound,
                     ) => "throw:ReferenceError".into(),
                     Some(
                         ErrorKind::ConstAssignment
@@ -72,7 +73,10 @@ fn run_scripts(vm: &mut Vm, sources: &[&str]) -> String {
                         | ErrorKind::HostResult
                         | ErrorKind::NotAConstructor
                         | ErrorKind::BadInstanceOf
-                        | ErrorKind::NotIterable,
+                        | ErrorKind::NotIterable
+                        | ErrorKind::ClassConstructorCall
+                        | ErrorKind::BadHeritage
+                        | ErrorKind::DerivedReturn,
                     ) => "throw:TypeError".into(),
                     Some(ErrorKind::GlobalRedeclaration) => "throw:SyntaxError".into(),
                     Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),
@@ -125,6 +129,54 @@ fn default_parameters_match_node() {
 #[test]
 fn properties_match_node() {
     match_node(PROPERTY_CASES);
+}
+
+/// Classes (task 1.12e): only the interpreter runs them (the toy context
+/// has no objects with prototypes).
+const CLASS_CASES: &[&[&str]] = &[
+    &["class A { constructor(x) { this.x = x; } m() { return this.x * 2; } } var result = new A(21).m();"],
+    &["class A {} var result = typeof A;"],
+    &["class A { constructor(a, b) {} } var result = A.length + A.name;"],
+    &["class A {} var result = A.prototype.constructor === A;"],
+    &["class A { static s() { return 's'; } } var result = A.s();"],
+    &["class A { get g() { return 'got'; } set g(v) { this.v = v; } } var a = new A(); a.g = 3; var result = a.g + a.v;"],
+    &["class A {} try { A(); } catch (e) { var result = e.name; }"],
+    &["class A { m() {} } try { new A.prototype.m(); } catch (e) { var result = e.name; }"],
+    &["class A { f = 1; g = this.f + 1; } var a = new A(); var result = a.f + a.g;"],
+    &["class A { static n = 5; static m = A.n + 1; } var result = A.m;"],
+    &["class A { static { this.init = 'yes'; } } var result = A.init;"],
+    &["class A { constructor() { this.k = 'base'; } } class B extends A {} var result = new B().k;"],
+    &["class A { constructor(v) { this.v = v; } } class B extends A { constructor() { super(7); this.w = this.v + 1; } } var result = new B().w;"],
+    &["class A { m() { return 'A'; } } class B extends A { m() { return super.m() + 'B'; } } var result = new B().m();"],
+    &["class A { static m() { return 'sA'; } } class B extends A { static m() { return super.m() + 'B'; } } var result = B.m();"],
+    &["class A {} class B extends A { constructor() { this.x = 1; super(); } } try { new B(); } catch (e) { var result = e.name; }"],
+    &["class A {} class B extends A { constructor() {} } try { new B(); } catch (e) { var result = e.name; }"],
+    &["class A {} class B extends A { constructor() { super(); super(); } } try { new B(); } catch (e) { var result = e.name; }"],
+    &["class A {} class B extends A { constructor() { return 5; } } try { new B(); } catch (e) { var result = e.name; }"],
+    &["class A {} class B extends A { constructor() { return { o: 'obj' }; } } var result = new B().o;"],
+    &["class A { constructor() { return 5; } } var result = typeof new A();"],
+    &["try { class A extends 3 {} } catch (e) { var result = e.name; }"],
+    &["class A extends null {} try { new A(); } catch (e) { var result = e.name; }"],
+    &["class A { a = 'A'; } class B extends A { b = this.a + 'B'; } var result = new B().b;"],
+    &["var n = 0; class A { [++n] = n; static [++n] = n; } var result = n + new A()[1] + A[2];"],
+    &["class A { ['x' + 1]() { return 'cm'; } } var result = new A().x1() + A.prototype.x1.name;"],
+    &["var C = class Inner { who() { return Inner; } }; var result = new C().who() === C;"],
+    &["class K { static me() { return K; } } var S = K; K = 0; var result = S.me() === S;"],
+    &["class K { static f() { K = 1; } } try { K.f(); } catch (e) { var result = e.name; }"],
+    &["let L = class { static n = this.name; }; var result = L.n;"],
+    &["class P { set v(x) { this.got = x; } } class Q extends P { put() { super.v = 'set'; return this.got; } } var result = new Q().put();"],
+    &["class P {} class Q extends P { put() { super.w = 3; super.w += 4; return this.w; } } var result = new Q().put();"],
+    &["class E extends Error { constructor(m) { super(m); } } var e = new E('msg'); var result = e.message + (e instanceof E) + (e instanceof Error);"],
+    &["class A { x = 1; } class B extends A {} class C extends B { y = this.x + 1; } var result = new C().y;"],
+    &["function make(v) { return class { f = v; m() { return v; } }; } var C = make('cap'); var result = new C().f + new C().m();"],
+    &["class A { constructor(a = this.k) { this.a = a; } k = 'field-first'; } var result = new A().a;"],
+    &["class A { constructor() { this.t = new.target === A; } } class B extends A {} var result = new A().t + '' + new B().t;"],
+    &["class A { static { let f = () => 2; A.v = f(); } } var result = A.v;"],
+];
+
+#[test]
+fn classes_match_node() {
+    match_node(CLASS_CASES);
 }
 
 fn text(vm: &Vm, v: Value) -> String {

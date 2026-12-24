@@ -994,6 +994,119 @@ define_ops! {
                 Err(Thrown) => Flow::Throw,
             }
         }
+
+    // Classes (task 1.12e, D-105 to D-108).
+
+    /// ClassDefinitionEvaluation's constructor and prototype: `ctor` = a
+    /// class constructor closure of nested function `func`, `proto` = its
+    /// new prototype object. With `heritage` 1, `parent` holds the
+    /// `extends` value (a constructor or `null`; anything else is a
+    /// `TypeError`), else it is ignored.
+    CreateClass(create_class) { ctor: Reg, proto: Reg, func: Func, parent: Reg, heritage: Imm }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let p = cx.reg(parent);
+            match cx.rt_create_class(func, p, heritage.0 != 0) {
+                Ok((c, pr)) => {
+                    cx.set(ctor, c);
+                    cx.set(proto, pr);
+                    Flow::Next
+                }
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// Defines class element `func` under `key` on `obj`, not enumerable:
+    /// a method (`kind & 3` 0), getter (1) or setter (2); `kind & 4` names
+    /// the function after the key (a computed key).
+    DefineMethod(define_method) { obj: Reg, key: Reg, func: Reg, kind: Imm }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (o, k, f) = (cx.reg(obj), cx.reg(key), cx.reg(func));
+            match cx.rt_define_method(o, k, f, kind.0) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// `dst = ` \[\[GetPrototypeOf\]\] of object `src` (the super
+    /// constructor of the running class constructor).
+    GetPrototypeOf(get_prototype_of) { dst: Reg, src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let v = cx.reg(src);
+            let c = cx.rt_get_prototype_of(v);
+            cx.complete(dst, c)
+        }
+
+    /// `dst = super[key]` in a method with home object `home`, receiver
+    /// `this`.
+    GetSuper(get_super) { dst: Reg, home: Reg, key: Reg, this: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (h, k, t) = (cx.reg(home), cx.reg(key), cx.reg(this));
+            match cx.rt_get_super(h, k, t) {
+                Ok(v) => {
+                    cx.set(dst, v);
+                    Flow::Next
+                }
+                Err(d) => d.flow(),
+            }
+        }
+
+    /// `super[key] = src` in a method with home object `home`, receiver
+    /// `this` (strict: a refusal throws).
+    SetSuper(set_super) { home: Reg, key: Reg, src: Reg, this: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (h, k, v, t) = (cx.reg(home), cx.reg(key), cx.reg(src), cx.reg(this));
+            match cx.rt_set_super(h, k, v, t) {
+                Ok(()) => Flow::Next,
+                Err(d) => d.flow(),
+            }
+        }
+
+    /// `dst = super(args .. args + argc)`: \[\[Construct\]\] of `callee`
+    /// (the super constructor) with the running function's `new.target`;
+    /// the dispatch loop does the call. Like `Construct`, `dst` is a
+    /// temporary only this instruction writes.
+    SuperConstruct(super_construct) { dst: Reg, callee: Reg, args: Reg, argc: Count }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let _ = (dst, callee, args, argc);
+            Flow::Call
+        }
+
+    /// `SuperConstruct` with the running frame's own arguments (a derived
+    /// class's default constructor, `constructor(...args) { super(...args) }`).
+    SuperConstructForward(super_construct_forward) { dst: Reg, callee: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let _ = (dst, callee);
+            Flow::Call
+        }
+
+    /// `dst = ToPropertyKey(src)`: a computed key converted once, to a
+    /// string or symbol, for use later (a class field's key).
+    ToPropertyKey(to_property_key) { dst: Reg, src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let v = cx.reg(src);
+            let c = cx.rt_to_property_key(v);
+            cx.complete(dst, c)
+        }
+
+    /// Binds the running frame's `this` to `src` after `super()`
+    /// (BindThisValue): a `ReferenceError` if it is already bound.
+    BindThis(bind_this) { src: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let v = cx.reg(src);
+            match cx.rt_bind_this(v) {
+                Ok(()) => Flow::Next,
+                Err(Thrown) => Flow::Throw,
+            }
+        }
     $($extra)*
 }
     };
