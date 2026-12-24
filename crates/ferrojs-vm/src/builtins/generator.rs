@@ -27,6 +27,9 @@ pub(crate) struct GeneratorIntrinsics {
     pub(crate) function_prototype: Global<Object>,
     /// %GeneratorPrototype% (%GeneratorFunction.prototype.prototype%).
     pub(crate) prototype: Global<Object>,
+    /// %AsyncFunction.prototype% (§27.7.3, task 1.12g): the prototype of
+    /// async functions.
+    pub(crate) async_function_prototype: Global<Object>,
     /// The `return` and `throw` atoms (`yield*`).
     pub(crate) return_atom: Global<crate::JsString>,
     pub(crate) throw_atom: Global<crate::JsString>,
@@ -132,6 +135,45 @@ pub(crate) fn make_intrinsics(
             }
         })?;
     }
+    // %AsyncFunction% and %AsyncFunction.prototype% (§27.7.1-3, task
+    // 1.12g): the same shape as the generator ones, without a
+    // `prototype` on the prototype.
+    let async_function_prototype = ordinary(s, tables, &intr.function_prototype)?;
+    let async_constructor = new_builtin(
+        s,
+        tables,
+        intr,
+        Builtin::AsyncFunction,
+        "AsyncFunction",
+        1,
+        None,
+    )?;
+    let (acv, afpv) = (
+        value_of(&async_constructor, s),
+        value_of(&async_function_prototype, s),
+    );
+    define_value(s, tables, &async_constructor, "prototype", afpv, Attrs(0))?;
+    define_value(
+        s,
+        tables,
+        &async_function_prototype,
+        "constructor",
+        acv,
+        Attrs::CONFIGURABLE,
+    )?;
+    define_symbol_or_name(
+        s,
+        tables,
+        &async_function_prototype,
+        Key::Symbol(to_string_tag),
+        |n| match crate::string::alloc_str(n, "AsyncFunction") {
+            Ok(t) => {
+                let t = t.bind(n.nogc());
+                Descriptor::data(RootedValue::String(n.root(t)), Attrs::CONFIGURABLE)
+            }
+            Err(_) => Descriptor::default(),
+        },
+    )?;
     let mut atom = |s: &mut Scope<'_>, text: &str| -> Result<Global<crate::JsString>, ()> {
         let a = crate::string::atom(s, tables, text)
             .map_err(|_| ())?
@@ -143,6 +185,7 @@ pub(crate) fn make_intrinsics(
     Ok(GeneratorIntrinsics {
         function_prototype,
         prototype,
+        async_function_prototype,
         return_atom,
         throw_atom,
     })
@@ -154,8 +197,8 @@ pub(super) fn call(it: &mut Interp<'_, '_>, b: Builtin, this: Value, args: &[Val
         Builtin::GeneratorProtoNext => Resume::Next,
         Builtin::GeneratorProtoReturn => Resume::Return,
         Builtin::GeneratorProtoThrow => Resume::Throw,
-        // %GeneratorFunction%: CreateDynamicFunction needs `eval`'s
-        // parser entry points (Phase 2).
+        // %GeneratorFunction% and %AsyncFunction%: CreateDynamicFunction
+        // needs `eval`'s parser entry points (Phase 2).
         _ => return it.fail(),
     };
     // GeneratorValidate step 1 (§27.5.3.2): RequireInternalSlot(generator,

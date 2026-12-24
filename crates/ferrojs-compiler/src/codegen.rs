@@ -82,6 +82,9 @@ pub struct CompiledFunction {
     /// parameter initialization, then `GeneratorStart` returns a
     /// generator object.
     pub generator: bool,
+    /// An async function (task 1.12g, D-100): `AsyncStart` makes its
+    /// promise, which every call returns.
+    pub is_async: bool,
 }
 
 impl CompiledFunction {
@@ -416,12 +419,14 @@ struct FnLike<'b, 'a> {
     constructor: bool,
     /// See [`CompiledFunction::generator`].
     generator: bool,
+    /// See [`CompiledFunction::is_async`].
+    is_async: bool,
 }
 
 impl<'b, 'a> FnLike<'b, 'a> {
     fn function(f: &'b Function<'a>) -> CResult<FnLike<'b, 'a>> {
-        if f.r#async {
-            return unsupported("async functions", f.span);
+        if f.r#async && f.generator {
+            return unsupported("async generators", f.span);
         }
         let Some(body) = &f.body else {
             return unsupported("function without a body", f.span);
@@ -443,16 +448,15 @@ impl<'b, 'a> FnLike<'b, 'a> {
             own_name,
             arrow: false,
             // Generator functions have a `prototype` but no
-            // [[Construct]] (§15.5.3).
-            constructor: !f.generator,
+            // [[Construct]] (§15.5.3); async functions have neither
+            // (§15.8.4).
+            constructor: !f.generator && !f.r#async,
             generator: f.generator,
+            is_async: f.r#async,
         })
     }
 
     fn arrow(f: &'b ArrowFunctionExpression<'a>) -> CResult<FnLike<'b, 'a>> {
-        if f.r#async {
-            return unsupported("async functions", f.span);
-        }
         let body = match &f.body {
             ArrowFunctionBody::FunctionBody(b) => Body::Block(b),
             e => Body::Expr(e.to_expression()),
@@ -467,6 +471,7 @@ impl<'b, 'a> FnLike<'b, 'a> {
             arrow: true,
             constructor: false,
             generator: false,
+            is_async: f.r#async,
         })
     }
 }
@@ -507,9 +512,9 @@ fn compile_fn(
     }
     let mut g = Gen::new(an, f.scope);
     g.own_name = f.own_name;
-    if f.generator {
-        // A generator body is never in tail position (§15.10.2): its
-        // frame must stay to be resumed.
+    if f.generator || f.is_async {
+        // A generator or async body is never in tail position
+        // (§15.10.2): its frame must stay to be resumed.
         g.no_tail += 1;
     }
     // `this` is the frame's `this` in strict non-arrow functions; sloppy
@@ -659,6 +664,23 @@ fn compile_fn(
         }
     }
 
+    // An async function (task 1.12g, D-100) makes its promise first:
+    // from here on, a throw that leaves the function rejects it
+    // (EvaluateAsyncFunctionBody step 3, AsyncBlockStart step 2.e), and
+    // every return resolves it.
+    let async_catch = if f.is_async {
+        let gen = g.temp()?;
+        let promise = g.temp()?;
+        let exception = g.temp()?;
+        g.asm.async_start(gen, promise);
+        g.async_regs = Some((gen, promise));
+        let start = g.asm.new_label();
+        g.asm.bind(start);
+        Some((start, exception))
+    } else {
+        None
+    };
+
     // Entry: the function's environment, captured parameters copied in
     // (the last one wins for repeated names), the TDZ marker in lexical
     // bindings, the function's own name, then hoisted declarations.
@@ -733,12 +755,22 @@ fn compile_fn(
             }
             let r = g.temp()?;
             g.asm.load_undefined(r);
-            g.asm.ret(r);
+            g.emit_ret(r);
             g.free(r);
         }
         Body::Expr(e) => g.return_expression(e)?,
     }
     let _ = fn_scope_pushed;
+    if let Some((start, exception)) = async_catch {
+        // Outermost, so last: a throw out of the parameters or the body
+        // rejects the promise.
+        let (end, handler) = (g.asm.new_label(), g.asm.new_label());
+        g.asm.bind(end);
+        g.handlers.push((start, end, handler, exception));
+        g.asm.bind(handler);
+        let (gen, promise) = g.async_regs.expect("set above");
+        g.asm.async_reject(gen, promise, exception);
+    }
 
     let mut compiled = g.finish(
         f.name.clone(),
@@ -748,6 +780,7 @@ fn compile_fn(
     )?;
     compiled.constructor = f.constructor;
     compiled.generator = f.generator;
+    compiled.is_async = f.is_async;
     Ok(compiled)
 }
 
@@ -910,6 +943,9 @@ struct Gen<'s> {
     /// Generator functions: the register holding the generator object
     /// once `GeneratorStart` has run (task 1.12f).
     generator: Option<Reg>,
+    /// Async functions: the registers of the frame object and the
+    /// promise once `AsyncStart` has run (task 1.12g).
+    async_regs: Option<(Reg, Reg)>,
     /// The (iterator, done) registers of the array patterns whose
     /// elements are being compiled, innermost last: a generator's
     /// `return` resume there closes them (task 1.12f).
@@ -952,6 +988,7 @@ impl<'s> Gen<'s> {
             args_reg: None,
             lexical_this: None,
             generator: None,
+            async_regs: None,
             open_iterators: Vec::new(),
         }
     }
@@ -1212,6 +1249,7 @@ impl<'s> Gen<'s> {
             functions: self.functions,
             constructor: false,
             generator: false,
+            is_async: false,
         })
     }
 
@@ -1804,7 +1842,7 @@ impl<'s> Gen<'s> {
                     if self.finallies.is_empty() {
                         let t = self.temp()?;
                         self.asm.load_undefined(t);
-                        self.asm.ret(t);
+                        self.emit_ret(t);
                         self.free(t);
                     } else {
                         let value = self.finallies.last().expect("checked").value;
@@ -1841,7 +1879,7 @@ impl<'s> Gen<'s> {
         }
         if self.finallies.is_empty() {
             let v = self.expr_any(e)?;
-            self.asm.ret(v.reg);
+            self.emit_ret(v.reg);
             self.release(v);
         } else {
             let value = self.finallies.last().expect("checked").value;
@@ -1888,7 +1926,7 @@ impl<'s> Gen<'s> {
                         self.asm.bind(done);
                     }
                 }
-                self.asm.ret(v);
+                self.emit_ret(v);
                 self.free(v);
                 self.asm.bind(right);
                 self.tail_return(&l.right)
@@ -1902,7 +1940,7 @@ impl<'s> Gen<'s> {
             }
             _ => {
                 let v = self.expr_any(e)?;
-                self.asm.ret(v.reg);
+                self.emit_ret(v.reg);
                 self.release(v);
                 Ok(())
             }
@@ -2091,7 +2129,7 @@ impl<'s> Gen<'s> {
     fn return_value(&mut self, value: Reg) {
         let depth = self.env_depth();
         match self.finallies.last_mut() {
-            None => self.asm.ret(value),
+            None => self.emit_ret(value),
             Some(f) => {
                 debug_assert_eq!(f.value, value);
                 f.returns = true;
@@ -2181,7 +2219,7 @@ impl<'s> Gen<'s> {
                         g.asm.mov(outer, value);
                         g.return_value(outer);
                     }
-                    None => g.asm.ret(value),
+                    None => g.emit_ret(value),
                 }
                 Ok(())
             })?;
@@ -2564,6 +2602,7 @@ impl<'s> Gen<'s> {
             Expression::AssignmentExpression(a) => self.assignment(a, dst),
             Expression::UpdateExpression(u) => self.update(u, Some(dst)),
             Expression::YieldExpression(y) => self.yield_expression(y, dst),
+            Expression::AwaitExpression(a) => self.await_expression(a, dst),
             Expression::FunctionExpression(f) => {
                 let f = FnLike::function(f)?;
                 let func = self.nested(&f)?;
@@ -3700,6 +3739,7 @@ fn visit_identifiers<'a>(e: &Expression<'a>, f: &mut impl FnMut(&IdentifierRefer
                 visit_identifiers(a, f);
             }
         }
+        Expression::AwaitExpression(a) => visit_identifiers(&a.argument, f),
         _ => {}
     }
 }

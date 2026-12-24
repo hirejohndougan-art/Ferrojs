@@ -17,7 +17,7 @@ mod error;
 mod generator;
 pub(crate) mod iterator;
 mod objects;
-mod promise;
+pub(crate) mod promise;
 pub(crate) mod props;
 mod string;
 mod symbol;
@@ -130,9 +130,15 @@ pub(crate) enum Builtin {
     ValueThunk,
     /// Throws its captured value (§27.2.5.3 step 6c.iii).
     Thrower,
+    // Async functions (task 1.12g).
+    AsyncFunction,
+    /// Await Fulfilled Functions (§27.7.5.3 step 3).
+    AwaitFulfilled,
+    /// Await Rejected Functions (§27.7.5.3 step 5).
+    AwaitRejected,
 }
 
-const BUILTINS: [Builtin; 69] = [
+const BUILTINS: [Builtin; 72] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -202,6 +208,9 @@ const BUILTINS: [Builtin; 69] = [
     Builtin::CatchFinally,
     Builtin::ValueThunk,
     Builtin::Thrower,
+    Builtin::AsyncFunction,
+    Builtin::AwaitFulfilled,
+    Builtin::AwaitRejected,
 ];
 
 impl Builtin {
@@ -229,6 +238,7 @@ impl Builtin {
                 | Builtin::Object
                 | Builtin::Symbol
                 | Builtin::GeneratorFunction
+                | Builtin::AsyncFunction
                 | Builtin::Promise
         )
     }
@@ -403,6 +413,7 @@ pub(crate) fn call(
         | Builtin::ArrayProtoKeys
         | Builtin::ArrayProtoValues => iterator::call(it, b, this),
         Builtin::GeneratorFunction
+        | Builtin::AsyncFunction
         | Builtin::GeneratorProtoNext
         | Builtin::GeneratorProtoReturn
         | Builtin::GeneratorProtoThrow => generator::call(it, b, this, args),
@@ -420,7 +431,9 @@ pub(crate) fn call(
         | Builtin::ThenFinally
         | Builtin::CatchFinally
         | Builtin::ValueThunk
-        | Builtin::Thrower => promise::call(it, b, callee, this, args, new_target),
+        | Builtin::Thrower
+        | Builtin::AwaitFulfilled
+        | Builtin::AwaitRejected => promise::call(it, b, callee, this, args, new_target),
         _ if b.error_type().is_some() => {
             let ty = b.error_type().expect("an error constructor");
             error::construct(it, ty, args, new_target)

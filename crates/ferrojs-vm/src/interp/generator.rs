@@ -93,6 +93,13 @@ impl Interp<'_, '_> {
         // "%GeneratorFunction.prototype.prototype%"); the function's
         // `prototype` is a data property, so no code runs.
         let g = self.create_from_constructor_or(callee, fallback, object::GENERATOR, 0)?;
+        self.add_frame_cell(g, START)?;
+        Ok(g)
+    }
+
+    /// Gives new generator object `g` its saved-frame cell, sized for the
+    /// running frame, and state `state`.
+    fn add_frame_cell(&mut self, g: Value, state: u32) -> Result<(), Thrown> {
         let count = 1 + self.saved_slots();
         // The generator stays in a temporary while its cell is made.
         let mark = self.temps_mark();
@@ -108,12 +115,12 @@ impl Interp<'_, '_> {
             let o = cell_of::<Object>(nogc, g, CellKind::Object).expect("just made");
             let word = object::internal_word(nogc, o);
             nogc.write_ref(o, word, Some(e));
-            nogc.write_u32(o, word + 4, START);
+            nogc.write_u32(o, word + 4, state);
             Ok(())
         });
         self.pop_temps(mark);
         match made {
-            Ok(()) => Ok(g),
+            Ok(()) => Ok(()),
             Err(_) => Err(self.out_of_memory()),
         }
     }
@@ -127,7 +134,10 @@ impl Interp<'_, '_> {
         let (gen, value, state) = match insn {
             Instruction::GeneratorStart(o) => (self.reg(o.gen), self.reg(o.gen), START),
             Instruction::Yield(o) => (self.reg(o.gen), self.reg(o.value), YIELD),
-            _ => unreachable!("only GeneratorStart and Yield suspend"),
+            // An async function's frame returns its promise (only its
+            // first part has a caller to see it).
+            Instruction::Await(o) => (self.reg(o.gen), self.reg(o.promise), YIELD),
+            _ => unreachable!("only GeneratorStart, Yield and Await suspend"),
         };
         // Bytecode the compiler didn't make could name anything as the
         // generator: it must be a running (or just made) generator whose
@@ -196,6 +206,32 @@ impl Interp<'_, '_> {
                 }
             };
         }
+        match self.resume_frame(gen, mode, value)? {
+            // It yielded: the iterator result is the answer.
+            (v, true) => Ok(v),
+            // It returned: { value, done: true }.
+            (v, false) => {
+                let mark = self.temps_mark();
+                let r = match self.push_temp(v) {
+                    Ok(_) => builtins::iterator::create_iter_result(self, v, true),
+                    Err(t) => Err(t),
+                };
+                self.pop_temps(mark);
+                r
+            }
+        }
+    }
+
+    /// Resumes suspended (suspended-yield, or suspended-start for `next`)
+    /// generator or async function `gen` with `value` and `mode`: the
+    /// value its frame returned or suspended with, and whether it
+    /// suspended again. A frame that returns or throws completes it.
+    fn resume_frame(
+        &mut self,
+        gen: Value,
+        mode: Resume,
+        value: Value,
+    ) -> Result<(Value, bool), Thrown> {
         let (_, cell) = self.generator_word(gen);
         let e = cell.expect("a suspended generator has a frame");
         let n = ((self.s.nogc().read_u64(e, 0) >> 32) as u32).saturating_sub(1);
@@ -238,9 +274,16 @@ impl Interp<'_, '_> {
         self.set_generator_state(gen, RUNNING);
         let code = self.code();
         let (insn, len) = decode(&code, pc).expect("a saved pc decodes");
-        if let Instruction::Yield(o) = insn {
-            self.set(o.received, value);
-            self.set(o.mode, Value::from_i32(mode as i32));
+        match insn {
+            Instruction::Yield(o) => {
+                self.set(o.received, value);
+                self.set(o.mode, Value::from_i32(mode as i32));
+            }
+            Instruction::Await(o) => {
+                self.set(o.received, value);
+                self.set(o.mode, Value::from_i32(mode as i32));
+            }
+            _ => {}
         }
         self.depth += 1;
         let result = self.run_loop(pc + len);
@@ -249,15 +292,10 @@ impl Interp<'_, '_> {
         self.tmpl = tmpl;
         self.stack.top.set(mark + 1);
         let r = match result {
-            // It yielded: the iterator result is the answer.
-            Ok(v) if self.generator_word(gen).0 == YIELD => Ok(v),
-            // It returned: { value, done: true }.
+            Ok(v) if self.generator_word(gen).0 == YIELD => Ok((v, true)),
             Ok(v) => {
                 self.set_generator_state(gen, DONE);
-                match self.push_temp(v) {
-                    Ok(_) => builtins::iterator::create_iter_result(self, v, true),
-                    Err(t) => Err(t),
-                }
+                Ok((v, false))
             }
             Err(Thrown) => {
                 self.set_generator_state(gen, DONE);
@@ -266,6 +304,76 @@ impl Interp<'_, '_> {
         };
         self.pop_temps(mark);
         r
+    }
+
+    // Async functions (task 1.12g, D-100).
+
+    /// `AsyncStart`: the running async function's frame object (a
+    /// generator object no script code sees, already running) and its
+    /// promise (NewPromiseCapability(%Promise%): a new promise whose
+    /// resolving functions can't be observed).
+    pub(super) fn async_start(&mut self) -> Result<(Value, Value), Thrown> {
+        let proto = self.intrinsics.object_prototype.get(self.s.nogc()).offset();
+        let callee = Value::from_bits_checked(self.slot(CALLEE)).expect("callee");
+        let mark = self.temps_mark();
+        let r = (|| {
+            let promise = builtins::promise::new_intrinsic_promise(self)?;
+            self.push_temp(promise)?;
+            // The frame object's prototype doesn't matter: nothing sees
+            // it. An async function has no `prototype`, so this is
+            // Object.prototype unless script code added one.
+            let g = self.create_from_constructor_or(callee, proto, object::GENERATOR, 0)?;
+            self.push_temp(g)?;
+            self.add_frame_cell(g, RUNNING)?;
+            Ok((g, promise))
+        })();
+        self.pop_temps(mark);
+        r
+    }
+
+    /// The part of Await(`v`) (§27.7.5.3) before the frame is suspended:
+    /// steps 2-9. `gen` and `v` are in the frame's registers.
+    pub(super) fn await_value(&mut self, gen: Value, v: Value) -> Result<(), Thrown> {
+        if self.generator_cell(gen).is_none() || self.generator_word(gen).0 != RUNNING {
+            // Bytecode the compiler didn't make.
+            return self.fail();
+        }
+        let mark = self.temps_mark();
+        let r = builtins::promise::await_then(self, gen, v);
+        self.pop_temps(mark);
+        r
+    }
+
+    /// `AsyncReturn` / `AsyncReject`: settles `promise` with `v` (Call of
+    /// the capability's resolve or reject); `gen` is done.
+    pub(super) fn async_finish(
+        &mut self,
+        gen: Value,
+        promise: Value,
+        v: Value,
+        reject: bool,
+    ) -> Result<(), Thrown> {
+        if self.generator_cell(gen).is_none() || !builtins::promise::is_promise(self, promise) {
+            return self.fail();
+        }
+        self.set_generator_state(gen, DONE);
+        let mark = self.temps_mark();
+        let r = builtins::promise::settle_capability(self, promise, v, reject);
+        self.pop_temps(mark);
+        r
+    }
+
+    /// Await Fulfilled / Await Rejected Functions (§27.7.5.3 steps 3, 5):
+    /// resume async function `gen` (reachable through the caller) with
+    /// `v`, as a normal (`Next`) or throw completion.
+    pub(crate) fn async_resume(&mut self, gen: Value, mode: Resume, v: Value) -> Completion {
+        if self.generator_cell(gen).is_none() || self.generator_word(gen).0 != YIELD {
+            return self.fail();
+        }
+        // The frame settles its promise itself; what it returns (the
+        // promise, at the next await or the end) is dropped.
+        self.resume_frame(gen, mode, v)?;
+        Ok(Value::UNDEFINED)
     }
 
     /// One turn of the `yield*` loop (§15.5.5 step 7) on the record

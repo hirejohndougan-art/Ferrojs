@@ -1004,32 +1004,4 @@ all_ops! {
             cx.set(dst, Value::from_i32(142));
             Flow::Next
         }
-    /// Unused (`padding-ops`).
-    Pad143(pad143) { dst: Reg }
-        flags()
-        handler(cx) {
-            cx.set(dst, Value::from_i32(143));
-            Flow::Next
-        }
-    /// Unused (`padding-ops`).
-    Pad144(pad144) { dst: Reg }
-        flags()
-        handler(cx) {
-            cx.set(dst, Value::from_i32(144));
-            Flow::Next
-        }
-    /// Unused (`padding-ops`).
-    Pad145(pad145) { dst: Reg }
-        flags()
-        handler(cx) {
-            cx.set(dst, Value::from_i32(145));
-            Flow::Next
-        }
-    /// Unused (`padding-ops`).
-    Pad146(pad146) { dst: Reg }
-        flags()
-        handler(cx) {
-            cx.set(dst, Value::from_i32(146));
-            Flow::Next
-        }
 }

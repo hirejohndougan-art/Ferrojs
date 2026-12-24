@@ -719,6 +719,21 @@ impl OpCtx for ToyCtx {
     ) -> Result<(Value, i32), Thrown> {
         self.fail()
     }
+    fn rt_async_start(&mut self) -> Result<(Value, Value), Thrown> {
+        self.fail()
+    }
+    fn rt_await(&mut self, _gen: Value, _v: Value) -> Result<(), Thrown> {
+        self.fail()
+    }
+    fn rt_async_finish(
+        &mut self,
+        _gen: Value,
+        _promise: Value,
+        _v: Value,
+        _reject: bool,
+    ) -> Result<(), Thrown> {
+        self.fail()
+    }
     fn rt_new_object(&mut self) -> Completion {
         let i = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
         if i >= OBJECT_BIT {

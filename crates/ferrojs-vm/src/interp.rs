@@ -217,6 +217,8 @@ pub struct Template {
     pub constructor: bool,
     /// Whether closures are generator functions (task 1.12f).
     pub generator: bool,
+    /// Whether closures are async functions (task 1.12g).
+    pub is_async: bool,
     /// The closures' `name` property: an atom.
     name_atom: Value,
     /// Template index of each nested function (`Func` operands).
@@ -664,6 +666,7 @@ fn load_tree(
         length: f.length,
         constructor: f.constructor,
         generator: f.generator,
+        is_async: f.is_async,
         name_atom,
         functions: Vec::new(),
         feedback: vec![Feedback::NONE; f.ics as usize],
@@ -829,11 +832,19 @@ fn new_function(
     // %GeneratorFunction.prototype%, and its `prototype` a fresh object
     // inheriting %GeneratorPrototype% with no `constructor`.
     let generators = intr.generators.as_ref().filter(|_| tmpl.generator);
+    // An async function's prototype is %AsyncFunction.prototype%
+    // (§15.8.4, task 1.12g); it has no `prototype` of its own.
+    let async_proto = intr
+        .generators
+        .as_ref()
+        .filter(|_| tmpl.is_async)
+        .map(|g| &g.async_function_prototype);
     s.scope(|n| {
         let oom = |_| ();
-        let proto = match generators {
-            Some(g) => n.root(g.function_prototype.get(n.nogc())),
-            None => n.root(intr.function_prototype.get(n.nogc())),
+        let proto = match (generators, async_proto) {
+            (Some(g), _) => n.root(g.function_prototype.get(n.nogc())),
+            (None, Some(a)) => n.root(a.get(n.nogc())),
+            (None, None) => n.root(intr.function_prototype.get(n.nogc())),
         };
         let f = object::new_function_object(n, tables, proto, FUNCTION_INLINE, object::CLOSURE)
             .map_err(oom)?
@@ -2892,6 +2903,21 @@ impl OpCtx for Interp<'_, '_> {
         mode: i32,
     ) -> Result<(Value, i32), Thrown> {
         self.yield_star_step(iter, next, received, mode)
+    }
+    fn rt_async_start(&mut self) -> Result<(Value, Value), Thrown> {
+        self.async_start()
+    }
+    fn rt_await(&mut self, gen: Value, v: Value) -> Result<(), Thrown> {
+        self.await_value(gen, v)
+    }
+    fn rt_async_finish(
+        &mut self,
+        gen: Value,
+        promise: Value,
+        v: Value,
+        reject: bool,
+    ) -> Result<(), Thrown> {
+        self.async_finish(gen, promise, v, reject)
     }
     fn rt_new_object(&mut self) -> Completion {
         let tables = &mut *self.tables;

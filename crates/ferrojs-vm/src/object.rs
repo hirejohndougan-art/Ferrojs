@@ -254,6 +254,9 @@ pub mod tag {
     pub const REACTION_JOB: u32 = 8;
     /// A PromiseResolveThenableJob.
     pub const THENABLE_JOB: u32 = 9;
+    /// An Await Fulfilled or Await Rejected function: the async
+    /// function's frame object (task 1.12g).
+    pub const AWAIT: u32 = 10;
 }
 
 /// Out-of-line slots start with this capacity.
