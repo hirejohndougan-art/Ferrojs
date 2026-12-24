@@ -8,6 +8,7 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 | `value_bits` | Any 64 bits through `Value::from_bits_checked`: accepted bits decode and re-encode to the same bits |
 | `bytecode_verify` | Any bytes through the bytecode verifier: no panics; accepted code disassembles, re-encodes to the same instructions, and runs on the toy context without panicking |
 | `value_roundtrip` | Every constructor's output is accepted by the checked decoder and decodes to what went in; `Value::number` keeps value, sign of zero and the right int32/double form |
+| `gc_stress` | Generated allocation-heavy scripts (objects, ropes, closures, getters, thrown values) print the same and end the same way with and without GC stress on a small heap; the generator must only make scripts FerroJS runs |
 
 ## Running
 
