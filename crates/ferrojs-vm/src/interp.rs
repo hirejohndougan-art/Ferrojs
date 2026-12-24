@@ -136,6 +136,9 @@ pub const ENV_PARENT: u32 = 8;
 /// Offset of an environment's first slot.
 pub const ENV_SLOTS: u32 = 16;
 
+mod generator;
+pub(crate) use generator::Resume;
+
 /// Cell type markers.
 pub struct EnvCell;
 pub struct StackAnchor;
@@ -212,6 +215,8 @@ pub struct Template {
     pub length: u32,
     /// Whether closures are constructors with a `prototype` object.
     pub constructor: bool,
+    /// Whether closures are generator functions (task 1.12f).
+    pub generator: bool,
     /// The closures' `name` property: an atom.
     name_atom: Value,
     /// Template index of each nested function (`Func` operands).
@@ -262,6 +267,9 @@ pub(crate) struct Intrinsics {
     /// %ArrayIteratorPrototype% and the array iterator functions (task
     /// 1.12c).
     pub(crate) iterators: Option<builtins::IteratorIntrinsics>,
+    /// %GeneratorFunction.prototype% and %GeneratorPrototype% (task
+    /// 1.12f).
+    pub(crate) generators: Option<builtins::GeneratorIntrinsics>,
 }
 
 /// One error type's intrinsics: `%NativeError%` and
@@ -614,6 +622,7 @@ fn load_tree(
         params: f.params,
         length: f.length,
         constructor: f.constructor,
+        generator: f.generator,
         name_atom,
         functions: Vec::new(),
         feedback: vec![Feedback::NONE; f.ics as usize],
@@ -739,6 +748,7 @@ fn make_intrinsics(
         callee,
         symbols: None,
         iterators: None,
+        generators: None,
     };
     builtins::make_intrinsics(s, tables, &mut intrinsics)?;
     // Only once everything exists: a failed attempt leaves no dead entry.
@@ -773,9 +783,16 @@ fn new_function(
 ) -> Result<Value, ()> {
     let tmpl = &templates[t as usize];
     let (length, name_atom, constructor) = (tmpl.length, tmpl.name_atom, tmpl.constructor);
+    // A generator function (task 1.12f, §15.5.3): its prototype is
+    // %GeneratorFunction.prototype%, and its `prototype` a fresh object
+    // inheriting %GeneratorPrototype% with no `constructor`.
+    let generators = intr.generators.as_ref().filter(|_| tmpl.generator);
     s.scope(|n| {
         let oom = |_| ();
-        let proto = n.root(intr.function_prototype.get(n.nogc()));
+        let proto = match generators {
+            Some(g) => n.root(g.function_prototype.get(n.nogc())),
+            None => n.root(intr.function_prototype.get(n.nogc())),
+        };
         let f = object::new_function_object(n, tables, proto, FUNCTION_INLINE, object::CLOSURE)
             .map_err(oom)?
             .bind(n.nogc());
@@ -791,7 +808,17 @@ fn new_function(
         let key = n.root(intr.name.get(n.nogc()));
         let name = rooted(n, name_atom).ok_or(())?;
         define_fixed(n, f, key, name)?;
-        if constructor {
+        if let Some(g) = generators {
+            let gp = n.root(g.prototype.get(n.nogc()));
+            let p = object::new_object(n, tables, Some(gp), object::DEFAULT_INLINE)
+                .map_err(oom)?
+                .bind(n.nogc());
+            let p = n.root(p);
+            let key = n.root(intr.prototype.get(n.nogc()));
+            if object::define(n, f, key, RootedValue::Object(p), Attrs::WRITABLE) != Ok(true) {
+                return Err(());
+            }
+        } else if constructor {
             // MakeConstructor: a fresh prototype object whose
             // `constructor` is the function.
             let op = n.root(intr.object_prototype.get(n.nogc()));
@@ -1726,16 +1753,17 @@ impl Interp<'_, '_> {
             Ok(()) => {}
             Err(Thrown) => return self.uncaught(),
         }
-        match self.run_loop() {
+        match self.run_loop(0) {
             Ok(v) => Outcome::Returned(v),
             Err(Thrown) => self.uncaught(),
         }
     }
 
-    /// Runs the current frame, an entry frame (no caller), until it
-    /// returns (`Ok`) or throws out of it (`Err`, the exception pending).
-    fn run_loop(&mut self) -> Completion {
-        let mut pc = 0usize;
+    /// Runs the current frame, an entry frame (no caller), from `pc`
+    /// until it returns (`Ok`) or throws out of it (`Err`, the exception
+    /// pending). A generator that suspends returns from its frame.
+    fn run_loop(&mut self, start: usize) -> Completion {
+        let mut pc = start;
         // The running function's code; replaced whenever the frame changes.
         let mut code = self.code();
         loop {
@@ -1780,6 +1808,13 @@ impl Interp<'_, '_> {
                         Err(Thrown) => Flow::Throw,
                     }
                 }
+                // A generator suspends (task 1.12f, D-097): its frame is
+                // saved and it returns the generator or the iterator
+                // result.
+                Flow::Suspend => match self.suspend(&code, pc, len) {
+                    Ok(v) => Flow::Return(v),
+                    Err(Thrown) => Flow::Throw,
+                },
                 flow => flow,
             };
             match flow {
@@ -1816,7 +1851,7 @@ impl Interp<'_, '_> {
                     }
                     None => return Err(Thrown),
                 },
-                Flow::Call | Flow::Accessor => unreachable!("handled above"),
+                Flow::Call | Flow::Accessor | Flow::Suspend => unreachable!("handled above"),
             }
         }
     }
@@ -1878,7 +1913,7 @@ impl Interp<'_, '_> {
                 if construct {
                     self.stack.put(self.fp + NEW_TARGET, callee.to_bits());
                 }
-                self.run_loop()
+                self.run_loop(0)
             }
             Err(Thrown) => Err(Thrown),
         };
@@ -2070,6 +2105,20 @@ impl Interp<'_, '_> {
     /// object, else `Object.prototype`. A closure's `prototype` is a
     /// non-configurable data property, so no getter can run here.
     fn create_from_constructor(&mut self, f: Value) -> Completion {
+        let fallback = self.intrinsics.object_prototype.get(self.s.nogc()).offset();
+        self.create_from_constructor_or(f, fallback, 0, 0)
+    }
+
+    /// OrdinaryCreateFromConstructor(`f`, the object at `fallback`), with
+    /// `inline` inline slots, made by [`object::new_function_object`]
+    /// with `class` if that isn't 0.
+    fn create_from_constructor_or(
+        &mut self,
+        f: Value,
+        fallback: u32,
+        class: u64,
+        inline: u32,
+    ) -> Completion {
         let nogc = self.s.nogc();
         let o = cell_of::<Object>(nogc, f, CellKind::Object).expect("a closure");
         let key = self.intrinsics.prototype.get(nogc);
@@ -2079,13 +2128,18 @@ impl Interp<'_, '_> {
             }
             _ => None,
         };
-        let proto = proto.unwrap_or_else(|| self.intrinsics.object_prototype.get(nogc).offset());
+        let proto = proto.unwrap_or(fallback);
         let tables = &mut *self.tables;
         let made = self.s.scope(|n| {
             let p = n.nogc().handle::<Object>(proto).expect("a live prototype");
             let p = n.root(p);
-            object::new_object(n, tables, Some(p), object::DEFAULT_INLINE)
-                .map(|o| o.bind(n.nogc()).offset())
+            if class == 0 {
+                object::new_object(n, tables, Some(p), object::DEFAULT_INLINE)
+                    .map(|o| o.bind(n.nogc()).offset())
+            } else {
+                object::new_function_object(n, tables, p, inline, class)
+                    .map(|o| o.bind(n.nogc()).offset())
+            }
         });
         match made {
             Ok(o) => Ok(Value::object(HeapRef(o))),
@@ -2693,6 +2747,24 @@ impl OpCtx for Interp<'_, '_> {
     }
     fn rt_copy_data_properties(&mut self, src: Value, excluded: Value) -> Completion {
         self.copy_data_properties(src, excluded)
+    }
+    fn rt_generator_start(&mut self) -> Completion {
+        self.generator_start()
+    }
+    fn rt_create_iter_result(&mut self, v: Value) -> Completion {
+        let mark = self.temps_mark();
+        let r = builtins::iterator::create_iter_result(self, v, false);
+        self.pop_temps(mark);
+        r
+    }
+    fn rt_yield_star_step(
+        &mut self,
+        iter: Value,
+        next: Value,
+        received: Value,
+        mode: i32,
+    ) -> Result<(Value, i32), Thrown> {
+        self.yield_star_step(iter, next, received, mode)
     }
     fn rt_new_object(&mut self) -> Completion {
         let tables = &mut *self.tables;

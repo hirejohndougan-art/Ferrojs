@@ -1192,6 +1192,64 @@ define_ops! {
             let c = cx.rt_copy_data_properties(v, x);
             cx.complete(dst, c)
         }
+
+    // Generators (task 1.12f, D-097).
+
+    /// The end of a generator function's FunctionDeclarationInstantiation
+    /// (EvaluateGeneratorBody steps 2-4): `gen = ` a new generator object
+    /// (its prototype from the function's `prototype`), the frame is
+    /// saved into it and the generator object returned. The first `next`
+    /// resumes after this instruction.
+    GeneratorStart(generator_start) { gen: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            match cx.rt_generator_start() {
+                Ok(g) => {
+                    cx.set(gen, g);
+                    Flow::Suspend
+                }
+                Err(Thrown) => Flow::Throw,
+            }
+        }
+
+    /// GeneratorYield: suspends generator `gen` (this frame's), whose
+    /// `next`, `return` or `throw` call returns `value` (an iterator
+    /// result object) as it is. When resumed, `received` holds the value
+    /// passed in and `mode` how: 0 `next`, 1 `return`, 2 `throw`.
+    Yield(yield_) { gen: Reg, value: Reg, received: Reg, mode: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let _ = (gen, value, received, mode);
+            Flow::Suspend
+        }
+
+    /// `dst = ` CreateIterResultObject(`value`, false).
+    CreateIterResult(create_iter_result) { dst: Reg, value: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let v = cx.reg(value);
+            let c = cx.rt_create_iter_result(v);
+            cx.complete(dst, c)
+        }
+
+    /// One turn of the `yield*` loop on the record (`iter`, `next`) with
+    /// `received` and resume mode `mode` (0 `next`, 1 `return`, 2
+    /// `throw`): `dst` gets the inner result to yield (`mode` 0), the
+    /// expression's value (`mode` 1) or the value to return (`mode` 2).
+    YieldStarStep(yield_star_step) { dst: Reg, mode: Reg, iter: Reg, next: Reg, received: Reg }
+        flags(may_throw, may_gc)
+        handler(cx) {
+            let (i, n, r) = (cx.reg(iter), cx.reg(next), cx.reg(received));
+            let m = cx.reg(mode).as_int32().unwrap_or(0);
+            match cx.rt_yield_star_step(i, n, r, m) {
+                Ok((v, out)) => {
+                    cx.set(dst, v);
+                    cx.set(mode, Value::from_i32(out));
+                    Flow::Next
+                }
+                Err(Thrown) => Flow::Throw,
+            }
+        }
     $($extra)*
 }
     };

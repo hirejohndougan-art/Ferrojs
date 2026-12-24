@@ -50,6 +50,8 @@ mod destructure;
 use crate::{parse, Allocator, Goal, Parsed, SyntaxError};
 use destructure::{bound_identifiers, BindKind};
 
+mod generator;
+
 /// One compiled function: its bytecode and what the frame and the
 /// verifier need to know about it (the future `FunctionTemplate`).
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +78,10 @@ pub struct CompiledFunction {
     /// get a `prototype` object: ordinary `function` declarations and
     /// expressions, not arrows or methods (ECMA-262 §10.2.5, D-057).
     pub constructor: bool,
+    /// A generator function (task 1.12f, D-097): calling it runs the
+    /// parameter initialization, then `GeneratorStart` returns a
+    /// generator object.
+    pub generator: bool,
 }
 
 impl CompiledFunction {
@@ -408,12 +414,14 @@ struct FnLike<'b, 'a> {
     arrow: bool,
     /// See [`CompiledFunction::constructor`].
     constructor: bool,
+    /// See [`CompiledFunction::generator`].
+    generator: bool,
 }
 
 impl<'b, 'a> FnLike<'b, 'a> {
     fn function(f: &'b Function<'a>) -> CResult<FnLike<'b, 'a>> {
-        if f.generator || f.r#async {
-            return unsupported("generator and async functions", f.span);
+        if f.r#async {
+            return unsupported("async functions", f.span);
         }
         let Some(body) = &f.body else {
             return unsupported("function without a body", f.span);
@@ -434,7 +442,10 @@ impl<'b, 'a> FnLike<'b, 'a> {
             scope: f.scope_id.get().expect("semantic analysis ran"),
             own_name,
             arrow: false,
-            constructor: true,
+            // Generator functions have a `prototype` but no
+            // [[Construct]] (§15.5.3).
+            constructor: !f.generator,
+            generator: f.generator,
         })
     }
 
@@ -455,6 +466,7 @@ impl<'b, 'a> FnLike<'b, 'a> {
             own_name: None,
             arrow: true,
             constructor: false,
+            generator: false,
         })
     }
 }
@@ -495,6 +507,11 @@ fn compile_fn(
     }
     let mut g = Gen::new(an, f.scope);
     g.own_name = f.own_name;
+    if f.generator {
+        // A generator body is never in tail position (§15.10.2): its
+        // frame must stay to be resumed.
+        g.no_tail += 1;
+    }
     // `this` is the frame's `this` in strict non-arrow functions; sloppy
     // ones bind it with LoadThisSloppy (task 1.10b). Arrows take their
     // enclosing function's: later.
@@ -702,6 +719,15 @@ fn compile_fn(
         Body::Block(body) => {
             g.enter_lexical(body.statements.iter());
             g.hoist_functions(&body.statements)?;
+            if f.generator {
+                // EvaluateGeneratorBody (§15.5.2): after
+                // FunctionDeclarationInstantiation, make the generator
+                // object and return it; the body runs on the first `next`.
+                // Its register stays claimed for the whole function.
+                let gen = g.temp()?;
+                g.generator = Some(gen);
+                g.asm.generator_start(gen);
+            }
             for stmt in &body.statements {
                 g.statement(stmt)?;
             }
@@ -721,6 +747,7 @@ fn compile_fn(
         scoping.scope_flags(f.scope).is_strict_mode(),
     )?;
     compiled.constructor = f.constructor;
+    compiled.generator = f.generator;
     Ok(compiled)
 }
 
@@ -880,6 +907,9 @@ struct Gen<'s> {
     /// Arrows: the non-arrow function whose `this` they use (`None` at
     /// the top level: the global object).
     lexical_this: Option<ScopeId>,
+    /// Generator functions: the register holding the generator object
+    /// once `GeneratorStart` has run (task 1.12f).
+    generator: Option<Reg>,
 }
 
 const MAX_OPERAND: u32 = i32::MAX as u32;
@@ -917,6 +947,7 @@ impl<'s> Gen<'s> {
             uses_envs,
             args_reg: None,
             lexical_this: None,
+            generator: None,
         }
     }
 
@@ -1175,6 +1206,7 @@ impl<'s> Gen<'s> {
             handlers,
             functions: self.functions,
             constructor: false,
+            generator: false,
         })
     }
 
@@ -2526,6 +2558,7 @@ impl<'s> Gen<'s> {
             }
             Expression::AssignmentExpression(a) => self.assignment(a, dst),
             Expression::UpdateExpression(u) => self.update(u, Some(dst)),
+            Expression::YieldExpression(y) => self.yield_expression(y, dst),
             Expression::FunctionExpression(f) => {
                 let f = FnLike::function(f)?;
                 let func = self.nested(&f)?;
@@ -3365,7 +3398,7 @@ impl Gen<'_> {
                 if let Some(name) = name {
                     f.name = name.to_owned();
                 }
-                f.constructor = !method;
+                f.constructor = !method && !f.generator;
                 let func = self.nested(&f)?;
                 self.asm.create_closure(v, func);
                 Ok(())
@@ -3655,6 +3688,11 @@ fn visit_identifiers<'a>(e: &Expression<'a>, f: &mut impl FnMut(&IdentifierRefer
         Expression::UpdateExpression(u) => {
             if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &u.argument {
                 f(id);
+            }
+        }
+        Expression::YieldExpression(y) => {
+            if let Some(a) = &y.argument {
+                visit_identifiers(a, f);
             }
         }
         _ => {}

@@ -38,6 +38,13 @@ pub enum Flow {
     /// ([`accessor_dst`]); a setter's is dropped. Either way execution
     /// continues after the instruction, and a throw unwinds from it.
     Accessor,
+    /// A generator suspends (task 1.12f, D-097): `GeneratorStart` or
+    /// `Yield`. The dispatch loop reads the instruction's operands again,
+    /// saves the frame into the generator object and returns from the
+    /// frame (the generator object for `GeneratorStart`, the yielded
+    /// result object for `Yield`). Resuming continues after the
+    /// instruction. Like [`Flow::Call`] it carries no data.
+    Suspend,
 }
 
 /// Where the result of an accessor call made for `insn` goes: the `dst`
@@ -477,6 +484,26 @@ pub trait OpCtx {
     /// CopyDataProperties onto a new object: `src`'s own enumerable
     /// properties except the keys in array `excluded`.
     fn rt_copy_data_properties(&mut self, src: Value, excluded: Value) -> Completion;
+
+    // Generators (task 1.12f, D-097).
+
+    /// A new generator object for the running generator function, with
+    /// room to save its frame (see `GeneratorStart`).
+    fn rt_generator_start(&mut self) -> Completion;
+    /// CreateIterResultObject(`v`, false).
+    fn rt_create_iter_result(&mut self, v: Value) -> Completion;
+    /// One turn of the `yield*` loop (ECMA-262 §15.5.5) on the record
+    /// (`iter`, `next`) with the value `received` and how the generator
+    /// was resumed (`mode`: 0 `next`, 1 `return`, 2 `throw`): the inner
+    /// result to yield as it is (0), the `yield*` expression's value (1),
+    /// or the value to return from the generator (2).
+    fn rt_yield_star_step(
+        &mut self,
+        iter: Value,
+        next: Value,
+        received: Value,
+        mode: i32,
+    ) -> Result<(Value, i32), Thrown>;
 
     /// Stores a completion's value in `dst`, or reports the throw.
     #[inline]

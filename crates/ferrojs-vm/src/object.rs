@@ -15,7 +15,8 @@
 //! closure ([`CLOSURE`]), bit 10 a host function ([`HOST`]), bit 11 an
 //! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c), bit 12 a
 //! mapped arguments object ([`ARGS_MAP`], task 1.12d), bit 13 an array
-//! iterator ([`ARRAY_ITER`], task 1.12c; its kind in bits 14-15).
+//! iterator ([`ARRAY_ITER`], task 1.12c; its kind in bits 14-15), bit 14
+//! alone a generator object ([`GENERATOR`], task 1.12f).
 //! Functions are
 //! ordinary objects with one extra 8-byte internal word after the inline
 //! slots (task 1.10a, D-057): a closure's holds its template index (low
@@ -25,7 +26,9 @@
 //! the parameter map, an elements cell (`crate::arguments`). So does an
 //! array iterator: the low half refers to the iterated object (traced; 0
 //! once the iterator is done), the high half is the next index
-//! (`crate::builtins::iterator`).
+//! (`crate::builtins::iterator`). A generator object's low half refers to
+//! the environment cell holding its saved frame (traced), the high half
+//! is its state.
 //!
 //! A property's slot index comes from the shape; slots below N are
 //! inline, the rest live in the out-of-line `Slots` cell (header: kind |
@@ -194,8 +197,20 @@ pub const ARRAY_ITER: u64 = 1 << 13;
 pub const ITER_KIND_MASK: u64 = 3 << ITER_KIND_SHIFT;
 /// Where an array iterator's kind starts in the header.
 pub const ITER_KIND_SHIFT: u32 = 14;
+/// Header flag of a generator object (task 1.12f, D-097): bit 14
+/// without [`ARRAY_ITER`] (with it, bit 14 is part of an array
+/// iterator's kind). Its internal word's low half is the environment
+/// cell its frame is saved in (traced, 0 once the generator is done),
+/// the high half its state (`crate::interp::generator`).
+pub const GENERATOR: u64 = 1 << 14;
 /// The header flags of objects with an internal word.
-pub const HAS_INTERNAL_WORD: u64 = CLOSURE | HOST | ARGS_MAP | ARRAY_ITER;
+pub const HAS_INTERNAL_WORD: u64 = CLOSURE | HOST | ARGS_MAP | ARRAY_ITER | GENERATOR;
+
+/// Whether an object header is a generator object's.
+#[inline]
+pub fn is_generator_header(header: u64) -> bool {
+    header & (ARRAY_ITER | GENERATOR) == GENERATOR
+}
 
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
@@ -251,6 +266,7 @@ pub fn new_function_object(
         class == CLOSURE
             || class == HOST
             || class == ARGS_MAP
+            || class == GENERATOR
             || (class & !ITER_KIND_MASK == ARRAY_ITER && class & ITER_KIND_MASK != ITER_KIND_MASK)
     );
     let inline = inline.min(MAX_INLINE);

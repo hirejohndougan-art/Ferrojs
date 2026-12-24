@@ -378,14 +378,14 @@ fn to_number(it: &mut Interp<'_, '_>, v: Value) -> Result<f64, Thrown> {
 
 /// The atoms iteration reads on every step.
 #[derive(Clone, Copy)]
-enum Cached {
+pub(crate) enum Cached {
     Next,
     Done,
     Value,
 }
 
 /// The cached atom `c`, as a key's offset.
-fn cached_atom(it: &Interp<'_, '_>, c: Cached) -> u32 {
+pub(crate) fn cached_atom(it: &Interp<'_, '_>, c: Cached) -> u32 {
     let iters = it
         .intrinsics
         .iterators
@@ -401,7 +401,11 @@ fn cached_atom(it: &Interp<'_, '_>, c: Cached) -> u32 {
 
 /// CreateIterResultObject(`value`, `done`) (§7.4.14). `value` must be
 /// reachable.
-fn create_iter_result(it: &mut Interp<'_, '_>, value: Value, done: bool) -> Completion {
+pub(crate) fn create_iter_result(
+    it: &mut Interp<'_, '_>,
+    value: Value,
+    done: bool,
+) -> Completion {
     let proto = Value::object(HeapRef(
         it.intrinsics.object_prototype.get(it.s.nogc()).offset(),
     ));

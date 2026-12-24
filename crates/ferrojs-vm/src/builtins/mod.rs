@@ -14,13 +14,15 @@
 
 mod destructure;
 mod error;
+mod generator;
 pub(crate) mod iterator;
 mod objects;
-mod props;
+pub(crate) mod props;
 mod string;
 mod symbol;
 mod unfinished;
 
+pub(crate) use generator::GeneratorIntrinsics;
 pub(crate) use iterator::IteratorIntrinsics;
 pub(crate) use symbol::{SymbolIntrinsics, WellKnown};
 pub(crate) use unfinished::{
@@ -97,9 +99,14 @@ pub(crate) enum Builtin {
     ArrayProtoEntries,
     ArrayProtoKeys,
     ArrayProtoValues,
+    // Generators (task 1.12f).
+    GeneratorFunction,
+    GeneratorProtoNext,
+    GeneratorProtoReturn,
+    GeneratorProtoThrow,
 }
 
-const BUILTINS: [Builtin; 50] = [
+const BUILTINS: [Builtin; 54] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -150,6 +157,10 @@ const BUILTINS: [Builtin; 50] = [
     Builtin::ArrayProtoEntries,
     Builtin::ArrayProtoKeys,
     Builtin::ArrayProtoValues,
+    Builtin::GeneratorFunction,
+    Builtin::GeneratorProtoNext,
+    Builtin::GeneratorProtoReturn,
+    Builtin::GeneratorProtoThrow,
 ];
 
 impl Builtin {
@@ -176,6 +187,7 @@ impl Builtin {
                 | Builtin::String
                 | Builtin::Object
                 | Builtin::Symbol
+                | Builtin::GeneratorFunction
         )
     }
 
@@ -348,6 +360,10 @@ pub(crate) fn call(
         | Builtin::ArrayProtoEntries
         | Builtin::ArrayProtoKeys
         | Builtin::ArrayProtoValues => iterator::call(it, b, this),
+        Builtin::GeneratorFunction
+        | Builtin::GeneratorProtoNext
+        | Builtin::GeneratorProtoReturn
+        | Builtin::GeneratorProtoThrow => generator::call(it, b, this, args),
         _ if b.error_type().is_some() => {
             let ty = b.error_type().expect("an error constructor");
             error::construct(it, ty, args, new_target)
@@ -447,6 +463,7 @@ pub(crate) fn make_intrinsics(
     }
     intr.symbols = Some(symbol::make_intrinsics(s, tables, intr)?);
     intr.iterators = Some(iterator::make_intrinsics(s, tables, intr)?);
+    intr.generators = Some(generator::make_intrinsics(s, tables, intr)?);
     for ty in ERROR_TYPES {
         // %Error.prototype% inherits from Object.prototype, the
         // NativeError prototypes from %Error.prototype%; %Error% is a

@@ -185,9 +185,10 @@ impl Trace for Tracer {
                     // The closure's environment (D-057).
                     edges.push(cage.read_u32(cell + end + 4));
                 }
-                if header & (object::ARGS_MAP | object::ARRAY_ITER) != 0 {
+                if header & (object::ARGS_MAP | object::ARRAY_ITER | object::GENERATOR) != 0 {
                     // A mapped arguments object's parameter map (D-095),
-                    // an array iterator's iterated object (D-126).
+                    // an array iterator's iterated object (D-126), a
+                    // generator's saved frame (D-097).
                     edges.push(cage.read_u32(cell + end));
                 }
             }
