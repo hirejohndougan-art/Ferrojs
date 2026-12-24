@@ -91,6 +91,7 @@ again). Small cells of one size class share 256 KiB chunks (D-022); a
 chunk still holding one live cell can't serve another class, and a 2 MiB
 heap has only a handful of chunks. From 9 chunks (2.25 MiB) up it didn't
 happen. Harmless at default heap sizes; worth knowing if small embedded
-heaps matter. Also seen: `s < "b"` with `s` a 2^28-unit rope takes about
-50 ms per comparison (copies the rope), which `hold/side-string-compare`
-may already address.
+heaps matter. Also seen: doubling a string to 2^28 units with an `s < "b"` each step
+took 1.3 s in total against microseconds without the comparison, so
+relational comparison seems to walk the whole rope;
+`hold/side-string-compare` may already address it (not checked here).
