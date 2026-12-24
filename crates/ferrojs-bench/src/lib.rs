@@ -7,5 +7,6 @@
 //! scaling workloads grow linearly ([`scaling`]).
 
 pub mod baseline;
+pub mod control;
 pub mod inputs;
 pub mod scaling;
