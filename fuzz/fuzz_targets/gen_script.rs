@@ -675,7 +675,9 @@ fuzz_target!(|data: &[u8]| {
         }
         return;
     }
-    let small = run(&source, 8, false);
+    // 16 chunks: engine setup no longer fits in 8 since the Phase 1
+    // built-ins (D-072, D-121).
+    let small = run(&source, 16, false);
     let stress = run(&source, 32, true);
     if dump {
         eprintln!("---\n{source}=> {big:?}\n   small {small:?}\n   stress {stress:?}");

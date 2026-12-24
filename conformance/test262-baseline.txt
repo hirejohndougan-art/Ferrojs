@@ -22527,6 +22527,8 @@ language/expressions/logical-assignment/lgcl-and-assignment-operator-lhs-before-
 language/expressions/logical-assignment/lgcl-and-assignment-operator-lhs-before-rhs.js:strict
 language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-arrow-function.js:default
 language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-arrow-function.js:strict
+language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-class-expression.js:default
+language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-class-expression.js:strict
 language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-function.js:default
 language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-function.js:strict
 language/expressions/logical-assignment/lgcl-and-assignment-operator-no-set-put.js:strict
@@ -22553,6 +22555,8 @@ language/expressions/logical-assignment/lgcl-nullish-assignment-operator-lhs-bef
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-lhs-before-rhs.js:strict
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-arrow-function.js:default
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-arrow-function.js:strict
+language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-class-expression.js:default
+language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-class-expression.js:strict
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-function.js:default
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-function.js:strict
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-no-set-put.js:strict
@@ -22579,6 +22583,8 @@ language/expressions/logical-assignment/lgcl-or-assignment-operator-lhs-before-r
 language/expressions/logical-assignment/lgcl-or-assignment-operator-lhs-before-rhs.js:strict
 language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-arrow-function.js:default
 language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-arrow-function.js:strict
+language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-class-expression.js:default
+language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-class-expression.js:strict
 language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-function.js:default
 language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-function.js:strict
 language/expressions/logical-assignment/lgcl-or-assignment-operator-no-set-put.js:strict

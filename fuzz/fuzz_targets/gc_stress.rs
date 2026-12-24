@@ -222,7 +222,9 @@ enum Outcome {
 
 fn run(source: &str, gc_stress: bool) -> Outcome {
     let mut engine = Engine::with_options(Options {
-        heap_size: 8 * 256 * 1024,
+        // 16 chunks: engine setup no longer fits in 8 since the Phase 1
+        // built-ins (D-072, D-121).
+        heap_size: 16 * 256 * 1024,
         stack_slots: 1 << 14,
         gc_stress,
     })
