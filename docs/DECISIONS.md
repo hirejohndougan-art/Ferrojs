@@ -2083,3 +2083,56 @@ planning document and gets logged here as each is implemented.
   shrinking the baseline stands for everything else. They must pass again
   when `eval` and `SharedArrayBuffer` are built.
 - **Rejected:** building both features first (holds up 1.12f and 1.12g).
+
+## D-097 Generators: frames saved into an environment cell, resumed by a nested dispatch loop
+- **Status:** Accepted (autopilot, 2026-12-24). Task 1.12f (lane D,
+  held for John's merge).
+- **Choice:** a generator function's call runs its parameter
+  initialization (FunctionDeclarationInstantiation, hoisting included)
+  in an ordinary frame; then the `GeneratorStart` op makes the
+  generator object (OrdinaryCreateFromConstructor with
+  %GeneratorPrototype% as fallback) and an `Env` cell sized for the
+  frame's header and registers, saves the frame into it and returns the
+  generator object (`Flow::Suspend`, a new dispatch-loop flow that, like
+  `Flow::Call`, re-reads its instruction's operands). `next`, `return`
+  and `throw` copy the frame back to the top of the frame stack as an
+  entry frame, write the received value and the resume mode (0 next,
+  1 return, 2 throw) into the `Yield` instruction's registers, and run a
+  nested dispatch loop (as built-ins calling script code do, D-070)
+  until the frame yields again (into the same cell: no allocation per
+  yield besides the iterator result), returns or throws. The compiled
+  code after each `Yield` acts on the mode: it throws the value where
+  the `yield` is or returns it through open `finally` blocks, after
+  closing the iterators of array patterns whose elements are being
+  evaluated (IteratorClose with a return completion). `yield*` is a
+  bytecode loop around `YieldStarStep`, one call of the inner
+  iterator's `next`/`throw`/`return` per turn, yielding inner results
+  as they are. A generator object is an ordinary object with header
+  bit 14 set and bit 13 (`ARRAY_ITER`) clear, and an internal word: the
+  saved-frame cell (low half, traced, cleared when done) and
+  [[GeneratorState]] (high half). Arguments past the declared
+  parameters aren't saved (only parameter initialization reads them).
+  Generator bodies have no tail calls (§15.10.2). New intrinsics:
+  %GeneratorFunction%, %GeneratorFunction.prototype%,
+  %GeneratorPrototype% (`next`, `return`, `throw`, `@@toStringTag`).
+- **Why:** the frame layout (D-047) stays exactly as it is while a
+  generator runs, so every op, the unwinder and the future JIT tiers
+  see ordinary frames; only suspended generators pay, with one copy of
+  the frame per suspension. The mode dispatch in bytecode lets
+  `finally` and `catch` work through the compiler's existing
+  completion routing. The same suspension serves 1.12g (`await`).
+- **Rejected:** heap-allocated frames for generator functions (every
+  op's register access would need two frame kinds); a CPS/state-machine
+  rewrite of the generator body into a switch over resume points (the
+  compiler would have to spill every live register and re-enter
+  `try` blocks by hand); handling `return` resumes in the runtime (it
+  can't run `finally` blocks).
+- **Known gaps:** calling %GeneratorFunction% fails cleanly (it needs
+  `eval`'s parsing entry points, Phase 2); its [[Prototype]] is
+  `Function.prototype` until `%Function%` exists (1.13b); each
+  suspension copies the whole register file (cost grows with the
+  function's register count); the saved cell keeps a stale copy of the
+  frame while the generator runs; computed-key method names stay `""`
+  (D-057). `for-of`, which most generator code uses, isn't in any task
+  yet.
+- **Review:** see the held note (`docs/held/1.12f.md`).
