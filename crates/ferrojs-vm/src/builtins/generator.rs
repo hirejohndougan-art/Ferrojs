@@ -99,7 +99,14 @@ pub(crate) fn make_intrinsics(
         Attrs::CONFIGURABLE,
     )?;
     // %GeneratorPrototype%.constructor (§27.5.1.1): configurable only.
-    define_value(s, tables, &prototype, "constructor", fpv, Attrs::CONFIGURABLE)?;
+    define_value(
+        s,
+        tables,
+        &prototype,
+        "constructor",
+        fpv,
+        Attrs::CONFIGURABLE,
+    )?;
     // next, return, throw (§27.5.1.2-4).
     for (b, name) in [
         (Builtin::GeneratorProtoNext, "next"),

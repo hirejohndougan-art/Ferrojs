@@ -401,11 +401,7 @@ pub(crate) fn cached_atom(it: &Interp<'_, '_>, c: Cached) -> u32 {
 
 /// CreateIterResultObject(`value`, `done`) (§7.4.14). `value` must be
 /// reachable.
-pub(crate) fn create_iter_result(
-    it: &mut Interp<'_, '_>,
-    value: Value,
-    done: bool,
-) -> Completion {
+pub(crate) fn create_iter_result(it: &mut Interp<'_, '_>, value: Value, done: bool) -> Completion {
     let proto = Value::object(HeapRef(
         it.intrinsics.object_prototype.get(it.s.nogc()).offset(),
     ));

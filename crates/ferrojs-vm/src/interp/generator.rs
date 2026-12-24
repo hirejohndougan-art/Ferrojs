@@ -138,9 +138,7 @@ impl Interp<'_, '_> {
             let (st, cell) = self.generator_word(gen);
             let expected = if state == START { START } else { RUNNING };
             st == expected
-                && cell.is_some_and(|e| {
-                    (self.s.nogc().read_u64(e, 0) >> 32) as u32 == n + 1
-                })
+                && cell.is_some_and(|e| (self.s.nogc().read_u64(e, 0) >> 32) as u32 == n + 1)
         };
         if !fits {
             return self.fail();
@@ -169,7 +167,12 @@ impl Interp<'_, '_> {
     /// GeneratorResume and GeneratorResumeAbrupt (§27.5.3.3-4) of
     /// generator `gen` (validated by the caller, and reachable) with
     /// `value`: the iterator result, or the throw.
-    pub(crate) fn generator_resume(&mut self, gen: Value, mode: Resume, value: Value) -> Completion {
+    pub(crate) fn generator_resume(
+        &mut self,
+        gen: Value,
+        mode: Resume,
+        value: Value,
+    ) -> Completion {
         let (state, _) = self.generator_word(gen);
         // GeneratorValidate step 4: an executing generator is a TypeError.
         if state == RUNNING {
@@ -183,7 +186,9 @@ impl Interp<'_, '_> {
         if state == DONE || (state == START && mode != Resume::Next) {
             return match mode {
                 // GeneratorResume step 2 / GeneratorResumeAbrupt step 3.
-                Resume::Next => builtins::iterator::create_iter_result(self, Value::UNDEFINED, true),
+                Resume::Next => {
+                    builtins::iterator::create_iter_result(self, Value::UNDEFINED, true)
+                }
                 Resume::Return => builtins::iterator::create_iter_result(self, value, true),
                 Resume::Throw => {
                     self.stack.put(0, value.to_bits());
@@ -331,10 +336,9 @@ impl Interp<'_, '_> {
                         // iterator (a normal completion), then throw a
                         // TypeError.
                         self.iterator_close(iter)?;
-                        return Err(self.throw_error(
-                            ErrorType::Type,
-                            "the iterator has no throw method",
-                        ));
+                        return Err(
+                            self.throw_error(ErrorType::Type, "the iterator has no throw method")
+                        );
                     }
                 }
             }
@@ -345,10 +349,7 @@ impl Interp<'_, '_> {
         // Steps 7.a.iii / 7.b.ii.4. If innerResult is not an Object,
         // throw a TypeError.
         if !matches!(inner.kind(), Kind::Object(_)) {
-            return Err(self.throw_error(
-                ErrorType::Type,
-                "the iterator result is not an object",
-            ));
+            return Err(self.throw_error(ErrorType::Type, "the iterator result is not an object"));
         }
         props::keep(self, inner)?;
         // Steps 7.a.iv-v / 7.b.ii.5-6. If IteratorComplete, the value of

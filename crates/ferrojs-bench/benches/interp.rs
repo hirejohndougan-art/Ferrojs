@@ -140,6 +140,23 @@ fn destructuring() -> (Vm, u32) {
     )
 }
 
+/// A function: a generator yielding 1,000 values, drained with `next`
+/// (each a suspension, a resume and an iterator result), half of them
+/// through `yield*` (task 1.12f).
+#[cfg(target_os = "linux")]
+fn generators() -> (Vm, u32) {
+    loaded(
+        &compile_function_source(
+            "function f(n) { 'use strict'; \
+             function* inner(k) { for (let i = 0; i < k; i++) yield i; } \
+             function* g(k) { for (let i = 0; i < k; i++) yield i; yield* inner(k); } \
+             let s = 0, r; const it = g(n / 2); \
+             while (!(r = it.next()).done) s += r.value; return s; }",
+        )
+        .expect("compiles"),
+    )
+}
+
 // loop_with_calls: 1,000 iterations, each with a call and a return.
 #[cfg(target_os = "linux")]
 #[library_benchmark]
@@ -150,6 +167,7 @@ fn destructuring() -> (Vm, u32) {
 #[bench::arguments(setup = arguments)]
 #[bench::arrays(setup = arrays)]
 #[bench::destructuring(setup = destructuring)]
+#[bench::generators(setup = generators)]
 fn run(setup: (Vm, u32)) -> Outcome {
     work(black_box(setup))
 }

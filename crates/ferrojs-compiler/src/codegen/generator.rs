@@ -25,11 +25,7 @@ const STEP_DONE: i32 = 1;
 
 impl Gen<'_> {
     /// `yield`, `yield e` or `yield* e`, its value in `dst`.
-    pub(super) fn yield_expression(
-        &mut self,
-        y: &YieldExpression<'_>,
-        dst: Reg,
-    ) -> CResult<()> {
+    pub(super) fn yield_expression(&mut self, y: &YieldExpression<'_>, dst: Reg) -> CResult<()> {
         if self.generator.is_none() {
             // The parser only allows `yield` expressions in generator
             // bodies; in parameters they are an early error.
@@ -105,8 +101,7 @@ impl Gen<'_> {
         let yield_ = self.asm.new_label();
         let done = self.asm.new_label();
         self.asm.bind(top);
-        self.asm
-            .yield_star_step(result, mode, iter, next, received);
+        self.asm.yield_star_step(result, mode, iter, next, received);
         self.asm.jump_if_false(mode, yield_);
         let t = self.temp()?;
         self.asm.load_int(t, Imm(STEP_DONE));
