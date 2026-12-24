@@ -9,6 +9,7 @@
 //! ([`versus`], task 1.15).
 
 pub mod baseline;
+pub mod builtins;
 pub mod control;
 pub mod inputs;
 pub mod scaling;
