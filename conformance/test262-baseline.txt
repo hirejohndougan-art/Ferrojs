@@ -26968,6 +26968,8 @@ staging/sm/class/superPropChains.js:default
 staging/sm/class/superPropChains.js:strict
 staging/sm/class/superPropNoOverwriting.js:default
 staging/sm/class/superPropNoOverwriting.js:strict
+staging/sm/class/superPropOrdering.js:default
+staging/sm/class/superPropOrdering.js:strict
 staging/sm/class/superPropProtoChanges.js:default
 staging/sm/class/superPropProtoChanges.js:strict
 staging/sm/class/superPropSkips.js:default
