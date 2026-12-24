@@ -3,7 +3,7 @@ Status: HELD
 # side-errors-corpus: a differential corpus for exceptions and error objects
 
 Branch `hold/side-errors-corpus`, built on `origin/main` at
-`3b0d9b1` (no lane branch needed). Side task under the merge hold.
+`073fc6a` (no lane branch needed). Side task under the merge hold.
 
 ## What was built
 
