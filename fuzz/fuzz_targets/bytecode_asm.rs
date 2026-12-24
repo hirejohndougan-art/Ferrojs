@@ -173,10 +173,13 @@ fn run(u: &mut Unstructured<'_>) -> ArbResult<()> {
     }
     assert_eq!(a.len(), model.len());
 
-    let first_unbound = model.iter().flat_map(|i| i.units.iter()).find_map(|&m| match m {
-        MUnit::Label(l) if bound[l].is_none() => Some(l),
-        _ => None,
-    });
+    let first_unbound = model
+        .iter()
+        .flat_map(|i| i.units.iter())
+        .find_map(|&m| match m {
+            MUnit::Label(l) if bound[l].is_none() => Some(l),
+            _ => None,
+        });
     let result = a.finish_with_labels();
     if let Some(l) = first_unbound {
         assert_eq!(result.unwrap_err(), AsmError::UnboundLabel(pool[l]));
@@ -251,7 +254,10 @@ fn run(u: &mut Unstructured<'_>) -> ArbResult<()> {
         d.encode(&mut again);
         assert_eq!(again.len() - before, d.encoded_len());
     }
-    assert!(again == code, "assembled code is not the narrowest encoding");
+    assert!(
+        again == code,
+        "assembled code is not the narrowest encoding"
+    );
     Ok(())
 }
 
