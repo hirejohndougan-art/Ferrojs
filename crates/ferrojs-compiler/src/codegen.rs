@@ -1271,7 +1271,14 @@ impl<'s> Gen<'s> {
                 self.asm.strict_equal(t, arg, t);
                 self.asm.jump_if_false(t, skip);
                 self.free(t);
-                self.expr_to(init, arg)?;
+                // SingleNameBinding: an anonymous function is named after
+                // the parameter (NamedEvaluation).
+                match &p.pattern {
+                    BindingPattern::BindingIdentifier(id) => {
+                        self.named_expr_to(init, id.name.as_str(), arg)?
+                    }
+                    _ => self.expr_to(init, arg)?,
+                }
                 self.asm.bind(skip);
             }
             match *sym {
@@ -2548,14 +2555,46 @@ impl<'s> Gen<'s> {
     /// Evaluates `e` into the local `r` of `sym`. Writes directly when `e`
     /// can't read `r` before its last write; otherwise through a temporary.
     fn assign_local(&mut self, r: Reg, sym: SymbolId, e: &Expression<'_>) -> CResult<()> {
+        self.assign_local_named(r, sym, e, None)
+    }
+
+    /// [`Self::assign_local`]; with `name`, an anonymous function `e` is
+    /// named `name` (NamedEvaluation).
+    fn assign_local_named(
+        &mut self,
+        r: Reg,
+        sym: SymbolId,
+        e: &Expression<'_>,
+        name: Option<&str>,
+    ) -> CResult<()> {
         if self.mentions(e, sym) || !writes_last(e) {
             let t = self.temp()?;
-            self.expr_to(e, t)?;
+            self.maybe_named_expr_to(e, name, t)?;
             self.asm.mov(r, t);
             self.free(t);
             Ok(())
         } else {
-            self.expr_to(e, r)
+            self.maybe_named_expr_to(e, name, r)
+        }
+    }
+
+    /// Evaluates `e` into `dst`; an anonymous function or arrow,
+    /// parenthesized or not, is named `name` (NamedEvaluation for
+    /// IsAnonymousFunctionDefinition expressions).
+    fn named_expr_to(&mut self, e: &Expression<'_>, name: &str, dst: Reg) -> CResult<()> {
+        self.property_value(e, Some(name), false, dst)
+    }
+
+    /// [`Self::named_expr_to`] when `name` is given, else plain evaluation.
+    fn maybe_named_expr_to(
+        &mut self,
+        e: &Expression<'_>,
+        name: Option<&str>,
+        dst: Reg,
+    ) -> CResult<()> {
+        match name {
+            Some(name) => self.named_expr_to(e, name, dst),
+            None => self.expr_to(e, dst),
         }
     }
 
@@ -3115,17 +3154,23 @@ impl<'s> Gen<'s> {
         let AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left else {
             return unsupported("this assignment target", a.left.span());
         };
+        // `x = function () {}` (also `&&=`, `||=`, `??=`) names the function
+        // "x" (NamedEvaluation), but only when the target is a plain
+        // identifier: IsIdentifierRef is false for `(x)`. A parenthesized
+        // target starts before its identifier.
+        let name = (a.span.start == id.span.start).then(|| id.name.as_str());
         let t = self.write_target(id)?;
         match a.operator {
             AssignmentOperator::Assign => {
                 if let Some(r) = t.simple_reg() {
-                    self.assign_local(r, t.sym.expect("register targets are bindings"), &a.right)?;
+                    let sym = t.sym.expect("register targets are bindings");
+                    self.assign_local_named(r, sym, &a.right, name)?;
                     if r != dst {
                         self.asm.mov(dst, r);
                     }
                 } else {
                     // SetMutableBinding runs after the right side.
-                    self.expr_to(&a.right, dst)?;
+                    self.maybe_named_expr_to(&a.right, name, dst)?;
                     self.store_reg(t, dst)?;
                 }
             }
@@ -3139,7 +3184,7 @@ impl<'s> Gen<'s> {
                     AssignmentOperator::LogicalOr => self.asm.jump_if_true(dst, end),
                     _ => self.asm.jump_if_not_nullish(dst, end),
                 }
-                self.expr_to(&a.right, dst)?;
+                self.maybe_named_expr_to(&a.right, name, dst)?;
                 self.store_reg(t, dst)?;
                 self.asm.bind(end);
             }

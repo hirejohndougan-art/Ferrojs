@@ -22525,6 +22525,10 @@ language/expressions/logical-and/tco-right.js:strict
 language/expressions/logical-assignment/lgcl-and-arguments-strict.js:strict
 language/expressions/logical-assignment/lgcl-and-assignment-operator-lhs-before-rhs.js:default
 language/expressions/logical-assignment/lgcl-and-assignment-operator-lhs-before-rhs.js:strict
+language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-arrow-function.js:default
+language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-arrow-function.js:strict
+language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-function.js:default
+language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-function.js:strict
 language/expressions/logical-assignment/lgcl-and-assignment-operator-no-set-put.js:strict
 language/expressions/logical-assignment/lgcl-and-assignment-operator-no-set.js:strict
 language/expressions/logical-assignment/lgcl-and-assignment-operator-non-extensible.js:strict
@@ -22547,6 +22551,10 @@ language/expressions/logical-assignment/lgcl-and-whitespace.js:strict
 language/expressions/logical-assignment/lgcl-nullish-arguments-strict.js:strict
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-lhs-before-rhs.js:default
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-lhs-before-rhs.js:strict
+language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-arrow-function.js:default
+language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-arrow-function.js:strict
+language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-function.js:default
+language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-function.js:strict
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-no-set-put.js:strict
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-no-set.js:strict
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-non-extensible.js:strict
@@ -22569,6 +22577,10 @@ language/expressions/logical-assignment/lgcl-nullish-whitespace.js:strict
 language/expressions/logical-assignment/lgcl-or-arguments-strict.js:strict
 language/expressions/logical-assignment/lgcl-or-assignment-operator-lhs-before-rhs.js:default
 language/expressions/logical-assignment/lgcl-or-assignment-operator-lhs-before-rhs.js:strict
+language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-arrow-function.js:default
+language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-arrow-function.js:strict
+language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-function.js:default
+language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-function.js:strict
 language/expressions/logical-assignment/lgcl-or-assignment-operator-no-set-put.js:strict
 language/expressions/logical-assignment/lgcl-or-assignment-operator-no-set.js:strict
 language/expressions/logical-assignment/lgcl-or-assignment-operator-non-extensible.js:strict
@@ -36084,6 +36096,8 @@ staging/sm/expressions/destructuring-array-lexical.js:default
 staging/sm/expressions/destructuring-array-lexical.js:strict
 staging/sm/expressions/primitive-this-boxing-behavior.js:default
 staging/sm/expressions/primitive-this-boxing-behavior.js:strict
+staging/sm/expressions/short-circuit-compound-assignment-anon-fns.js:default
+staging/sm/expressions/short-circuit-compound-assignment-anon-fns.js:strict
 staging/sm/expressions/short-circuit-compound-assignment-const.js:default
 staging/sm/expressions/short-circuit-compound-assignment-tdz.js:default
 staging/sm/expressions/short-circuit-compound-assignment-tdz.js:strict
