@@ -95,7 +95,7 @@ const RESERVE: u32 = 64;
 /// How many built-in calls into script code may run one inside the
 /// other (each nests the interpreter on the Rust stack); deeper is a
 /// `RangeError`, like a full frame stack.
-const MAX_NATIVE_DEPTH: u32 = 400;
+const MAX_NATIVE_DEPTH: u32 = 300;
 /// The largest environment one `PushEnv` may make (verified bytecode can
 /// ask for 2^32 slots).
 pub const MAX_ENV_SLOTS: u32 = 1 << 16;
@@ -260,6 +260,8 @@ pub(crate) struct Intrinsics {
     /// The Boolean, Number and String constructors and prototypes (task
     /// 1.13d).
     pub(crate) primitives: Option<builtins::PrimitiveIntrinsics>,
+    /// `%Promise%` and `%Promise.prototype%` (task 1.14).
+    pub(crate) promise: Option<builtins::PromiseIntrinsics>,
 }
 
 /// One error type's intrinsics: `%NativeError%` and
@@ -387,6 +389,48 @@ impl Vm {
     /// # Panics
     /// If `t` isn't a template index [`Vm::load`] returned.
     pub fn call_template(&mut self, t: u32, this: Value, args: &[Value]) -> Outcome {
+        self.enter(|it| {
+            let callee = match new_function(it.s, it.tables, it.intrinsics, it.templates, t, None) {
+                Ok(c) => c,
+                Err(()) => return Outcome::OutOfMemory,
+            };
+            it.tmpl = t;
+            it.run(callee, this, args)
+        })
+    }
+
+    /// Runs queued jobs (promise reactions, task 1.14) until the queue is
+    /// empty, in the order the host's [`next_job`](host::Host::next_job)
+    /// gives: ECMA-262 runs a job only when no other code is running, so
+    /// an embedder calls this after a script. `Returned(undefined)` once
+    /// the queue is empty; a job's uncaught exception, termination or
+    /// running out of memory stops early (the remaining jobs stay
+    /// queued). A job id the engine doesn't know is skipped.
+    pub fn run_jobs(&mut self) -> Outcome {
+        loop {
+            let Some(id) = self.host.next_job() else {
+                return Outcome::Returned(Value::UNDEFINED);
+            };
+            let Some(job) = self.tables.jobs.remove(&id.0) else {
+                continue;
+            };
+            let out = self.enter(|it| builtins::run_job(it, &job));
+            drop(job);
+            if !matches!(out, Outcome::Returned(_)) {
+                return out;
+            }
+        }
+    }
+
+    /// Jobs queued and not yet run.
+    pub fn pending_jobs(&self) -> usize {
+        self.tables.jobs.len()
+    }
+
+    /// Runs `f` with an interpreter over a fresh root scope (the
+    /// intrinsics and globals made first); the frame stack is back to
+    /// where it was afterwards.
+    fn enter(&mut self, f: impl for<'r, 's> FnOnce(&mut Interp<'r, 's>) -> Outcome) -> Outcome {
         let Vm {
             cx,
             tables,
@@ -398,10 +442,6 @@ impl Vm {
             if prepare(s, tables, interp).is_err() {
                 return Outcome::OutOfMemory;
             }
-            let intrinsics = interp.intrinsics.as_ref().expect("made by prepare");
-            let Ok(callee) = new_function(s, tables, intrinsics, &interp.templates, t, None) else {
-                return Outcome::OutOfMemory;
-            };
             let stack = interp.stack.clone();
             let base_top = stack.top.get();
             let mut it = Interp {
@@ -416,7 +456,7 @@ impl Vm {
                 host: &mut **host,
                 interrupt: interrupt.as_ref(),
                 fp: 0,
-                tmpl: t,
+                tmpl: 0,
                 depth: 0,
                 json_depth: 0,
                 last_error: None,
@@ -424,7 +464,7 @@ impl Vm {
                 oom: false,
                 pending: None,
             };
-            let out = it.run(callee, this, args);
+            let out = f(&mut it);
             stack.top.set(base_top);
             out
         })
@@ -736,6 +776,7 @@ fn make_intrinsics(
         errors: Vec::new(),
         symbols: None,
         primitives: None,
+        promise: None,
     };
     builtins::make_intrinsics(s, tables, &mut intrinsics)?;
     // Only once everything exists: a failed attempt leaves no dead entry.
@@ -1020,7 +1061,7 @@ pub(crate) struct Interp<'r, 's> {
     pub(crate) intrinsics: &'r Intrinsics,
     pub(crate) tables: &'r mut Tables,
     natives: &'r mut Vec<NativeFn>,
-    /// The embedder's hooks (D-041), for built-ins such as `Math.random`.
+    /// The embedder's hooks (D-041): `Math.random`, job order (1.14).
     pub(crate) host: &'r mut dyn crate::host::Host,
     interrupt: &'r std::sync::atomic::AtomicBool,
     fp: u32,
@@ -2048,6 +2089,11 @@ impl Interp<'_, '_> {
         Ok(top)
     }
 
+    /// Temporary `i`'s value.
+    pub(crate) fn temp(&self, i: u32) -> Value {
+        Value::from_bits_checked(self.stack.get(i)).unwrap_or(Value::UNDEFINED)
+    }
+
     /// The frame stack's top, to give to [`Interp::pop_temps`].
     pub(crate) fn temps_mark(&self) -> u32 {
         self.stack.top.get()
@@ -2057,6 +2103,25 @@ impl Interp<'_, '_> {
     pub(crate) fn pop_temps(&mut self, mark: u32) {
         debug_assert!(mark <= self.stack.top.get());
         self.stack.top.set(mark);
+    }
+
+    /// The pending exception, taken (for a built-in that catches it), or
+    /// `None` if it can't be caught (termination, out of memory).
+    pub(crate) fn take_exception(&mut self) -> Option<Value> {
+        if self.terminating || self.oom {
+            return None;
+        }
+        let v = Value::from_bits_checked(self.stack.get(0)).unwrap_or(Value::UNDEFINED);
+        self.stack.put(0, Value::UNDEFINED.to_bits());
+        self.last_error = None;
+        Some(v)
+    }
+
+    /// Throws `v` from a built-in.
+    pub(crate) fn throw_value(&mut self, v: Value) -> Thrown {
+        self.last_error = None;
+        self.stack.put(0, v.to_bits());
+        Thrown
     }
 
     pub(crate) fn uncaught(&mut self) -> Outcome {

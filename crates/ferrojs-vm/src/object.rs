@@ -9,12 +9,16 @@
 //! 12  slots     out-of-line slots cell (0 until needed)
 //! 16  inline    N value slots
 //! 16 + 8N       functions only: internal word (see below)
+//!  …             objects with INTERNALS only: tag | count << 32, then
+//!                count value slots (internal slots, task 1.14, D-110)
 //! ```
 //!
 //! Header flags: bit 8 marks an array (`elements::ARRAY`), bit 9 a
 //! closure ([`CLOSURE`]), bit 10 a host function ([`HOST`]), bit 11 an
 //! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c), bit 12
-//! a bound function ([`BOUND`], with [`HOST`]; task 1.13b). Functions are
+//! a bound function ([`BOUND`], with [`HOST`]; task 1.13b), bit 13 a
+//! primitive wrapper ([`WRAPPER`], task 1.13d), bit 14 an object with
+//! internal value slots ([`INTERNALS`], task 1.14). Functions are
 //! ordinary objects with one extra 8-byte internal word after the inline
 //! slots (task 1.10a, D-057): a closure's holds its template index (low
 //! half) and its environment cell (high half, 0 for none, traced); a host
@@ -183,6 +187,36 @@ pub const BOUND: u64 = 1 << 12;
 /// (task 1.13d, D-074).
 pub const WRAPPER: u64 = 1 << 13;
 
+/// Header flag of an object with internal value slots (task 1.14,
+/// D-110): after the inline slots (and a function's internal word) one
+/// 8-byte word, a tag (low half, what the slots are for) and the slot
+/// count (high half), then that many values, all traced. Script code
+/// never sees them; promises keep their state there.
+pub const INTERNALS: u64 = 1 << 14;
+
+/// Internal slot tags ([`INTERNALS`]), engine-wide so no two kinds of
+/// internal object share one.
+pub mod tag {
+    /// A promise (task 1.14).
+    pub const PROMISE: u32 = 1;
+    /// A promise's resolve or reject function.
+    pub const RESOLVING: u32 = 2;
+    /// A resolving-function pair's shared [[AlreadyResolved]] record.
+    pub const ALREADY_RESOLVED: u32 = 3;
+    /// NewPromiseCapability's executor.
+    pub const CAPABILITY_EXECUTOR: u32 = 4;
+    /// A PromiseReaction record.
+    pub const PROMISE_REACTION: u32 = 5;
+    /// `finally`'s Then Finally and Catch Finally functions.
+    pub const FINALLY: u32 = 6;
+    /// `finally`'s value thunk and thrower.
+    pub const THUNK: u32 = 7;
+    /// A PromiseReactionJob.
+    pub const REACTION_JOB: u32 = 8;
+    /// A PromiseResolveThenableJob.
+    pub const THENABLE_JOB: u32 = 9;
+}
+
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
 
@@ -291,6 +325,87 @@ pub fn wrapped_value(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Option<Value> {
         return None;
     }
     Value::from_bits_checked(nogc.read_u64(o, INLINE + 8 * inline_count(h)))
+}
+
+/// Allocates an object with prototype `proto`, `inline` inline slots
+/// and `count` internal value slots (all `undefined`) tagged `tag`
+/// ([`INTERNALS`]). `class` is 0 for an ordinary object or [`HOST`] for
+/// a host function (whose internal word, zero here, the caller fills
+/// before the next allocation).
+pub fn new_object_with_internals(
+    s: &mut Scope<'_>,
+    t: &mut Tables,
+    proto: Option<Root<'_, Object>>,
+    inline: u32,
+    class: u64,
+    tag: u32,
+    count: u32,
+) -> Result<Unbound<Object>, AllocError> {
+    debug_assert!(class == 0 || class == HOST);
+    let inline = inline.min(MAX_INLINE);
+    debug_assert!(count <= MAX_INLINE, "too many internal slots");
+    let root = shape::root_shape(s, t, proto, inline)?.bind(s.nogc());
+    let root = s.root(root);
+    let word = if class == HOST { 8 } else { 0 };
+    let cell = s.alloc::<Object>(INLINE + 8 * inline + word + 8 + 8 * count)?;
+    let nogc = s.nogc();
+    let o = cell.bind(nogc);
+    let undefined = Value::UNDEFINED.to_bits();
+    for i in 0..inline {
+        nogc.write_u64(o, INLINE + 8 * i, undefined);
+    }
+    let at = INLINE + 8 * inline;
+    if class == HOST {
+        nogc.write_u64(o, at, 0);
+    }
+    nogc.write_u64(o, at + word, u64::from(tag) | u64::from(count) << 32);
+    for i in 0..count {
+        nogc.write_u64(o, at + word + 8 + 8 * i, undefined);
+    }
+    nogc.write_u64(
+        o,
+        0,
+        CellKind::Object as u64 | class | INTERNALS | (inline as u64) << 16,
+    );
+    nogc.write_ref(o, 4, Some(root.get(nogc)));
+    Ok(o.unbind())
+}
+
+/// The tag, first slot offset and slot count of `o`'s internal slots,
+/// if it has any.
+pub fn internals(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Option<(u32, u32, u32)> {
+    let h = header(nogc, o);
+    if h & INTERNALS == 0 {
+        return None;
+    }
+    let word = if h & (CLOSURE | HOST | WRAPPER) != 0 {
+        8
+    } else {
+        0
+    };
+    let at = INLINE + 8 * inline_count(h) + word;
+    let w = nogc.read_u64(o, at);
+    Some((w as u32, at + 8, (w >> 32) as u32))
+}
+
+/// Internal slot `i` of `o` (an object with internal slots tagged `tag`),
+/// or `None` if `o` has no such slot.
+pub fn internal_get(nogc: NoGc<'_>, o: Gc<'_, Object>, tag: u32, i: u32) -> Option<Value> {
+    let (t, at, count) = internals(nogc, o)?;
+    if t != tag || i >= count {
+        return None;
+    }
+    Value::from_bits_checked(nogc.read_u64(o, at + 8 * i))
+}
+
+/// Sets internal slot `i` of `o` (tagged `tag`) to `v`, with the write
+/// barrier. Panics if there is no such slot.
+pub fn internal_set(nogc: NoGc<'_>, o: Gc<'_, Object>, tag: u32, i: u32, v: Value) {
+    let (t, at, count) = internals(nogc, o).expect("an object with internal slots");
+    assert!(t == tag && i < count, "no internal slot {i} with tag {tag}");
+    let bits = v.to_bits();
+    let referent = crate::value_ref(bits).and_then(|r| nogc.handle::<()>(r));
+    nogc.write_value_bits(o, at + 8 * i, bits, referent);
 }
 
 /// Offset of function object `o`'s internal word.

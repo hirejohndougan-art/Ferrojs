@@ -236,6 +236,35 @@ pub(super) fn define_to_string_tag(
     })
 }
 
+/// Defines the `@@species` getter of constructor `o` (§23.1.2.5,
+/// §27.2.4.9): an accessor without a setter, configurable, that returns
+/// its `this`.
+pub(super) fn define_species(
+    s: &mut Scope<'_>,
+    tables: &mut Tables,
+    intr: &Intrinsics,
+    o: &Global<Object>,
+) -> Result<(), ()> {
+    let sym = intr.symbols.as_ref().ok_or(())?;
+    let key = symbol::value(sym.well_known[WellKnown::Species as usize].get(s.nogc()));
+    let b = Builtin::SpeciesGetter;
+    let getter = new_builtin(s, tables, intr, b, b.name(), 0, None)?;
+    define_symbol_or_name(s, tables, o, Key::Symbol(key), |n| {
+        let g = n.root(getter.get(n.nogc()));
+        Descriptor::accessor(
+            RootedValue::Object(g),
+            RootedValue::Primitive(Value::UNDEFINED),
+            Attrs::CONFIGURABLE,
+        )
+    })
+}
+
+/// Well-known symbol `w` as a property key.
+pub(super) fn well_known_key(it: &Interp<'_, '_>, w: WellKnown) -> props::PropKey {
+    let sym = symbol::of_value(it.s.nogc(), well_known(it, w)).expect("a symbol");
+    props::PropKey::Symbol(sym.offset())
+}
+
 /// Runs `Symbol` or one of its functions.
 pub(super) fn call(
     it: &mut Interp<'_, '_>,

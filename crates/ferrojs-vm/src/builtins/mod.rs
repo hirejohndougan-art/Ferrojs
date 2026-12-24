@@ -22,6 +22,7 @@ mod math;
 mod number_format;
 mod objects;
 mod primitives;
+mod promise;
 mod props;
 mod string;
 mod string_methods;
@@ -36,6 +37,8 @@ pub(crate) use unfinished::{
 };
 
 pub(crate) use function::{bound_target, unwrap_call, unwrap_construct};
+
+pub(crate) use promise::{run_job, PromiseIntrinsics};
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_core::gc::{Global, Scope};
@@ -183,6 +186,30 @@ pub(crate) enum Builtin {
     StringTrimStart,
     JsonParse,
     JsonStringify,
+    /// The `@@species` getter of `Array` and `Promise`: returns `this`.
+    SpeciesGetter,
+    Promise,
+    PromiseThen,
+    PromiseCatch,
+    PromiseFinally,
+    PromiseResolve,
+    PromiseReject,
+    PromiseWithResolvers,
+    PromiseTry,
+    /// A promise's resolve function (ECMA-262 §27.2.1.3.2).
+    ResolveFunction,
+    /// A promise's reject function (§27.2.1.3.1).
+    RejectFunction,
+    /// NewPromiseCapability's executor (§27.2.1.5 step 4).
+    CapabilityExecutor,
+    /// `finally`'s Then Finally function (§27.2.5.3 step 6a).
+    ThenFinally,
+    /// `finally`'s Catch Finally function (§27.2.5.3 step 6c).
+    CatchFinally,
+    /// Returns its captured value (§27.2.5.3 step 6a.iii).
+    ValueThunk,
+    /// Throws its captured value (§27.2.5.3 step 6c.iii).
+    Thrower,
     // The `Math` functions, in `math::MathFn` order (`Builtin::math_fn`).
     MathAbs,
     MathAcos,
@@ -222,7 +249,7 @@ pub(crate) enum Builtin {
     MathTrunc,
 }
 
-const BUILTINS: [Builtin; 164] = [
+const BUILTINS: [Builtin; 180] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -351,6 +378,22 @@ const BUILTINS: [Builtin; 164] = [
     Builtin::StringTrimStart,
     Builtin::JsonParse,
     Builtin::JsonStringify,
+    Builtin::SpeciesGetter,
+    Builtin::Promise,
+    Builtin::PromiseThen,
+    Builtin::PromiseCatch,
+    Builtin::PromiseFinally,
+    Builtin::PromiseResolve,
+    Builtin::PromiseReject,
+    Builtin::PromiseWithResolvers,
+    Builtin::PromiseTry,
+    Builtin::ResolveFunction,
+    Builtin::RejectFunction,
+    Builtin::CapabilityExecutor,
+    Builtin::ThenFinally,
+    Builtin::CatchFinally,
+    Builtin::ValueThunk,
+    Builtin::Thrower,
     Builtin::MathAbs,
     Builtin::MathAcos,
     Builtin::MathAcosh,
@@ -416,6 +459,7 @@ impl Builtin {
                 | Builtin::Symbol
                 | Builtin::Boolean
                 | Builtin::Number
+                | Builtin::Promise
         )
     }
 
@@ -429,6 +473,8 @@ impl Builtin {
             Builtin::FunctionApply => "apply",
             Builtin::FunctionBind => "bind",
             Builtin::FunctionCall => "call",
+            Builtin::Promise => "Promise",
+            Builtin::SpeciesGetter => "get [Symbol.species]",
             Builtin::JsonParse => "parse",
             Builtin::JsonStringify => "stringify",
             _ => {
@@ -443,6 +489,8 @@ impl Builtin {
                     .chain(Self::OBJECT_PROTOTYPE_FUNCTIONS.iter())
                     .chain(Self::ARRAY_FUNCTIONS.iter())
                     .chain(Self::ARRAY_PROTOTYPE_FUNCTIONS.iter())
+                    .chain(promise::METHODS.iter())
+                    .chain(promise::STATICS.iter())
                     .find(|(b, _, _)| *b == self)
                     .map_or("", |(_, name, _)| name)
             }
@@ -660,6 +708,23 @@ pub(crate) fn call(
     let result = match b {
         Builtin::ErrorToString => error::to_string(it, this),
         Builtin::String => string::call(it, args, new_target),
+        // §23.1.2.5, §27.2.4.9: return the this value.
+        Builtin::SpeciesGetter => Ok(this),
+        Builtin::Promise
+        | Builtin::PromiseThen
+        | Builtin::PromiseCatch
+        | Builtin::PromiseFinally
+        | Builtin::PromiseResolve
+        | Builtin::PromiseReject
+        | Builtin::PromiseWithResolvers
+        | Builtin::PromiseTry
+        | Builtin::ResolveFunction
+        | Builtin::RejectFunction
+        | Builtin::CapabilityExecutor
+        | Builtin::ThenFinally
+        | Builtin::CatchFinally
+        | Builtin::ValueThunk
+        | Builtin::Thrower => promise::call(it, b, callee, this, args, new_target),
         Builtin::FunctionBind => function::bind(it, this, args),
         Builtin::FunctionToString => function::to_string(it, this),
         // The interpreter's call path applies `call` and `apply` before it
@@ -844,6 +909,7 @@ pub(crate) fn make_intrinsics(
         define_value(s, tables, &intr.array_prototype, name, fv, METHOD)?;
     }
     intr.symbols = Some(symbol::make_intrinsics(s, tables, intr)?);
+    symbol::define_species(s, tables, intr, &array)?;
     intr.primitives = Some(primitives::make_intrinsics(s, tables, intr)?);
     for ty in ERROR_TYPES {
         // %Error.prototype% inherits from Object.prototype, the
@@ -890,13 +956,14 @@ pub(crate) fn make_intrinsics(
             prototype,
         });
     }
+    intr.promise = Some(promise::make_intrinsics(s, tables, intr)?);
     // Function.prototype's methods (§20.2.3; task 1.13b).
     function::install(s, tables, intr)
 }
 
 /// Installs the built-in globals on the new global object `global`: the
 /// error constructors, `String`, `Object`, `Array`, `Symbol`, `JSON`,
-/// `Math` and the primitives' constructors and functions.
+/// `Math`, `Promise` and the primitives' constructors and functions.
 pub(crate) fn install_globals(
     s: &mut Scope<'_>,
     tables: &mut Tables,
@@ -935,7 +1002,11 @@ pub(crate) fn install_globals(
     // `JSON` (§25.5; task 1.13i).
     json::install(s, tables, intr, global)?;
     // `Math` (§21.3; task 1.13h).
-    math::install(s, tables, intr, global)
+    math::install(s, tables, intr, global)?;
+    // `Promise` (§27.2; task 1.14).
+    let p = intr.promise.as_ref().ok_or(())?;
+    let v = value_of(&p.constructor, s);
+    define_value(s, tables, global, "Promise", v, METHOD)
 }
 
 /// A new error object (with \[\[ErrorData\]\]) whose prototype is the

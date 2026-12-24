@@ -173,10 +173,8 @@ impl Trace for Tracer {
                 let inline = object::inline_count(header);
                 let function = header & (object::CLOSURE | object::HOST | object::WRAPPER) != 0;
                 let end = object::INLINE + 8 * inline;
-                assert!(
-                    end + if function { 8 } else { 0 } <= size,
-                    "object larger than its cell"
-                );
+                let word_end = end + if function { 8 } else { 0 };
+                assert!(word_end <= size, "object larger than its cell");
                 for i in 0..inline {
                     value_at(object::INLINE + 8 * i, edges);
                 }
@@ -188,6 +186,18 @@ impl Trace for Tracer {
                 if header & object::WRAPPER != 0 {
                     // A wrapper's primitive value (D-074).
                     value_at(end, edges);
+                }
+                if header & object::INTERNALS != 0 {
+                    // Internal slots (task 1.14, D-110).
+                    assert!(word_end + 8 <= size, "object larger than its cell");
+                    let count = cage.read_u32(cell + word_end + 4);
+                    assert!(
+                        word_end + 8 + 8 * count <= size,
+                        "object larger than its cell"
+                    );
+                    for i in 0..count {
+                        value_at(word_end + 8 + 8 * i, edges);
+                    }
                 }
             }
             CellKind::Dict => {
@@ -277,6 +287,11 @@ pub struct Tables {
     /// The registry's symbols by cell offset (they never move or die),
     /// for `Symbol.keyFor`.
     pub(crate) registered_symbols: std::collections::HashSet<u32>,
+    /// Queued jobs by the id the host was given (task 1.14, D-112): each
+    /// a job record object, rooted until it runs.
+    pub(crate) jobs: HashMap<u64, Global<Object>>,
+    /// The next job id.
+    pub(crate) next_job: u64,
 }
 
 impl Tables {

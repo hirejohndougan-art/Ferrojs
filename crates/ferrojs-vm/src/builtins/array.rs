@@ -16,10 +16,9 @@
 //! visits only the steps that touch an index present on `O`'s chain
 //! when it starts ([`Present`]); otherwise it takes every step.
 //!
-//! **Species.** There are no symbols yet (1.13c), so no script can read
-//! or replace `@@species`: `Get(C, @@species)` is `C` when `%Array%` is
-//! on `C`'s prototype chain (its `@@species` getter returns `this`) and
-//! `undefined` otherwise ([`species_create`]).
+//! **Species.** `Array[@@species]` is an ordinary getter
+//! (`symbol::define_species`); [`species_create`] reads it off the
+//! constructor like any property (D-129).
 
 use ferrojs_bytecode::number;
 use ferrojs_bytecode::{Completion, Flow, OpCtx, Thrown};
@@ -28,7 +27,8 @@ use ferrojs_value::{HeapRef, Value};
 
 use super::error::prototype_from_constructor;
 use super::props::{self, get, has_property, keep, object_of, to_object, type_error, PropKey};
-use super::{Builtin, ErrorType};
+use super::symbol::well_known_key;
+use super::{Builtin, ErrorType, WellKnown};
 use crate::interp::{builtin_of, cell_of, Interp, MAX_STRING_UNITS};
 use crate::{elements, object, CellKind, JsString, Object};
 
@@ -279,20 +279,6 @@ fn array_create(it: &mut Interp<'_, '_>, len: f64, proto: Option<u32>, cap: u32)
     }
 }
 
-/// Whether `%Array%` is `c` or on its prototype chain: then
-/// `Get(c, @@species)` finds `%Array%`'s getter, which returns `c`.
-fn inherits_array_species(it: &Interp<'_, '_>, c: Value) -> bool {
-    let nogc = it.s.nogc();
-    let mut cur = c;
-    while !cur.is_null() {
-        if builtin_of(nogc, cur) == Some(Builtin::Array) {
-            return true;
-        }
-        cur = props::prototype_value(it, cur);
-    }
-    false
-}
-
 /// ArraySpeciesCreate(`original`, `len`) (§10.4.2.3): the new array and
 /// whether it is a fresh `%Array%` array no script has seen.
 pub(super) fn species_create(
@@ -310,13 +296,14 @@ pub(super) fn species_create(
     let k = PropKey::Name(it.intrinsics.constructor.get(it.s.nogc()).offset());
     let mut c = get(it, original, k, original)?;
     // Step 4 (one realm). Step 5. If C is an Object, set C to
-    // ? Get(C, @@species) (a null result would become undefined).
+    // ? Get(C, @@species); if that is null, set C to undefined.
     if object_of(it, c).is_some() {
-        c = if inherits_array_species(it, c) {
-            c
-        } else {
-            Value::UNDEFINED
-        };
+        keep(it, c)?;
+        let species = well_known_key(it, WellKnown::Species);
+        c = get(it, c, species, c)?;
+        if c.is_null() {
+            c = Value::UNDEFINED;
+        }
     }
     // Step 6. If C is undefined, return ? ArrayCreate(length).
     if c.is_undefined() || builtin_of(it.s.nogc(), c) == Some(Builtin::Array) {
@@ -551,12 +538,21 @@ fn at(it: &mut Interp<'_, '_>, this: Value, index: Value) -> Completion {
     get_index(it, o, k)
 }
 
-/// IsConcatSpreadable(`o`) (§23.1.3.2.1) without `@@isConcatSpreadable`
-/// (1.13c): IsArray.
-fn is_concat_spreadable(it: &Interp<'_, '_>, o: Value) -> bool {
-    // Step 1. If O is not an Object, return false. Steps 2-4: no
-    // @@isConcatSpreadable yet. Step 5. Return ? IsArray(O).
-    is_array(it, o)
+/// IsConcatSpreadable(`o`) (§23.1.3.2.1).
+fn is_concat_spreadable(it: &mut Interp<'_, '_>, o: Value) -> Result<bool, Thrown> {
+    // Step 1. If O is not an Object, return false.
+    if object_of(it, o).is_none() {
+        return Ok(false);
+    }
+    // Step 2. Let spreadable be ? Get(O, @@isConcatSpreadable).
+    let key = well_known_key(it, WellKnown::IsConcatSpreadable);
+    let spreadable = get(it, o, key, o)?;
+    // Step 3. If spreadable is not undefined, return ToBoolean(spreadable).
+    if !spreadable.is_undefined() {
+        return Ok(props::to_boolean(it, spreadable));
+    }
+    // Step 4. Return ? IsArray(O).
+    Ok(is_array(it, o))
 }
 
 /// `Array.prototype.concat(...items)` (§23.1.3.2).
@@ -572,7 +568,7 @@ fn concat(it: &mut Interp<'_, '_>, this: Value, items: &[Value]) -> Completion {
     // Step 4. Prepend O to items. Step 5. For each element E of items.
     for e in std::iter::once(o).chain(items.iter().copied()) {
         // Steps 5a-b. If E is concat-spreadable.
-        if is_concat_spreadable(it, e) {
+        if is_concat_spreadable(it, e)? {
             // Step 5b.i. Let len be ? LengthOfArrayLike(E).
             let len = length_of(it, e)?;
             // Step 5b.ii. If n + len > 2^53 - 1, throw a TypeError.

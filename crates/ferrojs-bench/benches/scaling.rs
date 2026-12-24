@@ -83,6 +83,15 @@ const MANY_PROPS: &str = "function f(n) { const o = {}; \
 const LIVE_SET: &str = "function f(n) { let head = null; \
      for (let i = 0; i < n; i++) head = { v: i, next: head }; return head.v; }";
 
+/// A chain of `n` promise reactions (task 1.14): `then` n times, then
+/// the n jobs, each resolving the next promise. Sized so both runs stay
+/// under the first collection's threshold: at 1,000 and 2,000 the pair
+/// straddles the switch from no collection to two (whose own scaling the
+/// live-set workload measures) and reads 2.24x.
+#[cfg(target_os = "linux")]
+const PROMISE_CHAIN: &str = "function f(n) { let p = Promise.resolve(0); \
+     for (let i = 0; i < n; i++) p = p.then(function (v) { return v + 1; }); return 0; }";
+
 /// The engine with `source` loaded, its template index and the size.
 #[cfg(target_os = "linux")]
 fn loaded(source: &str, n: i32) -> (Vm, u32, i32) {
@@ -179,6 +188,15 @@ fn push_pop_2n() -> (Vm, u32, i32) {
 }
 
 #[cfg(target_os = "linux")]
+fn promise_chain_n() -> (Vm, u32, i32) {
+    loaded(PROMISE_CHAIN, 300)
+}
+#[cfg(target_os = "linux")]
+fn promise_chain_2n() -> (Vm, u32, i32) {
+    loaded(PROMISE_CHAIN, 600)
+}
+
+#[cfg(target_os = "linux")]
 #[library_benchmark]
 #[bench::concat_n(setup = concat_n)]
 #[bench::concat_2n(setup = concat_2n)]
@@ -210,8 +228,27 @@ fn work((mut vm, t, n): (Vm, u32, i32)) -> Outcome {
     out
 }
 
+// The workload, then the jobs it queued.
 #[cfg(target_os = "linux")]
-library_benchmark_group!(name = scaling, benchmarks = [run]);
+#[library_benchmark]
+#[bench::promise_chain_n(setup = promise_chain_n)]
+#[bench::promise_chain_2n(setup = promise_chain_2n)]
+fn jobs(setup: (Vm, u32, i32)) -> Outcome {
+    work_and_jobs(black_box(setup))
+}
+
+#[cfg(target_os = "linux")]
+#[inline(never)]
+fn work_and_jobs((mut vm, t, n): (Vm, u32, i32)) -> Outcome {
+    let out = vm.call_template(t, Value::UNDEFINED, &[Value::from_i32(n)]);
+    assert!(matches!(out, Outcome::Returned(_)), "the workload threw");
+    let out = vm.run_jobs();
+    assert!(matches!(out, Outcome::Returned(_)), "a job threw");
+    out
+}
+
+#[cfg(target_os = "linux")]
+library_benchmark_group!(name = scaling, benchmarks = [run, jobs]);
 
 #[cfg(target_os = "linux")]
 main!(library_benchmark_groups = scaling);

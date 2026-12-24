@@ -921,11 +921,15 @@ pub(crate) fn to_boolean(it: &Interp<'_, '_>, v: Value) -> bool {
     }
 }
 
-/// ToObject (§7.1.18) for the values it can handle yet: objects are
-/// themselves, `undefined` and `null` a `TypeError`; wrapper objects for
-/// other primitives come with 1.13d, so those fail cleanly.
+/// ToObject (§7.1.18). A primitive's new wrapper object, which nothing
+/// else refers to, is kept until the running built-in returns, so the
+/// callers can allocate and run script code with it (D-129).
 pub(crate) fn to_object(it: &mut Interp<'_, '_>, v: Value) -> Completion {
-    super::primitives::to_object(it, v)
+    let o = super::primitives::to_object(it, v)?;
+    if o != v {
+        keep(it, o)?;
+    }
+    Ok(o)
 }
 
 /// SameValue (§7.2.10).
