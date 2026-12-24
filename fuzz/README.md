@@ -19,6 +19,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `object_model` | Random named-property operations (get, set, define with partial data and accessor descriptors, delete, prevent extensions) and element operations (get, set, delete, array length) on `ferrojs-vm` objects with prototype chains, checked against a Rust model of the spec algorithms; keys reach dictionary mode, indices reach sparse stores, and fresh strings held only by the heap catch missed tracer edges |
 
+| `string_ropes` | Random allocations, atoms, concatenations, appends, prepends, flattenings and reads of VM strings (task 1.17 ropes) agree with plain UTF-16 vectors and `concat`'s shape rules, optionally under GC stress with the heap verifier on |
+
 ## Running
 
 ```

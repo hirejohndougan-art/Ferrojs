@@ -118,3 +118,10 @@ path = "fuzz_targets/object_model.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "string_ropes"
+path = "fuzz_targets/string_ropes.rs"
+test = false
+doc = false
+bench = false
