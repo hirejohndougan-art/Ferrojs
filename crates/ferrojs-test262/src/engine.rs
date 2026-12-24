@@ -166,7 +166,6 @@ fn unnamed_thrown(value: &ferrojs::JsValue) -> Thrown {
     }
 }
 
-
 /// The body of a job thread: makes the engine, hands its interrupt flag to
 /// the runner, installs the host hooks and runs the script.
 fn run_in_fresh_engine(source: &str, stop: &mpsc::Sender<Arc<AtomicBool>>) -> Execution {
