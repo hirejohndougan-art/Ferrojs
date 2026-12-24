@@ -760,3 +760,15 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Decisions: D-130 (and D-095 to D-098, D-126 from the lanes)
 - Test262: 35817 (+23504 vs main, +8675 vs the last combine)
 - Next: 1.12g (in progress on `hold/1.12g`), then the last combine
+
+## 2026-12-24 07:00 UTC — combine run: 1.12g joins, all 17 held tasks combined
+- Result: partial (branch hold/combined, not merged: John's merge hold)
+- Changed: async functions combined with the other lanes. Fixed on the
+  way: anonymous async functions named by a variable or property were
+  constructors; the property index hash depended on heap layout. New
+  `tests/diff/async/async-combined.js`, also run under GC stress. Two
+  independent reviews: the first found the constructor bug, the second
+  nothing serious.
+- Decisions: D-131 (and D-099, D-100 from the lane)
+- Test262: 36313 (+24000 vs main, +496 vs the last combine)
+- Next: John's word to merge

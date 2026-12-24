@@ -2948,6 +2948,12 @@ planning document and gets logged here as each is implemented.
     before and 3.1 now, for a slightly higher mean (1.29 against
     1.14-1.29). `global_strings` is 16% below the last combine;
     `get_large` is +1.7%. This settles the open point in D-130.
+- **Benchmarks against `main`** (CI run 51530295483, its own Valgrind):
+  12 of 42 are 3% to 8% slower, all lanes' costs added up: `index_grow`
+  +7.8%, `global_strings` +7.2% (was +29%), `many_props` +6.9%,
+  `concat_index` +6.7%, `concat` +5.5%, `loop_with_calls` +4.8%,
+  `accessors` +4.6%, `properties` +3.2%. No single one was traced further
+  in this run. CI's bench job therefore fails on this branch.
 - **Rejected:** taking only the high bits of the single multiplication
   (faster on this benchmark by luck, up to 10.6 probes per hit in the
   simulation); D-099's shared field for bits 13-15 (two of its three

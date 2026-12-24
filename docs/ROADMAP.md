@@ -228,7 +228,7 @@ Order matters: each task builds on the ones above it.
   - [x] 1.12e (2026-12-24, on hold/combined) Classes: constructors, methods, fields, `super`.
     needs: 1.7, 1.8e
   - [x] 1.12f (2026-12-24, on hold/combined) Generators as state machines. needs: 1.7, 1.12c
-  - [ ] 1.12g Async functions and await. needs: 1.12f, 1.14
+  - [x] 1.12g (2026-12-24, on hold/combined) Async functions and await. needs: 1.12f, 1.14
 - 1.13 Basic built-ins (split 2026-12-22, D-063; hand-written, one file
   each under `crates/ferrojs-vm/src/builtins/`, with `// Step N.`
   comments; spec generation comes in Phase 2; Error types are 1.10c):
