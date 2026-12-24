@@ -118,18 +118,17 @@ impl Interp<'_, '_> {
         }
     }
 
-    /// `Flow::Suspend` from the instruction at `pc` (`len` bytes) of
+    /// `Flow::Suspend` from the instruction at `pc` of
     /// `code`: saves the frame into its generator and gives the value the
     /// frame returns: the generator (`GeneratorStart`) or the yielded
     /// iterator result (`Yield`).
-    pub(super) fn suspend(&mut self, code: &[u8], pc: usize, len: usize) -> Completion {
+    pub(super) fn suspend(&mut self, code: &[u8], pc: usize) -> Completion {
         let (insn, _) = decode(code, pc).expect("verified bytecode decodes");
         let (gen, value, state) = match insn {
             Instruction::GeneratorStart(o) => (self.reg(o.gen), self.reg(o.gen), START),
             Instruction::Yield(o) => (self.reg(o.gen), self.reg(o.value), YIELD),
             _ => unreachable!("only GeneratorStart and Yield suspend"),
         };
-        let _ = len;
         // Bytecode the compiler didn't make could name anything as the
         // generator: it must be a running (or just made) generator whose
         // cell fits this frame.

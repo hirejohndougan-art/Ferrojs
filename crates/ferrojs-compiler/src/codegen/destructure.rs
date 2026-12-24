@@ -236,6 +236,9 @@ impl Gen<'_> {
             self.asm.new_label(),
         );
         self.asm.bind(start);
+        // A generator's `return` resume inside the elements closes the
+        // iterator too (task 1.12f).
+        self.open_iterators.push((iter, done));
         for e in elements {
             let Some(e) = e else {
                 // An elision: IteratorStep, the value not read.
@@ -273,6 +276,7 @@ impl Gen<'_> {
             self.asm.iterator_rest(val, iter, next, done);
             self.store_dest_after(dest, val)?;
         }
+        self.open_iterators.pop();
         self.asm.bind(end);
         // A normal completion: IteratorClose unless done.
         self.asm.iterator_close(iter, done);

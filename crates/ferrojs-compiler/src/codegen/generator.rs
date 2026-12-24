@@ -66,14 +66,31 @@ impl Gen<'_> {
         self.free(t);
         self.asm.throw(dst);
         self.asm.bind(ret);
-        self.return_reg(dst);
+        self.return_reg(dst)?;
         self.asm.bind(next);
         Ok(())
     }
 
     /// Returns the value in `r` from the generator, through any open
-    /// `finally` blocks.
-    fn return_reg(&mut self, r: Reg) {
+    /// `finally` blocks, first closing the iterators of the array
+    /// patterns around it, innermost first (IteratorClose with a return
+    /// completion, §8.6.3, §13.15.5.2). No `try` statement can sit
+    /// between an array pattern and a `yield` in its elements, so these
+    /// are all inside the innermost `finally`.
+    fn return_reg(&mut self, r: Reg) -> CResult<()> {
+        let open: Vec<(Reg, Reg)> = self.open_iterators.iter().rev().copied().collect();
+        if !open.is_empty() {
+            let d = self.temp()?;
+            for (iter, done) in open {
+                // `done` is set first: if `return` throws, the pattern's
+                // handler must not close the iterator again (the throw
+                // then closes the outer patterns' iterators).
+                self.asm.mov(d, done);
+                self.asm.load_true(done);
+                self.asm.iterator_close(iter, d);
+            }
+            self.free(d);
+        }
         match self.finallies.last().map(|f| f.value) {
             None => self.asm.ret(r),
             Some(value) => {
@@ -81,6 +98,7 @@ impl Gen<'_> {
                 self.return_value(value);
             }
         }
+        Ok(())
     }
 
     /// `yield* e` (§15.5.5), its value in `dst`.
@@ -109,7 +127,7 @@ impl Gen<'_> {
         self.asm.jump_if_true(t, done);
         self.free(t);
         // A `return` the inner iterator finished: ReturnCompletion(value).
-        self.return_reg(result);
+        self.return_reg(result)?;
         // received = GeneratorYield(innerResult): the inner result object
         // as it is; the mode goes back into the next turn.
         self.asm.bind(yield_);

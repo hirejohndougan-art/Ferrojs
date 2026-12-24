@@ -149,6 +149,15 @@ const ABRUPT: &[&[&str]] = &[
     // Destructuring closes the generator: its finally runs.
     &["var log = ''; function* g() { try { yield 1; yield 2; } finally { log += 'f'; } } var [a] = g(); var result = a + log;"],
     &["var log = ''; function* g() { try { yield 1; } finally { log += 'f'; throw new SyntaxError(); } } try { var [a] = g(); } catch (e) { var result = e.constructor.name + log; }"],
+    // A `return` resume inside an array pattern closes its iterator,
+    // innermost first; a `throw` resume closes it through the handler.
+    &[IT, "function* g() { var x, y; [x = yield 1] = mk(0); } var it = g(); it.next(); var r = it.return(5); var result = r.value + log;"],
+    &[IT, "function* g() { var x, y; [[x = yield* [1]], y] = [mk(0), 2]; } var it = g(); it.next(); var r = it.return(5); var result = r.value + log;"],
+    &[IT, "function* g() { var x; [x = yield 1] = mk(0); } var it = g(); it.next(); try { it.throw(5); } catch (e) { var result = e + log; }"],
+    &[IT, "function* g() { var x; try { [x = yield 1] = mk(0); } finally { log += 'f'; } } var it = g(); it.next(); var result = it.return(6).value + log;"],
+    &["var n = 0; var inner = { [Symbol.iterator]() { return this; }, next() { return { done: false }; }, return() { n++; throw new RangeError(); } }; \
+       var outer = { [Symbol.iterator]() { return this; }, next() { return { done: false, value: inner }; }, return() { n += 10; return {}; } }; \
+       function* g() { var x; [[x = yield]] = outer; } var it = g(); it.next(); try { it.return(); } catch (e) { var result = e.constructor.name + n; }"],
 ];
 
 const DELEGATION: &[&[&str]] = &[

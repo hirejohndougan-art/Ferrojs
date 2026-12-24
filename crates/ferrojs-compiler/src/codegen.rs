@@ -910,6 +910,10 @@ struct Gen<'s> {
     /// Generator functions: the register holding the generator object
     /// once `GeneratorStart` has run (task 1.12f).
     generator: Option<Reg>,
+    /// The (iterator, done) registers of the array patterns whose
+    /// elements are being compiled, innermost last: a generator's
+    /// `return` resume there closes them (task 1.12f).
+    open_iterators: Vec<(Reg, Reg)>,
 }
 
 const MAX_OPERAND: u32 = i32::MAX as u32;
@@ -948,6 +952,7 @@ impl<'s> Gen<'s> {
             args_reg: None,
             lexical_this: None,
             generator: None,
+            open_iterators: Vec::new(),
         }
     }
 

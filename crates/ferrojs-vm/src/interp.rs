@@ -1811,7 +1811,7 @@ impl Interp<'_, '_> {
                 // A generator suspends (task 1.12f, D-097): its frame is
                 // saved and it returns the generator or the iterator
                 // result.
-                Flow::Suspend => match self.suspend(&code, pc, len) {
+                Flow::Suspend => match self.suspend(&code, pc) {
                     Ok(v) => Flow::Return(v),
                     Err(Thrown) => Flow::Throw,
                 },
