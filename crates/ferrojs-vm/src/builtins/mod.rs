@@ -17,6 +17,7 @@ mod error;
 mod generator;
 pub(crate) mod iterator;
 mod objects;
+mod promise;
 pub(crate) mod props;
 mod string;
 mod symbol;
@@ -28,6 +29,8 @@ pub(crate) use symbol::{SymbolIntrinsics, WellKnown};
 pub(crate) use unfinished::{
     unfinished_name, unfinished_own, unfinished_own_symbol, unfinished_symbol,
 };
+
+pub(crate) use promise::{run_job, PromiseIntrinsics};
 
 use ferrojs_bytecode::{Completion, ErrorKind, Thrown};
 use ferrojs_core::gc::{Global, Scope};
@@ -104,9 +107,32 @@ pub(crate) enum Builtin {
     GeneratorProtoNext,
     GeneratorProtoReturn,
     GeneratorProtoThrow,
+    // Promises (task 1.14).
+    Promise,
+    PromiseThen,
+    PromiseCatch,
+    PromiseFinally,
+    PromiseResolve,
+    PromiseReject,
+    PromiseWithResolvers,
+    PromiseTry,
+    /// A promise's resolve function (ECMA-262 §27.2.1.3.2).
+    ResolveFunction,
+    /// A promise's reject function (§27.2.1.3.1).
+    RejectFunction,
+    /// NewPromiseCapability's executor (§27.2.1.5 step 4).
+    CapabilityExecutor,
+    /// `finally`'s Then Finally function (§27.2.5.3 step 6a).
+    ThenFinally,
+    /// `finally`'s Catch Finally function (§27.2.5.3 step 6c).
+    CatchFinally,
+    /// Returns its captured value (§27.2.5.3 step 6a.iii).
+    ValueThunk,
+    /// Throws its captured value (§27.2.5.3 step 6c.iii).
+    Thrower,
 }
 
-const BUILTINS: [Builtin; 54] = [
+const BUILTINS: [Builtin; 69] = [
     Builtin::Error,
     Builtin::EvalError,
     Builtin::RangeError,
@@ -161,6 +187,21 @@ const BUILTINS: [Builtin; 54] = [
     Builtin::GeneratorProtoNext,
     Builtin::GeneratorProtoReturn,
     Builtin::GeneratorProtoThrow,
+    Builtin::Promise,
+    Builtin::PromiseThen,
+    Builtin::PromiseCatch,
+    Builtin::PromiseFinally,
+    Builtin::PromiseResolve,
+    Builtin::PromiseReject,
+    Builtin::PromiseWithResolvers,
+    Builtin::PromiseTry,
+    Builtin::ResolveFunction,
+    Builtin::RejectFunction,
+    Builtin::CapabilityExecutor,
+    Builtin::ThenFinally,
+    Builtin::CatchFinally,
+    Builtin::ValueThunk,
+    Builtin::Thrower,
 ];
 
 impl Builtin {
@@ -188,6 +229,7 @@ impl Builtin {
                 | Builtin::Object
                 | Builtin::Symbol
                 | Builtin::GeneratorFunction
+                | Builtin::Promise
         )
     }
 
@@ -364,6 +406,21 @@ pub(crate) fn call(
         | Builtin::GeneratorProtoNext
         | Builtin::GeneratorProtoReturn
         | Builtin::GeneratorProtoThrow => generator::call(it, b, this, args),
+        Builtin::Promise
+        | Builtin::PromiseThen
+        | Builtin::PromiseCatch
+        | Builtin::PromiseFinally
+        | Builtin::PromiseResolve
+        | Builtin::PromiseReject
+        | Builtin::PromiseWithResolvers
+        | Builtin::PromiseTry
+        | Builtin::ResolveFunction
+        | Builtin::RejectFunction
+        | Builtin::CapabilityExecutor
+        | Builtin::ThenFinally
+        | Builtin::CatchFinally
+        | Builtin::ValueThunk
+        | Builtin::Thrower => promise::call(it, b, callee, this, args, new_target),
         _ if b.error_type().is_some() => {
             let ty = b.error_type().expect("an error constructor");
             error::construct(it, ty, args, new_target)
@@ -510,6 +567,7 @@ pub(crate) fn make_intrinsics(
         });
     }
     intr.throw_type_error = Some(make_throw_type_error(s, tables, intr)?);
+    intr.promise = Some(promise::make_intrinsics(s, tables, intr)?);
     Ok(())
 }
 
@@ -563,7 +621,10 @@ pub(crate) fn install_globals(
     define_value(s, tables, global, "Object", object, METHOD)?;
     let sym = intr.symbols.as_ref().ok_or(())?;
     let v = value_of(&sym.constructor, s);
-    define_value(s, tables, global, "Symbol", v, METHOD)
+    define_value(s, tables, global, "Symbol", v, METHOD)?;
+    let p = intr.promise.as_ref().expect("made with the intrinsics");
+    let v = value_of(&p.constructor, s);
+    define_value(s, tables, global, "Promise", v, METHOD)
 }
 
 /// A new error object (with \[\[ErrorData\]\]) whose prototype is the
@@ -626,4 +687,19 @@ fn checked_len(it: &mut Interp<'_, '_>, units: Vec<u16>) -> Result<Vec<u16>, Thr
         return it.fail();
     }
     Ok(units)
+}
+
+/// Property `key` (an atom offset) of object `o` or its prototypes, if
+/// any (task 1.14's promise code).
+fn lookup(it: &Interp<'_, '_>, o: Value, key: u32) -> Option<PropertyValue> {
+    let nogc = it.s.nogc();
+    let key = nogc.handle::<JsString>(key)?;
+    let mut cur = crate::interp::cell_of::<Object>(nogc, o, crate::CellKind::Object);
+    while let Some(obj) = cur {
+        if let Some((v, _)) = object::get_own(nogc, obj, key) {
+            return Some(v);
+        }
+        cur = object::prototype(nogc, obj);
+    }
+    None
 }

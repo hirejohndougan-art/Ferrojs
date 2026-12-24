@@ -46,7 +46,7 @@ const HIDDEN: Attrs = Attrs(Attrs::WRITABLE.0 | Attrs::CONFIGURABLE.0);
 
 /// The parameter map of mapped arguments object `o`.
 fn param_map<'a>(nogc: NoGc<'a>, o: Gc<'_, Object>) -> Option<Gc<'a, Elements>> {
-    if nogc.read_u64(o, 0) & object::ARGS_MAP == 0 {
+    if !object::is_args_map_header(nogc.read_u64(o, 0)) {
         return None;
     }
     nogc.read_ref(o, object::internal_word(nogc, o))

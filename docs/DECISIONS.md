@@ -2163,3 +2163,107 @@ planning document and gets logged here as each is implemented.
   switches on an operand (worse code, and it only delays the problem by
   three ops); lowering the 150 to a smaller fixed number (that would
   weaken the check for no reason).
+## D-110 Internal slots on objects
+- **Status:** Accepted (autopilot, 2026-12-22, task 1.14; branch
+  `hold/1.14`, held until John lifts the merge hold)
+- **Choice:** header flag `INTERNALS` (bit 12) marks an object whose
+  cell has, after the inline slots and a function's internal word, one
+  word (tag, slot count) and that many value slots, traced by the
+  `Tracer`. Tags are engine-wide (`object::tag`). Promises keep
+  [[PromiseState]], [[PromiseResult]], the reaction lists and
+  [[PromiseIsHandled]] there; reactions, job records and the state of
+  anonymous built-in functions (resolving functions, the capability
+  executor, `finally`'s helpers) are internal objects with prototype
+  `null` that script code never sees. Later built-ins with internal
+  slots (Map, typed arrays, generators) can use the same layout.
+- **Rejected:** a new cell kind per record (a tracer branch and kind
+  byte for each); hidden properties (no symbols yet, and they would
+  show through reflection); storing state in spare inline slots (the
+  shape can claim them for user properties).
+
+## D-111 Built-ins call script code by nesting the interpreter
+- **Status:** Accepted (autopilot, 2026-12-22, task 1.14)
+- **Choice:** `Interp::call_value` / `construct_value` run a closure in
+  a new entry frame (no caller) above everything on the frame stack,
+  with a nested dispatch loop (`run_loop`); built-ins and host functions
+  run directly. A throw comes back as `Err` with the exception pending;
+  `take_exception` lets a built-in catch it but never catches
+  termination or out-of-memory. Built-ins keep values across calls and
+  allocations in frame-stack temporaries (`push_temp` / `pop_temps`),
+  which the collector traces; `call_value` keeps the callee and the
+  arguments there for the call. Every call from a built-in, whatever
+  the callee (a built-in calling a built-in recurses on the Rust stack
+  too), counts toward a nesting limit of 300 (`MAX_NATIVE_DEPTH`, a
+  RangeError beyond): the heaviest path found needs about 1.3 MiB of
+  Rust stack at the limit in a debug build (under a 2 MiB test thread)
+  and well under 512 KiB in release. Embedders should run the engine on
+  a thread with at least 1 MiB of stack.
+- **Rejected:** continuation-passing built-ins that return to the
+  dispatch loop (every spec algorithm that calls user code would have
+  to be split into resumable states; needed later for generators, not
+  for promises); a separate handle-stack scope per built-in (the
+  interpreter owns the scope, so nested scopes can't call back in).
+
+## D-112 Jobs are engine records, ordered by the host
+- **Status:** Accepted (autopilot, 2026-12-22, task 1.14)
+- **Choice:** a queued job is an internal object (PromiseReactionJob or
+  PromiseResolveThenableJob) kept in `Tables::jobs` under a fresh id
+  (a `Global` root) and the id goes to `Host::enqueue_job` (D-041);
+  `Vm::run_jobs` asks `Host::next_job` until it returns `None`, running
+  each in its own root scope. `Vm::run_script` doesn't run jobs; the
+  embedding API's `Engine::run` runs the script, then the jobs (also
+  after a script that threw, but not after termination or
+  out-of-memory), reporting the first error and draining the rest of
+  the queue after a job's uncaught exception. Jobs still queued after
+  termination or out-of-memory run on the next `run_jobs` (the host
+  contract in `host.rs`).
+- **Rejected:** a queue inside the engine that ignores the host hook
+  (D-008 makes job order the embedder's); the host owning job records
+  (they hold heap references, D-041).
+
+## D-113 SpeciesConstructor without symbols
+- **Status:** Accepted (autopilot, 2026-12-22, task 1.14)
+- **Choice:** until symbols exist (1.13c) the only @@species property
+  would be `%Promise%`'s getter, which returns its `this`. So
+  SpeciesConstructor(O, %Promise%) takes C = O.constructor as the
+  species exactly when C is `%Promise%` or has it on its prototype
+  chain, otherwise the default; observably identical to the spec while
+  no script can make a symbol-keyed property. When 1.13c lands, the
+  `Promise[@@species]` getter is added and the emulation is replaced by
+  Get(C, @@species). `Promise.prototype[@@toStringTag]` waits for the
+  same task.
+- **Rejected:** ignoring O.constructor (wrong for subclass-like
+  constructors and for the TypeError on a non-object constructor).
+
+## D-114 No rejection tracking yet
+- **Status:** Accepted (autopilot, 2026-12-22, task 1.14)
+- **Choice:** HostPromiseRejectionTracker does nothing: an unhandled
+  rejection is silent (Node prints it and exits with an error, so the
+  differential corpus avoids them). A `Host` hook for it comes with the
+  embedding work that needs it. Related gap: `Invoke` on a primitive
+  `this` (in `catch`/`finally`) finds no method, since primitive
+  prototypes don't exist yet; it becomes GetV with 1.13d.
+- **Rejected:** printing unhandled rejections from the engine (that is
+  the host's policy, D-008).
+
+## D-099 Combining 1.12d and 1.14: header bits 13-15 name the internal-word objects
+- **Status:** Accepted (autopilot, 2026-12-24). Merge of `hold/1.14`
+  into lane D's `hold/1.12g` (1.12g builds on both).
+- **Problem:** 1.12d gave mapped arguments objects header bit 12
+  (`ARGS_MAP`, D-095); 1.14 gave objects with internal value slots the
+  same bit (`INTERNALS`, D-110). Bits 8-15 are all in use.
+- **Choice:** `INTERNALS` keeps bit 12. Bits 13-15 become one field for
+  the non-function objects with an internal word: bit 13 an array
+  iterator (kind in bits 14-15, as in D-126), bit 14 alone a generator
+  (D-097), bit 15 alone a mapped arguments object. The checks go through
+  `object::is_args_map_header` and `is_generator_header`, which compare
+  the whole field. `object::internals` finds the slots after any
+  internal word (`HAS_INTERNAL_WORD`), the same rule the tracer uses.
+  The merge also takes 1.14's `nested` call path for built-ins (depth
+  limit 300, D-111/D-070); a generator resume counts one level.
+- **Rejected:** moving arguments objects and iterators onto 1.14's
+  internal slots (a rewrite of two held tasks inside a merge); widening
+  the header's flag byte (the inline count and shape share the word).
+- **Note for John:** the same collision appears whenever `hold/1.12d`
+  (or anything built on it) and `hold/1.14` are merged; this entry is
+  the resolution.

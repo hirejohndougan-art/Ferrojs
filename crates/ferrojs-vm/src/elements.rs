@@ -693,7 +693,7 @@ fn regrow(
 /// non-configurable. Doesn't change an array's length. Returns whether
 /// the element is gone.
 pub fn delete(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> bool {
-    if nogc.read_u64(o, 0) & object::ARGS_MAP != 0 {
+    if object::is_args_map_header(nogc.read_u64(o, 0)) {
         // A mapped arguments object stops aliasing the parameter (task
         // 1.12d, D-095).
         crate::arguments::unmap(nogc, o, index);
