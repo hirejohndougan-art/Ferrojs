@@ -9,6 +9,7 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 | `bytecode_verify` | Any bytes through the bytecode verifier: no panics; accepted code disassembles, re-encodes to the same instructions, and runs on the toy context without panicking |
 | `bytecode_asm` | Random instructions, long runs and labels through the assembler: unbound labels are reported, the code decodes to what was emitted, every jump lands on its label, the label table agrees, and each instruction is at its narrowest width |
 | `value_roundtrip` | Every constructor's output is accepted by the checked decoder and decodes to what went in; `Value::number` keeps value, sign of zero and the right int32/double form |
+| `gc_stress` | Generated allocation-heavy scripts (objects, ropes, closures, getters, thrown values) print the same and end the same way with and without GC stress on a small heap; the generator must only make scripts FerroJS runs |
 
 ## Running
 

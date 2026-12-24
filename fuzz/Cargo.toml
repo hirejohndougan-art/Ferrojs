@@ -77,6 +77,9 @@ bench = false
 [[bin]]
 name = "json_parse"
 path = "fuzz_targets/json_parse.rs"
+
+name = "gc_stress"
+path = "fuzz_targets/gc_stress.rs"
 test = false
 doc = false
 bench = false
