@@ -2980,3 +2980,31 @@ planning document and gets logged here as each is implemented.
   dispatch-flat set; more cases there make that check slower and noisier)
   or to `benches/scaling.rs` (lanes 1.12b and later edit it); checking
   results inside the benchmark (gungraun would count the check).
+
+## D-133 The Test262 runner and its baseline gate are tested end to end
+- **Status:** Accepted (autopilot, 2026-12-24)
+- **Context:** the conformance number and the "never shrink the
+  baseline" rule rest on `ferrojs-test262`: file discovery, the runs each
+  test's flags require, the harness prelude, the verdict rules and the
+  binary's `--baseline`/`--write-baseline` handling. It had unit tests
+  for its parts, but nothing ran the whole path, and nothing checked the
+  binary's rule that a run with regressions never rewrites the baseline.
+- **Decision:** two integration test files. `tests/suite.rs` builds a
+  small fake checkout in a temp directory (29 runs from 19 test files,
+  plus fixtures, non-`.js` files and 5 files that must be skipped) and
+  runs `run_suite` with a scripted engine, checking every job id, every
+  prelude kind, skip counts, `--filter`/`--no-intl`/CanBlock selection,
+  verdicts and the per-area and per-feature counts. `tests/baseline_gate.rs`
+  runs the real `test262` binary on FerroJS with the gate's arguments
+  (same file for both flags) and checks: a regression exits 1 and leaves
+  the file byte-for-byte unchanged, even when other tests newly pass; a
+  clean run adds new passes and keeps entries it didn't run; a filtered
+  run only judges what it ran; a missing baseline file or suite exits 2.
+  Both files were checked against mutations of the rules they guard
+  (writing the baseline despite regressions; dropping unrun entries):
+  each mutation fails at least two tests.
+- **Rejected:** a `tempfile` dev-dependency (needs a deny review for a
+  few temp directories; `std::env::temp_dir` plus the process id, as
+  `ferrojs-cli`'s tests do, is enough); running a slice of the real
+  Test262 checkout (slow, needs the network, and its results move as
+  the engine grows, so it can't pin exact counts).
