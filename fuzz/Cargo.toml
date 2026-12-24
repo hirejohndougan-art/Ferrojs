@@ -94,3 +94,10 @@ path = "fuzz_targets/gen_script.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "gc_heap"
+path = "fuzz_targets/gc_heap.rs"
+test = false
+doc = false
+bench = false

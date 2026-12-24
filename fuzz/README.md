@@ -13,6 +13,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `gen_script` | Valid scripts generated from the input (bindings, operators, objects, functions, closures, `new`, loops, `try`/`throw`) run on a large heap, a small heap and under GC stress with the heap verifier: printed output and outcome must match, and compiler output must verify |
 
+| `gc_heap` | Random allocations (every size class and multi-chunk large cells), reference stores, root changes and collections on a `ferrojs-core` heap against a model: allocations are aligned, zeroed, non-overlapping and get the predicted slot size; after each collection exactly the reachable cells are live and unchanged, and the byte counts match |
+
 ## Running
 
 ```
