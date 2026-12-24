@@ -1,4 +1,4 @@
-//! Control flow and closures (side task, D-125): exceptions, `finally`,
+//! Control flow and closures (side task, D-132): exceptions, `finally`,
 //! closure creation, upvalue access, recursion and unwinding through
 //! several frames. None of these had a benchmark: `interp` covers plain
 //! calls, globals and property access, and `scaling` covers strings,

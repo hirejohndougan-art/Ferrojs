@@ -1,5 +1,5 @@
 //! The control-flow and closure workloads of `benches/control.rs` (side
-//! task, D-125), kept here so a unit test can check that each one runs to
+//! task, D-132), kept here so a unit test can check that each one runs to
 //! completion and returns what Node.js returns. A workload that threw
 //! would still be measured, and the benchmark would time the wrong thing.
 

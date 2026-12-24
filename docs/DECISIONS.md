@@ -1783,3 +1783,25 @@ planning document and gets logged here as each is implemented.
   the end, wasting Actions minutes on the private repo, D-026); a
   `timeout-minutes` or retry for the macOS job (runner capacity is
   GitHub's side; re-running is enough).
+
+## D-132 Control-flow and closure benchmarks, with checked results
+
+- **Status:** Accepted (autopilot, 2026-12-24; held on `hold/side-control-bench`, not merged: merge hold)
+- **Context:** the instruction-count benchmarks covered plain calls,
+  globals, property access, strings, elements, shapes and the GC, but
+  nothing timed exceptions, `finally`, closure creation, upvalues,
+  recursion or unwinding, all of which are on main (1.6c, 1.6d, 1.10a,
+  1.10c). A benchmark whose script throws is still measured and still
+  passes the 3% check, timing the wrong thing.
+- **Decision:** a new `control` benchmark group (`benches/control.rs`)
+  with ten workloads; their sources, sizes and expected results live in
+  `ferrojs_bench::control`, and a unit test runs each one and checks the
+  number it returns against Node.js. Two are scaling pairs (D-066):
+  `throw_catch_n/_2n` (a throw must not get dearer with earlier throws)
+  and `deep_unwind_n/_2n` (unwinding 400 vs 800 frames must be linear).
+  The group is not part of `tools/dispatch-flat.sh`, which stays on
+  `interp`.
+- **Rejected:** adding the workloads to `benches/interp.rs` (it is the
+  dispatch-flat set; more cases there make that check slower and noisier)
+  or to `benches/scaling.rs` (lanes 1.12b and later edit it); checking
+  results inside the benchmark (gungraun would count the check).
