@@ -8,6 +8,7 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 | `value_bits` | Any 64 bits through `Value::from_bits_checked`: accepted bits decode and re-encode to the same bits |
 | `bytecode_verify` | Any bytes through the bytecode verifier: no panics; accepted code disassembles, re-encodes to the same instructions, and runs on the toy context without panicking |
 | `value_roundtrip` | Every constructor's output is accepted by the checked decoder and decodes to what went in; `Value::number` keeps value, sign of zero and the right int32/double form |
+| `engine_api` | Sequences of embedding-API operations (host functions that return, throw, echo or log their arguments; scripts that store results in globals; global `var`/`let`/`const` redeclaration and the TDZ; interrupt; stack overflow; a too-long string; a full heap), sometimes with GC stress: after each step every global matches a model of what ECMA-262 says it holds |
 
 ## Running
 

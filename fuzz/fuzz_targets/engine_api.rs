@@ -370,25 +370,29 @@ fuzz_target!(|input: Input| {
                 let s = slot(*s);
                 let b = behavior.clone();
                 let log = model.log.clone();
-                engine
-                    .register(&format!("h{s}"), move |args| match &b {
-                        Behavior::Return(p) => Ok(p.host()),
-                        Behavior::Throw(p) => Err(p.host()),
-                        Behavior::Echo(n) => Ok(args
-                            .get(usize::from(*n))
-                            .cloned()
-                            .unwrap_or(JsValue::Undefined)),
-                        Behavior::ReturnObject(f) => Ok(if *f {
-                            JsValue::Function
-                        } else {
-                            JsValue::Object
-                        }),
-                        Behavior::Log => {
-                            log.borrow_mut().push(args.to_vec());
-                            Ok(JsValue::Undefined)
-                        }
-                    })
-                    .expect("register: the live data is tiny, so a function fits");
+                let registered = engine.register(&format!("h{s}"), move |args| match &b {
+                    Behavior::Return(p) => Ok(p.host()),
+                    Behavior::Throw(p) => Err(p.host()),
+                    Behavior::Echo(n) => Ok(args
+                        .get(usize::from(*n))
+                        .cloned()
+                        .unwrap_or(JsValue::Undefined)),
+                    Behavior::ReturnObject(f) => Ok(if *f {
+                        JsValue::Function
+                    } else {
+                        JsValue::Object
+                    }),
+                    Behavior::Log => {
+                        log.borrow_mut().push(args.to_vec());
+                        Ok(JsValue::Undefined)
+                    }
+                });
+                match registered {
+                    Ok(()) => {}
+                    // See `Op::Exhaust`.
+                    Err(_) if exhausted => return,
+                    Err(e) => panic!("register: the live data is tiny, so a function fits: {e}"),
+                }
                 model.hosts[s] = Some(behavior.clone());
                 verify(&engine, &model, tainted, "after register");
                 continue;
@@ -436,7 +440,8 @@ fuzz_target!(|input: Input| {
                     Err((v, name)) => Expect::Threw(v, name),
                 };
                 let r = run(&mut engine, &flag, &script);
-                if r.is_none() {
+                if r.is_none() || (exhausted && matches!(r, Some(Err(Error::OutOfMemory)))) {
+                    // The watchdog stopped it, or see `Op::Exhaust`.
                     tainted = true;
                     continue;
                 }
@@ -558,11 +563,16 @@ fuzz_target!(|input: Input| {
                 continue;
             }
             Op::Exhaust => {
-                if gc_stress || exhausted || !input.heap_chunks.is_multiple_of(8) {
+                if gc_stress || exhausted || input.heap_chunks % 8 != 7 {
                     // Filling the heap is the slowest operation by far
                     // (with one collection per allocation, far too slow):
-                    // once per input, on the smallest heap, is enough to
-                    // check recovery.
+                    // once per input is enough to check recovery. Only on
+                    // the largest heap: small cells of one size class
+                    // share 256 KiB chunks (D-022), and a chunk that
+                    // still holds one live cell can't serve another
+                    // class, so after one class has filled a 2 MiB heap
+                    // there may be no chunk left for a cell of another
+                    // size (an error object). That is the heap's design.
                     continue;
                 }
                 exhausted = true;
@@ -577,6 +587,10 @@ fuzz_target!(|input: Input| {
             }
         };
         match run(&mut engine, &flag, &script) {
+            // See `Op::Exhaust`: fragmentation can outlast a full heap.
+            Some(Err(Error::OutOfMemory)) if exhausted && !matches!(op, Op::Exhaust) => {
+                tainted = true
+            }
             Some(r) if !tainted => check(&r, &expect, &script),
             Some(_) => {}
             None => tainted = true,
