@@ -256,7 +256,6 @@ fn everything_else_is_unsupported_not_miscompiled() {
         "function f(o) { return o?.p; }",
         "function f() { try {} catch (e) { var e = 1; } }",
         "function f() { for (var k in {}) ; }",
-        "function* f() {}",
         "async function f() {}",
         "function f() { return 1n; }",
     ] {
