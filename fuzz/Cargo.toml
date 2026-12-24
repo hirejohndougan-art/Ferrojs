@@ -101,3 +101,10 @@ path = "fuzz_targets/gc_heap.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "test262_metadata"
+path = "fuzz_targets/test262_metadata.rs"
+test = false
+doc = false
+bench = false

@@ -15,6 +15,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `gc_heap` | Random allocations (every size class and multi-chunk large cells), reference stores, root changes and collections on a `ferrojs-core` heap against a model: allocations are aligned, zeroed, non-overlapping and get the predicted slot size; after each collection exactly the reachable cells are live and unchanged, and the byte counts match |
 
+| `test262_metadata` | Test262 front matter through the runner's metadata parser: any text never panics and only the block decides the answer; a random `Metadata` written in many YAML spellings parses back to itself, and planted mistakes are rejected |
+
 ## Running
 
 ```
