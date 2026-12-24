@@ -199,7 +199,7 @@ pub fn is_js_whitespace(c: char) -> bool {
             | '\r'
             | '\u{2028}'
             | '\u{2029}'
-    ) || (c.is_whitespace() && !c.is_ascii())
+    ) || (c.is_whitespace() && !c.is_ascii() && c != '\u{85}')
 }
 
 /// StringToNumber (ECMA-262 §7.1.4.1.1): NaN unless the whole string,

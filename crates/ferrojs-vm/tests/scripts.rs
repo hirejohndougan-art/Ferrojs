@@ -71,7 +71,8 @@ fn run_scripts(vm: &mut Vm, sources: &[&str]) -> String {
                         | ErrorKind::PropertyRefused
                         | ErrorKind::HostResult
                         | ErrorKind::NotAConstructor
-                        | ErrorKind::BadInstanceOf,
+                        | ErrorKind::BadInstanceOf
+                        | ErrorKind::NotIterable,
                     ) => "throw:TypeError".into(),
                     Some(ErrorKind::GlobalRedeclaration) => "throw:SyntaxError".into(),
                     Some(ErrorKind::StackOverflow) => "throw:RangeError".into(),
@@ -280,9 +281,9 @@ fn reading_an_unknown_computed_key_interns_nothing() {
 
 #[test]
 fn inherited_object_prototype_names_fail_cleanly() {
+    // Object.prototype's own methods exist since 1.13a; the Annex B
+    // ones don't yet.
     for src in [
-        "var o = {}; var result = o.toString;",
-        "var o = {}; var result = 'hasOwnProperty' in o;",
         "var o = {}; o.__proto__ = { a: 1 };",
         "var o = {}; var result = o.__proto__;",
         "var o = {}; o['__proto__'] = 1;",
@@ -370,20 +371,11 @@ fn errors_match_node() {
 
 #[test]
 fn to_string_of_what_needs_script_code_fails_cleanly() {
-    // Calling script functions from built-ins (ToPrimitive on ordinary
-    // objects, getters) and wrapper objects come later (1.13).
-    for src in [
-        "var result = String({});",
-        "var result = String(function () {});",
-        "var result = new String('a');",
-        "var result = String({ toString: function () { return 'x'; } });",
-        "var result = new Error({ toString: function () { return 'x'; } });",
-        "var e = new Error('m'); var o = { get name() { return 'g'; } }; o.toString = e.toString; var result = o.toString();",
-        "var result = new Error('m', { get cause() { return 1; } });",
-        "var result = String.prototype;",
-        "var result = String.fromCharCode;",
-        "String.prototype.foo = 1;",
-    ] {
+    // Built-ins call script functions since 1.13a (builtin_object.rs),
+    // Function.prototype.toString exists since 1.13b, wrapper objects
+    // since 1.13d and String's functions since 1.13e; `String.raw` and
+    // `normalize` come later.
+    for src in ["var result = String.raw;", "var result = 'a'.normalize();"] {
         let f = compile_script_source(src).unwrap();
         assert_eq!(
             vm(false).run_script(&f).unwrap(),
@@ -504,14 +496,14 @@ fn function_objects_match_node_2() {
     match_node(FUNCTION_OBJECT_CASES_2);
 }
 
-/// `Function.prototype`'s methods don't exist yet: a function base
-/// fails cleanly instead of answering `undefined` or `false`.
+/// `Function.prototype`'s `arguments` and `caller` accessors don't exist
+/// yet: a function base fails cleanly instead of answering `undefined` or
+/// `false`.
 #[test]
 fn missing_function_prototype_names_fail_cleanly() {
     for src in [
-        "function f() {} var result = typeof f.call;",
-        "function f() {} var result = 'apply' in f;",
-        "function f() {} var result = f.bind;",
+        "function f() {} var result = typeof f.caller;",
+        "function f() {} var result = 'arguments' in f;",
     ] {
         let got = run_scripts(&mut vm(false), &[src]);
         assert!(got.starts_with("throw:"), "{src}: {got}");
@@ -519,9 +511,150 @@ fn missing_function_prototype_names_fail_cleanly() {
     // An own property of that name is fine.
     let got = run_scripts(
         &mut vm(false),
-        &["function f() {} f.call = 3; var result = f.call;"],
+        &["function f() {} f.caller = 3; var result = f.caller;"],
     );
     assert_eq!(got, "n:4008000000000000");
+}
+
+/// `Function.prototype.call`, `apply`, `bind` and `toString` (task
+/// 1.13b, D-090 to D-093), checked against Node, with and without GC
+/// stress (bound functions hold their target, `this` and arguments in a
+/// traced cell).
+const FUNCTION_METHOD_CASES: &[&[&str]] = &[
+    &["function f(a, b) { return this.x + a + b; } var result = f.call({ x: 1 }, 2, 3);"],
+    &["function f(a, b) { return this.x + a + b; } var result = f.apply({ x: 1 }, { length: 2, 0: 2, 1: 3 });"],
+    &["function f() { return this; } function top() { return this; } var result = f.apply(null) === top() && f.call() === top() && f.call(undefined) === top();"],
+    &["function f(a) { return a; } var result = f.apply(null, undefined);"],
+    &["function f(a, b) { return a + b; } var result = f.apply(null, { length: 3.7, 0: 'p', 1: 'q', 2: 'r' });"],
+    &["function f(a, b) { return '' + a + b; } var result = f.apply(null, { length: -1, 0: 1 });"],
+    &["function f(a, b) { return '' + a + b; } var result = f.apply(null, { length: '2', 0: 1, 1: 2 });"],
+    &["function f(a, b) { return '' + a + b; } var result = f.apply(null, f.bind(null, 1, 2));"],
+    &["function f(a, b, c) { return this.x + a + b + c; } var g = f.bind({ x: 'x' }, 'a'); var result = g('b', 'c') + g.length + g.name;"],
+    &["function f(a, b, c) {} var result = f.bind(null, 1, 2, 3, 4).length + ',' + f.bind().length;"],
+    &["function f() {} f.name; var g = f.bind(); var h = g.bind(); var result = h.name + ',' + typeof h + ',' + h.prototype;"],
+    &["var o = { f: () => 0 }; var result = typeof o.f.bind(null) + o.f.bind(null).name;"],
+    &["function P(a, b) { this.s = a + b; } var B = P.bind({ ignored: 1 }, 'a'); var p = new B('b'); var result = p.s + (p instanceof P) + (p instanceof B);"],
+    &["function P(a, b, c) { this.s = '' + a + b + c; } var B = P.bind(null, 1).bind(null, 2); var result = new B(3).s;"],
+    &["function P() { return new.target === P; } var B = P.bind(null); var result = new B() instanceof P;"],
+    &["var E = TypeError.bind(null, 'boom'); var e = new E(); var result = e.message + (e instanceof TypeError) + (e instanceof E);"],
+    &["var result = String.bind(null, 'x')();"],
+    &["function f(a) { return this.v + a; } var result = f.call.call(f, { v: 1 }, 2);"],
+    &["function f(a) { return this.v + a; } var result = f.apply.apply(f, { length: 2, 0: { v: 3 }, 1: { length: 1, 0: 4 } });"],
+    &["function f(a) { return this.v + a; } var result = f.call.bind(f, { v: 5 })(6);"],
+    &["function f(a) { return a; } var c = f.call; var result = c.call(f, null, 'via call');"],
+    &["function rec(n) { return n === 0 ? 'done' : rec.call(null, n - 1); } var result = rec(500);"],
+    &["'use strict'; function rec(n) { return n === 0 ? 'tail' : rec.apply(null, { length: 1, 0: n - 1 }); } var result = rec(500);"],
+    &["function s() { 'use strict'; return this; } var result = s.call(5) + ',' + s.call(undefined) + ',' + s.bind('b')() + ',' + s.apply(null);"],
+    &["var result; try { var f = function () {}; f.call.call(1); } catch (e) { result = e.name; }"],
+    &["var result; try { (function () {}).apply(null, 1); } catch (e) { result = e.name; }"],
+    &["var result; try { (function () {}).apply(null, 'ab'); } catch (e) { result = e.name; }"],
+    &["var result; try { var f = function () {}; new f.call(); } catch (e) { result = e.name; }"],
+    &["var result; try { new ((() => 1).bind(null))(); } catch (e) { result = e.name; }"],
+    &["var result; try { var f = function () {}; f.bind.call({}); } catch (e) { result = e.name; }"],
+    &["var result; try { var f = function () {}; f.toString.call(1); } catch (e) { result = e.name; }"],
+    &["var result; try { var f = function () {}; new f.bind(); } catch (e) { result = e.name; }"],
+    &["function f() {} var result = f.call.length + ',' + f.apply.length + ',' + f.bind.length + ',' + f.toString.length + f.call.name + f.apply.name + f.bind.name + f.toString.name;"],
+    &["var f = function () {}; var result = f.call.call === f.call && typeof f.call.bind(null) === 'function';"],
+    &["function f(a) { return this.k + a; } var g = f; for (var i = 0; i < 50; i++) g = g.bind({ k: i }, i); var result = g() + g.name.length;"],
+    &["function f() { return 'g'; } var o = { get p() { return 1; } }; var result = f.call(o) + o.p;"],
+];
+
+#[test]
+fn function_methods_match_node() {
+    match_node(FUNCTION_METHOD_CASES);
+}
+
+/// `Function.prototype.toString` (minimal, D-093): NativeFunction syntax
+/// for every function, with the name of a built-in or a script function.
+#[test]
+fn function_to_string_is_native_function_syntax() {
+    for (src, want) in [
+        (
+            "function f(a) { return a; } var result = f.toString();",
+            "function f() { [native code] }",
+        ),
+        (
+            "function f() {} var result = f.call.toString();",
+            "function call() { [native code] }",
+        ),
+        (
+            "function f() {} var result = String(f.bind());",
+            "function () { [native code] }",
+        ),
+        (
+            "var result = String(String);",
+            "function String() { [native code] }",
+        ),
+        (
+            "var result = TypeError.toString();",
+            "function TypeError() { [native code] }",
+        ),
+        (
+            "var o = { get x() {} }; var result = (() => 1).toString();",
+            "function () { [native code] }",
+        ),
+    ] {
+        let mut vm = vm(true);
+        let got = run_scripts(&mut vm, &[src]);
+        assert_eq!(got, show_text(want), "{src}");
+    }
+}
+
+fn show_text(t: &str) -> String {
+    let units: Vec<String> = t.encode_utf16().map(|u| format!("{u:x}")).collect();
+    format!("s:{}", units.join(","))
+}
+
+/// A cycle through `apply` (`a = [apply, a]`) never reaches a function:
+/// it ends in a `RangeError` instead of looping.
+#[test]
+fn apply_cycles_end_in_a_range_error() {
+    let got = run_scripts(
+        &mut vm(false),
+        &["var ap = (function () {}).apply; var a = { length: 2, 0: ap }; a[1] = a; var result; try { ap.apply(ap, a); } catch (e) { result = e.name; }"],
+    );
+    assert_eq!(got, show_text("RangeError"));
+}
+
+/// Review of 1.13b: long unwrapping work is bounded (and linear), so
+/// these end quickly in an error instead of running for minutes.
+#[test]
+fn long_call_apply_chains_are_bounded() {
+    for (src, want) in [
+        (
+            "var ap = (function () {}).apply; var a = { length: 65536, 0: ap }; a[1] = a; var result; try { ap.apply(ap, a); } catch (e) { result = e.name; }",
+            "RangeError",
+        ),
+        (
+            "var c = (function () {}).call; var a = { length: 65536 }; for (var i = 0; i < 65536; i++) a[i] = c; var result; try { c.apply(c, a); } catch (e) { result = e.name; }",
+            "RangeError",
+        ),
+        (
+            "var f = function () { return 'end'; }; for (var i = 0; i < 1000; i++) f = f.bind(null, i); var result = f() + (new f() instanceof f);",
+            "endtrue",
+        ),
+    ] {
+        let start = std::time::Instant::now();
+        let got = run_scripts(&mut vm(false), &[src]);
+        assert_eq!(got, show_text(want), "{src}");
+        assert!(start.elapsed().as_secs() < 20, "{src} took too long");
+    }
+}
+
+/// Bound functions survive collections: target, `this` and arguments
+/// live only in the bound function's cell.
+#[test]
+fn bound_functions_survive_collections() {
+    let mut vm = vm(true);
+    let got = run_scripts(
+        &mut vm,
+        &[
+            "function mk() { var t = { v: 'this' }; return (function (a, b) { return this.v + a + b; }).bind(t, 'A'); } var g = mk();",
+            "var junk = {}; for (var i = 0; i < 200; i++) junk = { n: junk, s: 'x' + i };",
+            "var result = g('B');",
+        ],
+    );
+    assert_eq!(got, show_text("thisAB"));
 }
 
 #[test]

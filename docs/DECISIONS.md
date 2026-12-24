@@ -1783,3 +1783,527 @@ planning document and gets logged here as each is implemented.
   the end, wasting Actions minutes on the private repo, D-026); a
   `timeout-minutes` or retry for the macOS job (runner capacity is
   GitHub's side; re-running is enough).
+
+## D-070 Built-ins call script code through nested entry frames
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.13a (lane A,
+  held for John's merge).
+- **Choice:** a built-in calls a function with `Interp::call_value`: a
+  closure runs in a new entry frame (no caller) pushed above everything
+  on the frame stack, by a nested run of the dispatch loop that returns
+  when that frame returns or throws; a built-in or host function runs
+  directly. Values a built-in still needs after a call or an allocation
+  are kept reachable as temporaries pushed on the frame stack
+  (`push_temp`, `props::keep`); `builtins::call` drops each built-in's
+  temporaries when it returns. At most 400 such calls nest (each nests
+  the dispatch loop on the Rust stack); deeper is a `RangeError`, like a
+  full frame stack. Built-in-to-built-in calls count too, so a
+  `toString` that is `toLocaleString` ends in a `RangeError`, not a
+  native stack overflow. The code is the same text as lane 1.14's
+  (D-111 on `hold/1.14`), so whichever lane merges first carries it and
+  the other merges without a design conflict.
+  With it, OrdinaryToPrimitive, ToPropertyKey and ToString of objects,
+  getters and setters in built-ins, and InstallErrorCause's getter work;
+  `Error.prototype.toString` no longer needs its own recursion limit.
+  This task adds `Object` (constructor, 20 functions) and
+  `Object.prototype`'s six methods, the abstract operations in
+  `builtins/props.rs` (property keys as indices or atoms,
+  \[\[GetOwnProperty\]\], \[\[DefineOwnProperty\]\] with an array's
+  `length`, OrdinarySet, To/FromPropertyDescriptor, ...), and
+  `Intrinsics::array_prototype` (same text as lane 1.12b's).
+- **Why:** many built-ins need to call script code (1.13b, 1.13d,
+  1.13g, 1.14); a nested loop keeps the interpreter as it is, and frame
+  stack temporaries reuse the collector's existing root.
+- **Rejected:** continuation-style built-ins that return to the
+  dispatch loop for each call (every built-in becomes a state machine);
+  rooting through `Scope` handles across calls (a nested run borrows the
+  scope mutably).
+- **Known gaps:** ToObject of booleans, numbers and strings fails
+  cleanly until wrappers exist (1.13d), except where no wrapper can be
+  observed (`Object.assign` sources, `Object.defineProperties`'s
+  argument, `Object.prototype.toString`'s tag); `@@toPrimitive` and
+  `@@toStringTag` wait for symbols (1.13c); arrays and functions fail
+  cleanly in OrdinaryToPrimitive while `Array.prototype.toString` and
+  `Function.prototype.toString` are missing (they would otherwise reach
+  `Object.prototype.toString`); the Annex B members of
+  `Object.prototype` (`__proto__`, `__defineGetter__`, ...) and
+  `Object.fromEntries` / `Object.groupBy` (iterators) are not there.
+  Lookups of, and reflection on, built-in members that don't exist yet
+  fail cleanly instead of answering wrongly (`builtins/unfinished.rs`):
+  `Array.prototype` and `Function.prototype` methods (which would
+  shadow `Object.prototype`'s), the `String` and `Object` constructors'
+  missing functions, Annex B members, and the global object's missing
+  standard globals in reflection (`hasOwn`, `getOwnPropertyNames`,
+  ...). A bare identifier found only on the global object's prototype
+  chain (`toString`) fails cleanly, since identifier lookup doesn't walk
+  that chain yet; a missing standard global (`parseInt`) is still a
+  `ReferenceError` as before.
+- **Review:** three Critic rounds. Round 1: CreateArrayFromList and
+  literals must not honour inherited elements, lookup keys interned as
+  atoms (leak), immutable `Object.prototype`, ArraySetLength error order,
+  unfinished names; round 2: a value not kept in `Object.values`,
+  reflection on unfinished built-ins, temporaries growing with property
+  count; round 3: unfinished names decided by the base instead of its
+  chain, OrdinarySet missing Annex B setters, global-object reflection.
+  All fixed; the round-3 fixes had no fourth review (the limit is three
+  rounds). Accepted and documented: sparse stores' linear lookup, the
+  400-deep nesting limit, dictionary mode after `setPrototypeOf`.
+
+## D-071 Element attributes in sparse entries; new prototypes through dictionary mode
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.13a.
+- **Choice:** an element with attributes other than writable,
+  enumerable and configurable turns its store sparse; each sparse entry
+  keeps the attributes it lacks in its spare 32-bit word (0 is plain),
+  so dense stores stay plain and unchanged. `elements::define_property`
+  validates data descriptors (ValidateAndApplyPropertyDescriptor),
+  `set_integrity` seals or freezes every element, `set` and `delete`
+  honour the attributes, and `set_length` follows ArraySetLength (stops
+  above a non-configurable element; a `LENGTH_READONLY` header flag for
+  a non-writable `length`, kept when the store is replaced). Accessor
+  elements don't exist yet: defining one fails cleanly. `set` checks
+  inherited non-writable elements (OrdinarySetWithOwnDescriptor) only
+  once any non-writable element has been made in the process (a hint
+  that only turns on), which keeps appends as fast as before.
+  `object::set_prototype` moves the object to dictionary mode and writes
+  the prototype into its own shape; `Object.create` makes objects with
+  their prototype directly.
+- **Why:** freeze, seal and `defineProperty` on indices are common;
+  per-entry attributes need no new cell kind and no change to the dense
+  fast paths. Prototype changes are rare, and dictionary shapes are
+  already per object.
+- **Rejected:** an attribute byte per dense slot (cost on every dense
+  read and write for a rare case); store-wide sealed/frozen flags on
+  dense stores (a second representation to keep in step; may come back
+  if frozen arrays turn out to be hot, since sparse lookup is linear,
+  D-040); a shape transition per prototype change (shape trees keyed by
+  prototype would grow without bound).
+
+## D-072 Benchmark baseline for a populated Object.prototype; fuzz heap of 16 chunks
+- **Status:** Accepted (autopilot, 2026-12-22). Task 1.13a.
+- **Choice:** baseline rewritten. Adding a named property now scans
+  `Object.prototype`'s seven properties for an inherited setter or
+  read-only property, where it was empty: `scaling/many_props_*`
+  +4.7–5.1%. `scaling/index_grow_*` +3.1% (the extensibility check reads
+  the shape once more, then the hint load). `interp/properties` −1.7%,
+  the rest within 0.8%. Every real script has these properties, so this
+  is the honest cost (as in D-064). The `run_script` fuzz target's heap
+  goes from 8 to 16 chunks (4 MiB): the new intrinsics take three more
+  size-class chunks, and engine setup no longer fit in 2 MiB.
+- **Rejected:** a key table for `Object.prototype`'s shape below
+  `TABLE_MIN` (D-064 found hashed lookups slower than short scans);
+  leaving `Object.prototype` empty until a cache exists.
+
+## D-080 Array literals, spread and rest: build an array, then call with it
+- **Status:** Accepted (autopilot, 2026-12-22)
+- **Context:** task 1.12b. Register calls take a contiguous range whose
+  length is fixed when compiling; a spread's length isn't known then.
+- **Decision:** an argument list with a spread element is evaluated into
+  a new array held by a compiler temporary (`NewArray`, `ArrayPush`,
+  `ArraySpread`, the ops array literals use, plus `ArrayElide` for
+  holes), then `CallSpread`, `TailCallSpread` or `ConstructSpread` passes
+  its elements. `CallSite::spread` tells the dispatch loop; ordinary
+  calls keep their registers and pay one branch. No script code can see
+  the array, so its elements stay rooted during the call set-up. More
+  elements than the frame stack has slots is a `RangeError` before
+  anything is copied. A rest parameter is an ordinary local filled by
+  `CreateRest` from the frame's extra arguments, after every default
+  value; it counts in neither `params` nor `length`.
+- **Array.prototype** exists from here on (an array inheriting from
+  `Object.prototype`), so literals have the right prototype; reading a
+  method it doesn't have yet fails cleanly, as for the other prototypes.
+  `length` is found on an array anywhere on the prototype chain.
+- **Iteration:** without symbols no script can define or replace
+  `Symbol.iterator`, so spread handles arrays by index and strings by code
+  point, and everything else is a `TypeError`. 1.12c must generalize
+  `Interp::array_spread` when `Symbol.iterator` exists (1.13c).
+- The toy context refuses all of these cleanly; Node is the reference.
+- **Rejected:** pushing spread values straight onto the frame stack
+  (later arguments can run calls that need the space above the frame); a
+  separate argument-list cell kind (an array does the job).
+
+## D-125 Array built-ins skip absent indices; species without symbols; bench baseline
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13f (held for
+  John's merge, branch `hold/1.13f`, which also carries hold/1.12b and
+  hold/1.13a merged in).
+- **Choice:** `Array.prototype`'s methods are generic (\[\[Get\]\], Set,
+  HasProperty, DeletePropertyOrThrow on any object), in
+  `builtins/array.rs`. A loop whose every touched index is an element key
+  (below 2^32 − 1) and that writes only to `O` or a fresh array runs no
+  script code (elements are data properties, objects are ordinary), so it
+  visits only the steps that touch an index present on `O`'s chain when it
+  starts; `join` skips runs of holes the same way, finding the present
+  indices again only after an element's `toString` ran. Dense arrays whose
+  prototypes hold no elements move elements inside their store for
+  `shift`, `unshift` and `splice` (`elements::move_dense`); `push` appends
+  in place; `elements::set` appends at an array's end without the general
+  path; shrinking a dense array no longer copies its elements. Without
+  symbols, `Get(C, @@species)` is `C` when `%Array%` is on `C`'s
+  prototype chain and `undefined` otherwise; `IsConcatSpreadable` is
+  IsArray. `Interp::construct_value` makes `Construct` available to
+  built-ins. Script assignment to an array's `length` goes through
+  ArraySetLength.
+- **Benchmarks:** baseline rewritten. `interp/global_strings` +4.2%:
+  measured with and without the 15 new `Array.prototype` functions (4.53M
+  without, 4.74M with); more live built-in objects make the run's
+  collections cost more, the same honest cost as D-064 and D-072.
+  `interp/arrays` +3.75%: measured on the merge of hold/1.12b and
+  hold/1.13a before any 1.13f code, so it comes from combining those two
+  (1.13a's extra element checks on 1.12b's array creation); the combining
+  run should look at it. `scaling/array_grow_*` −15% and `spread_*` −9%
+  from the append fast path. New pair `scaling/push_pop_*`.
+- **Left:** sparse stores have linear lookup, so `shift`/`unshift`/`splice`
+  on large sparse arrays are slow; array-likes with indices at or past
+  2^32 − 1 take every step; an over-long `join` result fails cleanly
+  instead of a RangeError (as `make_string` does); ToNumber of objects
+  and strings in `length` assignment fails cleanly until 1.13d. The
+  "no prototype elements" check in `move_in_store` must also require
+  ordinary prototypes once String wrappers, proxies or typed arrays exist.
+- **Rejected:** spec-literal loops over every index (an array with one
+  element at 10^6 made `shift` a million steps); a separate fast path per
+  method on dense arrays only (two copies of every algorithm).
+
+## D-090 `call` and `apply` are applied in the call path, not run as built-ins
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13b (branch
+  `hold/1.13b`, held for John's merge go-ahead).
+- **Context:** built-ins run to completion without a frame (D-064), so a
+  built-in can't call a script function. `Function.prototype.call` and
+  `apply` exist only to call one.
+- **Decision:** when the callee of a call (or of a getter or setter call)
+  isn't a closure, the interpreter first hands callee, `this` and
+  arguments to `builtins::unwrap_call`, which applies
+  `Function.prototype.call` (§20.2.3.3), `apply` (§20.2.3.1, with
+  CreateListFromArrayLike) and bound functions (§10.4.1.1) in a loop until
+  it reaches a closure, which gets an ordinary frame (a tail call stays a
+  tail call: PrepareForTailCall is the hop replacing the call), or
+  anything else, which goes to the host call path as before (a host
+  function, another built-in, or a `TypeError` for a non-callable).
+  The closure fast path is unchanged. Limits per call, each a
+  `RangeError` like a call stack overflowing: 2^16 hops (a cycle such as
+  `apply.apply(apply, a)` with `a[1] = a`, a chain of more than 2^16
+  bound functions, or 2^16 nested `call`s), 2^16 arguments from `apply`
+  or a bound function, and 2^20 argument values copied in all. Every hop,
+  and every 4,096 elements read by CreateListFromArrayLike, polls the
+  interrupt flag, so the watchdog can stop long unwrapping (review of
+  1.13b). Calling `call` or `apply`
+  through any other route (none exists) fails cleanly.
+- **Why:** one frame per call, like `f(x)`; no re-entrant interpreter
+  loop (which would need a second dispatch loop on the Rust stack, and
+  breaks tail calls and the frame-stack-only design of ARCHITECTURE.md
+  §3); the hot closure path pays nothing.
+- **Rejected:** a re-entrant `Interp::call_function` that runs a nested
+  dispatch loop (built-ins will need it eventually for callbacks, 1.13g,
+  but it is a bigger change and its own decision); new bytecode ops for
+  `call`/`apply` (the compiler can't know what `f.call` is).
+
+## D-091 Bound functions are host functions with a `BOUND` flag and an environment cell
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13b.
+- **Decision:** a bound function exotic object (§10.4.1.3) is a function
+  object (D-057) with the `HOST` flag and the new object header flag
+  `object::BOUND` (bit 12). Its internal word's high half is an
+  environment cell (no parent) holding \[\[BoundTargetFunction\]\],
+  \[\[BoundThis\]\] and \[\[BoundArguments\]\] in its slots, in that order;
+  the low half is 0. The object tracer reports the high half for `BOUND`
+  objects as it does for closures. Host-function and built-in lookups
+  exclude `BOUND`. Its prototype is the target's \[\[GetPrototypeOf\]\];
+  it has `length` and `name` (`bound <name>`) like other functions and no
+  `prototype`.
+- **Why:** reuses the function layout, the existing traced edge in the
+  internal word and an existing cell kind (an environment cell is already
+  a traced array of values), so the tracer, heap verifier and every
+  object operation work unchanged; no new cell kind. Not a heap or GC
+  design change (D-062): an object flag and one more traced edge of an
+  existing shape, like ropes (D-067).
+- **Rejected:** a new cell kind for bound data (tracer, verifier and
+  `CellKind` changes for the same effect); hidden properties on the
+  function (visible to property enumeration later, and keys would need
+  reserving); flattening bound-of-bound chains at creation (allowed only
+  when unobservable; not needed for correctness, revisit if a benchmark
+  shows deep chains).
+- **Known gaps:** a target whose prototype is `null` can't exist yet
+  (`Object.setPrototypeOf` is 1.13a); `bind` on such a target fails
+  cleanly until `new_function_object` accepts a null prototype.
+
+## D-092 `new` and `instanceof` through bound functions follow the target chain
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13b.
+- **Decision:** `Construct` unwraps a chain of bound functions first
+  (§10.4.1.2): bound arguments are prepended at each level and, because
+  `new` passes the callee as newTarget, newTarget becomes each target in
+  turn, so the final target is both the constructor and `new.target`.
+  Whether the result is a constructor is decided on that final target
+  (a bound function has \[\[Construct\]\] exactly when its target does),
+  so `new (arrow.bind())` is a `TypeError`. `instanceof` with a bound
+  function on the right uses the end of the bound chain (OrdinaryHasInstance
+  step 2; without `Symbol.hasInstance` the recursive InstanceofOperator is
+  OrdinaryHasInstance again).
+- **Rejected:** a separate newTarget operand through the construct path
+  (nothing can make newTarget differ from the final target until
+  `Reflect.construct` and `super` exist; they will add it).
+
+## D-093 Minimal `Function.prototype.toString`: NativeFunction syntax for every function
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13b.
+- **Decision:** `toString` returns `function <name>() { [native code] }`
+  for every callable `this` and throws a `TypeError` otherwise. The name
+  is a built-in's initial `name`, or a script function's own string
+  `name`; it is left out when it isn't an ASCII IdentifierName (bound
+  functions, accessors, `Function.prototype`, embedder host functions).
+  OrdinaryToPrimitive in built-ins recognises it, so `String(f)` works.
+- **Known gap:** §20.2.3.5 step 2 requires a script function's source
+  text; the compiler keeps no source spans yet. A later task stores each
+  function's source range in its template and returns the slice.
+  Test262's `assertToStringOrNativeFunction` accepts NativeFunction text,
+  so `Function/prototype/toString` tests on script functions count as
+  passes before source text exists; that task re-checks them.
+- **Rejected:** a made-up body for script functions (no grammar allows
+  it and it would mislead); leaving `toString` out (Test262's harness
+  and real code call it on built-ins).
+
+## D-094 CreateListFromArrayLike and ToLength in built-ins
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13b.
+- **Decision:** `apply`'s CreateListFromArrayLike (§7.3.18) reads
+  `length` along the prototype chain, with an array's exotic `length`
+  found where it sits, and applies ToLength (§7.1.20; ToNumber for
+  primitives including strings, a clean failure for objects until
+  ToPrimitive, 1.13d). Indices come from the elements store, which holds
+  only data properties, so no script code can run and nothing
+  allocates while the list is built. A `length` getter fails cleanly.
+- **Why:** these are the shared helpers later array-like built-ins
+  (1.13f/g) need; they live in `builtins/function.rs` until a second user
+  moves them to `builtins/mod.rs`.
+
+## D-081 Callback methods: skip absent indices fresh before each step; combining 1.13a with 1.13b
+- **Status:** Accepted (autopilot, 2026-12-23)
+- **Context:** task 1.13g (lane B, held for John's merge). The spec's
+  loops test HasProperty for every index below `length` (up to
+  2^53 − 1). Callbacks can add or delete elements. This branch also
+  merges 1.13f (built on 1.13a, where built-ins call script code, D-070)
+  with 1.13b (which applies `call`, `apply` and bound functions in the
+  call path and assumed built-ins never run script code, D-090).
+- **Decision (skipping):** before each step, `next_present` (and
+  `prev_present` for `reduceRight`) computes the next index that some
+  object on the prototype chain has *now*: element stores through
+  `elements::next_index` / `prev_index`, and canonical numeric named
+  keys (2^32 − 1 and up) for array-likes. HasProperty runs no script
+  code while there are no proxies, so this is what stepping one index
+  at a time would find. Unlike 1.13f's snapshot (`Present`, D-125) it
+  is recomputed after every Get and callback, so it stays correct with
+  getters and with accessor elements once they exist. Proxies (Phase 2)
+  must turn it off. The `find` family calls the predicate for every
+  index, as the spec says.
+- **Cost:** a dense array costs O(1) per step. A sparse store costs
+  O(entries) per step, the same order as its linear lookup (D-040). The
+  named-key scan runs only for lengths past 2^32 − 1.
+- **Decision (roots):** a step's temporaries are dropped at its end
+  (`temps_mark` / `pop_temps`), so long loops don't fill the frame
+  stack; the accumulator is re-kept after each call. After unwrapping
+  changed the callee, `call_host_kept` keeps the callee, `this` and the
+  arguments in temporaries while a built-in or host function runs (in
+  the interpreter's `call_other` and in `call_value`). Unwrapped values
+  may live only in an `apply` list or a bound function that script code
+  can drop. Plain calls skip `unwrap_call` through a one-read fast path
+  (it cost about 7% on `push_pop`).
+- **Merge:** `call_value`, `construct_value` and `is_constructor` go
+  through bound functions, `call` and `apply`. A spread call checks
+  callable or constructor before it collects its arguments. 1.13b's
+  `function.rs` Get still refuses getters (`bind`'s `name`/`length`,
+  `apply`'s `length`). Lifting that is follow-up work: it is now safe,
+  but it wasn't part of this task.
+- **Rejected:** a step per index (too slow for sparse arrays and huge
+  array-likes); 1.13f's snapshot (callbacks change the array); keeping
+  every built-in's arguments on every call (a push per argument on
+  every built-in call, needed only after unwrapping).
+
+## D-082 `Array.prototype.sort`: stable merge sort over a private holder array
+- **Status:** Accepted (autopilot, 2026-12-23)
+- **Context:** task 1.13g. The sort must be stable, and SortCompare can
+  run script code and throw at any comparison.
+- **Decision:** SortIndexedProperties collects the present values (with
+  D-081's skipping) into a private array that no script can reach. That
+  array keeps the values alive while a Rust vector of the same values is
+  sorted with a fallible bottom-up merge sort: insertion sort for runs
+  of 8, and an already ordered pair of runs is not merged, so sorted
+  input is linear. With no comparator, when every value is a primitive,
+  each value's ToString is computed once. With objects present, ToString
+  runs at every comparison, as SortCompare says. The values are written
+  back with Set, then the own indices from itemCount to len are deleted.
+  Only the own indices present are visited: deleting an absent property
+  does nothing.
+- **Rejected:** `slice::sort_by` (it can't stop at a thrown comparison,
+  and it may panic on an inconsistent comparator); keeping each value
+  as its own temporary (that limits a sort to the frame stack's size).
+## D-073 Symbols: their own cells, keyed by identity in shapes
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13c (lane A,
+  held for John's merge). Inside D-001 (symbols already had their
+  `OtherKind` tag) and D-060 (keys hashed by offset).
+- **Choice:** a symbol is a `Symbol` cell (kind 13: header, description
+  value), valued `Value::other(Symbol, cell)`. Symbols are property keys
+  by identity: their cell goes where an atom goes in shapes, key tables
+  and dictionaries, which compare and hash by offset; the object model's
+  key parameters stay typed `JsString`, a symbol cell is cast to it
+  (`symbol::key_cell`) and listings tell them apart by the kind byte.
+  `RootedValue::Symbol` roots one. `Symbol.for`'s registry is in
+  `Tables` (strong, with a set of offsets for `keyFor`). Built-ins: the
+  `Symbol` constructor, `for`, `keyFor`, the 13 well-known symbols,
+  `Symbol.prototype` (`toString`, `valueOf`, `description`,
+  `@@toPrimitive`, `@@toStringTag`), `Object.getOwnPropertySymbols`,
+  `@@toStringTag` in `Object.prototype.toString`, `@@toPrimitive` in
+  the built-ins' ToPrimitive, `String(symbol)`. The interpreter gets
+  symbol keys (`o[sym]`, literals, accessors, `in`, `delete`), symbol
+  bases for reads (`sym.description`, Symbol.prototype with the symbol
+  as receiver), and TypeErrors for a symbol in `+` and templates.
+  `instanceof` fails cleanly when a `@@hasInstance` would be called.
+  Members still to come (`Function.prototype[@@hasInstance]`,
+  `Array.prototype[@@iterator]`, `[@@unscopables]`) fail cleanly on
+  read, write, define, delete and reflection.
+- **Why:** reusing the offset-keyed shape machinery needs no new key
+  representation; a cast at one boundary is cheaper than making every
+  object-model function generic.
+- **Rejected:** symbols as specially flagged string cells (a string
+  API would accept them silently); a separate symbol-keyed property
+  table per object (a second lookup on every miss).
+- **Known gaps:** wrapper objects (`Object(sym)`), the interpreter's
+  own ToPrimitive, ToNumber and loose equality of symbols, writes and
+  deletes on symbol bases (1.13d); host functions see a symbol as an
+  object; computed-key function names are `""` (as for string keys).
+  Shape transitions are strong (Phase 1), so a fresh symbol used as a
+  key on fresh objects is never collected and lengthens the root
+  shape's sibling scan, as distinct computed string keys already do;
+  weak transitions (Phase 5) fix both.
+- **Review:** three Critic rounds, all findings fixed (symbol keys
+  rooted across script calls, unfinished well-known-symbol members on
+  every path, user `@@toPrimitive` / `@@hasInstance`, toStringTag up
+  the chain); the round-3 fixes had no fourth review.
+
+## D-074 Primitive wrappers with a trailing value word; operators convert through the built-ins
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13d (lane A,
+  held for John's merge).
+- **Choice:** a Boolean, Number, String or Symbol object is an ordinary
+  object with header flag `WRAPPER` (bit 12) and its primitive in a
+  trailing word after the inline slots, like a function's internal word
+  (D-057), traced as a value. ToObject makes them (prototypes
+  `Boolean.prototype`, `Number.prototype`, `String.prototype`,
+  `Symbol.prototype`). A String object's indices live in a dense
+  elements store flagged `DENSE_FROZEN` (every element enumerable,
+  neither writable nor configurable; Latin-1 characters as shared
+  atoms), plus a non-writable `length`; a different element turns the
+  store sparse first. The interpreter's operators convert objects and
+  symbols through the built-ins (`interp/coerce.rs`: ToPrimitive with
+  `@@toPrimitive`, ToNumber, ToString, ToPropertyKey, IsLooselyEqual,
+  IsLessThan, in the spec's order), behind a kind check that keeps the
+  number and string fast paths as they were. Primitive bases read
+  their prototype (`(5).toFixed(2)`) and call inherited setters with
+  the primitive as `this`. Sloppy `this` is boxed once per call (the
+  frame's `this` slot is overwritten, closing D-059's gap). Sloppy
+  writes to a non-writable global are ignored (strict: TypeError), and
+  function declarations get `GlobalKind::Function` for
+  CanDeclareGlobalFunction and CreateGlobalFunctionBinding. New globals:
+  `Boolean`, `Number`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`,
+  `globalThis`, `NaN`, `Infinity`, `undefined`.
+- **Why:** one trailing word reuses the function-object layout and the
+  tracer; a frozen dense store keeps String objects' index reads O(1).
+- **Rejected:** wrapper data as a hidden property (visible to
+  reflection); a lazy String exotic \[\[GetOwnProperty\]\] (every
+  reflection path would need it; may come later for the cost below);
+  making every built-in conversion a separate interpreter op.
+- **Known gaps:** boxing a string copies all its indices (O(n) per
+  sloppy method call on a long string); a String object with an extra
+  index turns sparse (linear lookup, D-040); GlobalDeclarationInstantiation
+  still creates bindings one by one, so a failing check can leave earlier
+  ones; CanDeclareGlobal* ignore a non-extensible global object;
+  `parseInt` is approximate for radixes that aren't powers of two (as
+  the spec allows).
+- **Review:** three Critic rounds; all serious findings fixed (setters on
+  primitive prototypes, string indices past the length, global function
+  declarations, exact power-of-two `parseInt`, String object storage
+  and size limit, store rewrites on no-op defines and freeze); the
+  round-3 fixes had no fourth review.
+
+## D-075 Number formatting from the exact decimal expansion, rounded half up
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13d.
+- **Choice:** `toFixed`, `toExponential` and `toPrecision` take the
+  double's exact decimal digits from Rust's formatter and round half up
+  themselves (the spec's "pick the larger n"); only as many digits as
+  needed are formatted (`digits_for`: a shorter format can only change
+  the digits used through a carried run of 9s, which leaves too few
+  digits and falls back to the full 800-digit expansion). `toString`
+  with a radix other than 10 gives the exact integer part and fraction
+  digits until they tell the value from its neighbours (half an ulp),
+  rounding the last digit. `toExponential()` without digits uses the
+  shortest round-trip digits.
+- **Why:** correct by construction, no big-number code; the Critic
+  matched it against Node on about 330,000 outputs.
+- **Rejected:** Rust's own rounding (half to even); a hand-written
+  bignum Steele-White/Grisu (more code for the same results).
+
+## D-076 String methods on code units, read in place for string receivers
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13e (lane A,
+  held for John's merge).
+- **Choice:** `String.fromCharCode`, `String.fromCodePoint` and the
+  `String.prototype` methods that need no RegExp (`at`, `charAt`,
+  `charCodeAt`, `codePointAt`, `concat`, `endsWith`, `includes`,
+  `indexOf`, `isWellFormed`, `lastIndexOf`, `padEnd`, `padStart`,
+  `repeat`, `slice`, `split` with string separators and object
+  separators' `@@split`, `startsWith`, `substr`, `substring`, the case
+  mappings, `toWellFormed`, `trim*`, with `trimLeft`/`trimRight` the same
+  functions as `trimStart`/`trimEnd`) work on UTF-16 code units
+  (`builtins/string_methods.rs`). For a string receiver the index and
+  position methods convert their arguments first (ToString of a string
+  can't be observed), flatten a rope once and read the cell in place
+  (bulk copies for long ranges, a short in-place window before a long
+  search). Searches are linear (Knuth-Morris-Pratt past four units).
+  Case mapping is Rust's full Unicode mapping per code point (lone
+  surrogates kept); Final_Sigma uses a Case_Ignorable range table from
+  the UCD (version 16.0, Unicode License v3) and Cased derived from the
+  standard library. Too-long results are RangeErrors. U+0085 is no
+  longer JS whitespace (it is Cc, not Zs; StringToNumber and trim).
+- **Why:** code units are what the spec defines; reading in place keeps
+  per-character loops linear.
+- **Rejected:** a Unicode-properties dependency (one table is enough);
+  building the methods on Rust `String` (loses lone surrogates).
+- **Known gaps:** RegExp methods, `normalize`, `localeCompare`, the HTML
+  methods, `String.raw` and `@@iterator` fail cleanly; Case_Ignorable is
+  Unicode 16 while the mappings follow the standard library's version
+  (17 now, about 45 code points); methods other than the in-place ones
+  copy the receiver once per call; `toLocale*Case` ignore locales.
+- **Review:** three Critic rounds; all findings fixed (Final_Sigma and
+  quadratic scans, receiver copies, rope reads, NEL, bulk reads); the
+  round-3 fixes had no fourth review.
+
+## D-127 JSON: own parser building values directly; shared depth limit; bench baseline after combining lanes
+- **Status:** Accepted (autopilot, 2026-12-23). Task 1.13i (held for
+  John's merge, branch `hold/1.13i`, which merges hold/1.13e into
+  hold/1.13g because 1.13i needs both 1.13e and 1.13f).
+- **Choice:** `JSON.parse` has its own parser over the code units of
+  ToString(text) (`builtins/json.rs`), not the compiler's: JSON is a
+  small strict grammar, and building values as it parses avoids an AST.
+  Nesting uses an explicit stack (no recursion); each open container is a
+  temporary until stored in its parent. Objects are filled with
+  CreateDataProperty in source order (a repeated key keeps its first
+  position, its last value; `__proto__` is an own property). Keys are
+  atoms like every named key (D-070). `JSON.stringify` appends to one
+  code-unit buffer, cutting off a member whose value is undefined; a
+  string's quoted length is measured before it is copied, and the output
+  past `MAX_STRING_UNITS` is a RangeError.
+- **Depth:** the reviver walk and SerializeJSONProperty recurse in Rust.
+  Their levels are counted in `Interp::json_depth`, shared by nested
+  `JSON` calls from `toJSON` or a reviver, and past 2000 levels in all
+  are a RangeError (engines throw one when their stack runs out). A
+  per-call limit let nested calls overflow the native stack (review).
+- **Merge:** BOUND (1.13b) and WRAPPER (1.13d) both took object header
+  bit 12; WRAPPER is now bit 13. `basics/strings.js` stays pending on
+  `replaceAll` (it never matched: 1.13e had no spread to run it).
+- **Benchmarks:** baseline rewritten. `interp/global_strings` +6.0%
+  (4.54M → 4.82M): measured on the merge commit before any JSON code at
+  4.81M, so it comes from combining the two lanes' built-ins (more live
+  built-in objects make the run's collections cost more, as D-064, D-072
+  and D-125 found); JSON itself adds 0.05%. The combining run should
+  expect the same.
+- **Left:** atoms are never freed, so parsing many distinct keys grows
+  memory for the engine's life; many distinct one-key object shapes are
+  slow (shape layer, not JSON); `json-parse-with-source` (rawJSON,
+  reviver context) is not implemented; `Function.prototype.toString`
+  shows an empty name for the 1.13c/d/e built-ins (`Builtin::name` knows
+  only some tables), for the combining run.
+- **Rejected:** parsing JSON with the compiler's parser and evaluating
+  (an AST for data, and JSON differs from ECMAScript in details); a
+  recursive descent parser (native stack on deep input); building the
+  parts of each object as strings and joining them (one buffer is
+  linear).

@@ -510,7 +510,7 @@ impl OpCtx for ToyCtx {
         let n = self.name_of(name)?;
         let lexical = self.global_lexical.contains_key(&n);
         match kind {
-            GlobalKind::Var => {
+            GlobalKind::Var | GlobalKind::Function => {
                 if lexical {
                     return Err(self.error(ErrorKind::GlobalRedeclaration));
                 }
@@ -650,6 +650,22 @@ impl OpCtx for ToyCtx {
             Some(t) => self.make_string(&t),
             None => self.fail(),
         }
+    }
+    // Arrays (task 1.12b) are the interpreter's: refuse cleanly.
+    fn rt_new_array(&mut self, _count: Count) -> Completion {
+        self.fail()
+    }
+    fn rt_array_push(&mut self, _arr: Value, _v: Value) -> Result<(), Thrown> {
+        self.fail()
+    }
+    fn rt_array_elide(&mut self, _arr: Value, _count: Count) -> Result<(), Thrown> {
+        self.fail()
+    }
+    fn rt_array_spread(&mut self, _arr: Value, _src: Value) -> Result<(), Thrown> {
+        self.fail()
+    }
+    fn rt_create_rest(&mut self) -> Completion {
+        self.fail()
     }
     fn rt_new_object(&mut self) -> Completion {
         let i = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
@@ -963,8 +979,9 @@ fn call(
     site: CallSite,
     max_depth: usize,
 ) -> Flow {
-    if site.construct {
-        // Toy functions are not objects: `new` refuses cleanly.
+    if site.construct || site.spread {
+        // Toy functions are not objects and the toy has no arrays: `new`
+        // and spread calls refuse cleanly.
         return match cx.fail::<()>() {
             Ok(()) => unreachable!(),
             Err(Thrown) => Flow::Throw,

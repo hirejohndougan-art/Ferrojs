@@ -94,6 +94,10 @@ pub struct CallSite {
     /// First of `argc` consecutive argument registers.
     pub args: Reg,
     pub argc: Count,
+    /// `args` is one register holding an array whose elements are the
+    /// arguments (`argc` is 0): a `CallSpread`, `TailCallSpread` or
+    /// `ConstructSpread` (task 1.12b).
+    pub spread: bool,
     /// A proper tail call: the callee replaces the current frame.
     pub tail: bool,
     /// `new`: \[\[Construct\]\] (`this` is unused).
@@ -101,7 +105,7 @@ pub struct CallSite {
 }
 
 impl CallSite {
-    /// The call operands of `insn`, if it is a `Call` or `TailCall`.
+    /// The call operands of `insn`, if it is a call.
     pub fn of(insn: &crate::Instruction) -> Option<CallSite> {
         match *insn {
             crate::Instruction::Call(o) => Some(CallSite {
@@ -110,6 +114,7 @@ impl CallSite {
                 this: o.this,
                 args: o.args,
                 argc: o.argc,
+                spread: false,
                 tail: false,
                 construct: false,
             }),
@@ -119,6 +124,7 @@ impl CallSite {
                 this: o.this,
                 args: o.args,
                 argc: o.argc,
+                spread: false,
                 tail: true,
                 construct: false,
             }),
@@ -129,6 +135,37 @@ impl CallSite {
                 this: o.callee,
                 args: o.args,
                 argc: o.argc,
+                spread: false,
+                tail: false,
+                construct: true,
+            }),
+            crate::Instruction::CallSpread(o) => Some(CallSite {
+                dst: o.dst,
+                callee: o.callee,
+                this: o.this,
+                args: o.args,
+                argc: Count(0),
+                spread: true,
+                tail: false,
+                construct: false,
+            }),
+            crate::Instruction::TailCallSpread(o) => Some(CallSite {
+                dst: Reg(0),
+                callee: o.callee,
+                this: o.this,
+                args: o.args,
+                argc: Count(0),
+                spread: true,
+                tail: true,
+                construct: false,
+            }),
+            crate::Instruction::ConstructSpread(o) => Some(CallSite {
+                dst: o.dst,
+                callee: o.callee,
+                this: o.callee,
+                args: o.args,
+                argc: Count(0),
+                spread: true,
                 tail: false,
                 construct: true,
             }),
@@ -177,6 +214,8 @@ pub enum ErrorKind {
     /// `TypeError`: the right side of `instanceof` isn't callable, or its
     /// `prototype` isn't an object.
     BadInstanceOf,
+    /// `TypeError`: a spread value is not iterable.
+    NotIterable,
 }
 
 /// What a global declaration creates (GlobalDeclarationInstantiation).
@@ -189,6 +228,10 @@ pub enum GlobalKind {
     Let,
     /// `const`: like `let`, immutable once initialized.
     Const,
+    /// A function declaration: like `var`, but an existing
+    /// non-configurable property that isn't a writable, enumerable data
+    /// property refuses it (CanDeclareGlobalFunction; task 1.13d).
+    Function,
 }
 
 impl GlobalKind {
@@ -199,6 +242,7 @@ impl GlobalKind {
             0 => Some(GlobalKind::Var),
             1 => Some(GlobalKind::Let),
             2 => Some(GlobalKind::Const),
+            3 => Some(GlobalKind::Function),
             _ => None,
         }
     }
@@ -208,6 +252,7 @@ impl GlobalKind {
             GlobalKind::Var => 0,
             GlobalKind::Let => 1,
             GlobalKind::Const => 2,
+            GlobalKind::Function => 3,
         }
     }
 }
@@ -389,6 +434,19 @@ pub trait OpCtx {
     /// `key in obj` (HasProperty): a `TypeError` unless `obj` is an
     /// object.
     fn rt_has_property(&mut self, key: Value, obj: Value) -> Completion;
+
+    // Arrays (task 1.12b).
+
+    /// A new empty array with room for about `count` elements.
+    fn rt_new_array(&mut self, count: Count) -> Completion;
+    /// Appends `v` to array `arr`.
+    fn rt_array_push(&mut self, arr: Value, v: Value) -> Result<(), Thrown>;
+    /// Grows array `arr` by `count` holes.
+    fn rt_array_elide(&mut self, arr: Value, count: Count) -> Result<(), Thrown>;
+    /// Appends the values of iterating `src` to array `arr`.
+    fn rt_array_spread(&mut self, arr: Value, src: Value) -> Result<(), Thrown>;
+    /// A new array of the frame's arguments past its declared parameters.
+    fn rt_create_rest(&mut self) -> Completion;
 
     /// Stores a completion's value in `dst`, or reports the throw.
     #[inline]

@@ -13,11 +13,14 @@
 //!
 //! Header flags: bit 8 marks an array (`elements::ARRAY`), bit 9 a
 //! closure ([`CLOSURE`]), bit 10 a host function ([`HOST`]), bit 11 an
-//! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c). Functions are
+//! error object's \[\[ErrorData\]\] slot ([`ERROR_DATA`], task 1.10c), bit 12
+//! a bound function ([`BOUND`], with [`HOST`]; task 1.13b). Functions are
 //! ordinary objects with one extra 8-byte internal word after the inline
 //! slots (task 1.10a, D-057): a closure's holds its template index (low
 //! half) and its environment cell (high half, 0 for none, traced); a host
-//! function's holds its index in the host function table.
+//! function's holds its index in the host function table; a bound
+//! function's holds its environment cell of target, `this` and arguments
+//! (high half, traced; D-091).
 //!
 //! A property's slot index comes from the shape; slots below N are
 //! inline, the rest live in the out-of-line `Slots` cell (header: kind |
@@ -172,6 +175,13 @@ pub const HOST: u64 = 1 << 10;
 /// Header flag of an object with an \[\[ErrorData\]\] internal slot (made
 /// by the `Error` constructors or thrown by the engine; task 1.10c).
 pub const ERROR_DATA: u64 = 1 << 11;
+/// Header flag of a bound function exotic object (a [`HOST`] function
+/// whose internal word's high half is an environment cell holding the
+/// bound target, `this` and arguments; task 1.13b, D-091).
+pub const BOUND: u64 = 1 << 12;
+/// Header flag: a primitive wrapper object, its value in a trailing word
+/// (task 1.13d, D-074).
+pub const WRAPPER: u64 = 1 << 13;
 
 /// Out-of-line slots start with this capacity.
 const FIRST_SLOTS: u32 = 4;
@@ -242,6 +252,47 @@ pub fn new_function_object(
     Ok(o.unbind())
 }
 
+/// A primitive wrapper object (task 1.13d, D-074): a Boolean, Number,
+/// String or Symbol object whose \[\[BooleanData\]\] (etc.) is the
+/// primitive value in a trailing word after the inline slots, like a
+/// function's internal word (traced as a value).
+pub fn new_wrapper_object(
+    s: &mut Scope<'_>,
+    t: &mut Tables,
+    proto: Root<'_, Object>,
+    value: RootedValue<'_>,
+) -> Result<Unbound<Object>, AllocError> {
+    let inline = DEFAULT_INLINE;
+    let root = shape::root_shape(s, t, Some(proto), inline)?.bind(s.nogc());
+    let root = s.root(root);
+    let cell = s.alloc::<Object>(INLINE + 8 * inline + 8)?;
+    let nogc = s.nogc();
+    let o = cell.bind(nogc);
+    let undefined = Value::UNDEFINED.to_bits();
+    for i in 0..inline {
+        nogc.write_u64(o, INLINE + 8 * i, undefined);
+    }
+    let (bits, _) = value.resolve(nogc);
+    // An initializing store into a cell allocated just now.
+    nogc.write_value_bits(o, INLINE + 8 * inline, bits, None::<Gc<'_, ()>>);
+    nogc.write_u64(
+        o,
+        0,
+        CellKind::Object as u64 | WRAPPER | (inline as u64) << 16,
+    );
+    nogc.write_ref(o, 4, Some(root.get(nogc)));
+    Ok(o.unbind())
+}
+
+/// The primitive value a wrapper object holds, if `o` is one.
+pub fn wrapped_value(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Option<Value> {
+    let h = header(nogc, o);
+    if h & WRAPPER == 0 {
+        return None;
+    }
+    Value::from_bits_checked(nogc.read_u64(o, INLINE + 8 * inline_count(h)))
+}
+
 /// Offset of function object `o`'s internal word.
 pub fn internal_word(nogc: NoGc<'_>, o: Gc<'_, Object>) -> u32 {
     let h = header(nogc, o);
@@ -253,6 +304,14 @@ pub fn internal_word(nogc: NoGc<'_>, o: Gc<'_, Object>) -> u32 {
 pub fn set_error_data(nogc: NoGc<'_>, o: Gc<'_, Object>) {
     let h = header(nogc, o);
     nogc.write_u32(o, 0, (h | ERROR_DATA) as u32);
+}
+
+/// Marks host function `o` as a bound function, before its internal word
+/// is filled.
+pub fn set_bound(nogc: NoGc<'_>, o: Gc<'_, Object>) {
+    let h = header(nogc, o);
+    debug_assert!(h & HOST != 0, "bound functions are host functions");
+    nogc.write_u32(o, 0, (h | BOUND) as u32);
 }
 
 /// Whether `o` has an \[\[ErrorData\]\] internal slot.
@@ -332,7 +391,10 @@ pub fn get_own(
     o: Gc<'_, Object>,
     key: Gc<'_, JsString>,
 ) -> Option<(PropertyValue, Attrs)> {
-    debug_assert!(crate::string::is_atom(nogc, key), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, key),
+        "property keys are atoms or symbols"
+    );
     let p = shape::lookup(nogc, shape(nogc, o), key)?;
     Some((read_property(nogc, o, p), p.attrs))
 }
@@ -341,7 +403,10 @@ pub fn get_own(
 /// the prototype chain; `undefined` if absent. An accessor's getter is
 /// for the caller to call. `key` must be an atom.
 pub fn get(nogc: NoGc<'_>, o: Gc<'_, Object>, key: Gc<'_, JsString>) -> Got {
-    debug_assert!(crate::string::is_atom(nogc, key), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, key),
+        "property keys are atoms or symbols"
+    );
     let mut cur = Some(o.cast::<Object>());
     while let Some(obj) = cur {
         match get_own(nogc, obj, key) {
@@ -387,7 +452,10 @@ pub fn set(
 ) -> Result<SetResult, AllocError> {
     let nogc = s.nogc();
     let (obj, k) = (o.get(nogc), key.get(nogc));
-    debug_assert!(crate::string::is_atom(nogc, k), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, k),
+        "property keys are atoms or symbols"
+    );
     if let Some(p) = shape::lookup(nogc, shape(nogc, obj), k) {
         if p.attrs.contains(Attrs::ACCESSOR) {
             let pair = pair_of(nogc, read_slot(nogc, obj, p.slot));
@@ -495,7 +563,10 @@ pub fn define_property(
     );
     let nogc = s.nogc();
     let (obj, k) = (o.get(nogc), key.get(nogc));
-    debug_assert!(crate::string::is_atom(nogc, k), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, k),
+        "property keys are atoms or symbols"
+    );
     let sh = shape(nogc, obj);
     let flag = |b: Option<bool>, a: Attrs| if b == Some(true) { a } else { Attrs(0) };
     let Some(current) = shape::lookup(nogc, sh, k) else {
@@ -632,7 +703,10 @@ pub fn delete(
 ) -> Result<bool, AllocError> {
     let nogc = s.nogc();
     let (obj, k) = (o.get(nogc), key.get(nogc));
-    debug_assert!(crate::string::is_atom(nogc, k), "property keys are atoms");
+    debug_assert!(
+        crate::symbol::is_key(nogc, k),
+        "property keys are atoms or symbols"
+    );
     let sh = shape(nogc, obj);
     let Some(p) = shape::lookup(nogc, sh, k) else {
         return Ok(true);
@@ -668,6 +742,21 @@ pub fn prevent_extensions(s: &mut Scope<'_>, o: Root<'_, Object>) -> Result<(), 
     let sh = to_own_dictionary(s, o)?;
     let nogc = s.nogc();
     shape::dict_prevent_extensions(nogc, sh.get(nogc));
+    Ok(())
+}
+
+/// Replaces the object's prototype (the last step of
+/// OrdinarySetPrototypeOf, ECMA-262 §10.1.2.1; the caller checks
+/// extensibility and cycles). Moves the object to dictionary mode, whose
+/// shape is its own (task 1.13a, D-071).
+pub fn set_prototype(
+    s: &mut Scope<'_>,
+    o: Root<'_, Object>,
+    proto: Option<Root<'_, Object>>,
+) -> Result<(), AllocError> {
+    let sh = to_own_dictionary(s, o)?;
+    let nogc = s.nogc();
+    nogc.write_ref(sh.get(nogc), shape::PROTO, proto.map(|p| p.get(nogc)));
     Ok(())
 }
 

@@ -41,11 +41,35 @@ const CONCAT: &str =
 const CONCAT_INDEX: &str = "function f(n) { let s = ''; for (let i = 0; i < n; i++) s += 'x'; \
      let c = 0; for (let i = 0; i < n; i++) if (s[i] === 'x') c++; return c; }";
 
-/// An object grown by index (indexed elements; becomes an array once
-/// array literals exist, task 1.12b).
+/// An object grown by index (indexed elements).
 #[cfg(target_os = "linux")]
 const INDEX_GROW: &str =
     "function f(n) { const a = {}; for (let i = 0; i < n; i++) a[i] = i; return a[n - 1]; }";
+
+/// The same with an array (task 1.12b), whose length grows too.
+#[cfg(target_os = "linux")]
+const ARRAY_GROW: &str =
+    "function f(n) { const a = []; for (let i = 0; i < n; i++) a[i] = i; return a[n - 1]; }";
+
+/// An array of `n` elements copied by a spread element, a spread call and
+/// a rest parameter (task 1.12b).
+#[cfg(target_os = "linux")]
+const SPREAD: &str = "function f(n) { function g(...r) { return r.length; } const a = []; \
+     for (let i = 0; i < n; i++) a[i] = i; return g(...[...a, 1]); }";
+
+/// An array filled by `push`, joined, and emptied by `pop` (task 1.13f,
+/// D-125): the Array built-ins' own loops.
+#[cfg(target_os = "linux")]
+const PUSH_POP: &str = "function f(n) { const a = []; for (let i = 0; i < n; i++) a.push(i); \
+     const j = a.join().length; let s = 0; while (a.length) s += a.pop(); return s + j; }";
+
+/// The callback methods over a dense array (task 1.13g), then a sort of
+/// already ordered values (linear: ordered runs need no merging).
+#[cfg(target_os = "linux")]
+const CALLBACKS: &str = "function f(n) { const a = []; for (let i = 0; i < n; i++) a.push(i); \
+     const m = a.map(function (x) { return x * 2; }).filter(function (x) { return x % 3; }); \
+     let s = m.reduce(function (p, x) { return p + x; }, 0); a.forEach(function (x) { s += x; }); \
+     m.sort(function (x, y) { return x - y; }); return s + m.length; }";
 
 /// An object with many named properties added one by one.
 #[cfg(target_os = "linux")]
@@ -104,6 +128,22 @@ fn index_grow_2n() -> (Vm, u32, i32) {
     loaded(INDEX_GROW, 4_000)
 }
 #[cfg(target_os = "linux")]
+fn array_grow_n() -> (Vm, u32, i32) {
+    loaded(ARRAY_GROW, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn array_grow_2n() -> (Vm, u32, i32) {
+    loaded(ARRAY_GROW, 4_000)
+}
+#[cfg(target_os = "linux")]
+fn spread_n() -> (Vm, u32, i32) {
+    loaded(SPREAD, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn spread_2n() -> (Vm, u32, i32) {
+    loaded(SPREAD, 2_000)
+}
+#[cfg(target_os = "linux")]
 fn many_props_n() -> (Vm, u32, i32) {
     loaded(MANY_PROPS, 1_000)
 }
@@ -121,6 +161,24 @@ fn live_set_2n() -> (Vm, u32, i32) {
 }
 
 #[cfg(target_os = "linux")]
+fn callbacks_n() -> (Vm, u32, i32) {
+    loaded(CALLBACKS, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn callbacks_2n() -> (Vm, u32, i32) {
+    loaded(CALLBACKS, 4_000)
+}
+
+#[cfg(target_os = "linux")]
+fn push_pop_n() -> (Vm, u32, i32) {
+    loaded(PUSH_POP, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn push_pop_2n() -> (Vm, u32, i32) {
+    loaded(PUSH_POP, 4_000)
+}
+
+#[cfg(target_os = "linux")]
 #[library_benchmark]
 #[bench::concat_n(setup = concat_n)]
 #[bench::concat_2n(setup = concat_2n)]
@@ -128,6 +186,14 @@ fn live_set_2n() -> (Vm, u32, i32) {
 #[bench::concat_index_2n(setup = concat_index_2n)]
 #[bench::index_grow_n(setup = index_grow_n)]
 #[bench::index_grow_2n(setup = index_grow_2n)]
+#[bench::array_grow_n(setup = array_grow_n)]
+#[bench::array_grow_2n(setup = array_grow_2n)]
+#[bench::spread_n(setup = spread_n)]
+#[bench::spread_2n(setup = spread_2n)]
+#[bench::callbacks_n(setup = callbacks_n)]
+#[bench::callbacks_2n(setup = callbacks_2n)]
+#[bench::push_pop_n(setup = push_pop_n)]
+#[bench::push_pop_2n(setup = push_pop_2n)]
 #[bench::many_props_n(setup = many_props_n)]
 #[bench::many_props_2n(setup = many_props_2n)]
 #[bench::live_set_n(setup = live_set_n)]
