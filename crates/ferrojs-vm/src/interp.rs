@@ -95,7 +95,8 @@ pub const MAX_ENV_SLOTS: u32 = 1 << 16;
 /// `caller fp` of the entry frame.
 const NO_CALLER: u64 = u32::MAX as u64;
 /// The longest string concatenation or ToString may make, in UTF-16 code
-/// units; longer is a throw (a `RangeError` once error objects exist).
+/// units; longer throws a `RangeError` (as other engines do: the spec's
+/// limit of 2^53 - 1 units can't be reached).
 pub const MAX_STRING_UNITS: usize = 1 << 28;
 /// Slots of the first global lexical environment cell.
 const FIRST_LEXICAL_SLOTS: u32 = 8;
@@ -1255,10 +1256,16 @@ impl Interp<'_, '_> {
         Some(self.units(a)?.cmp(&self.units(b)?))
     }
 
+    /// The `RangeError` for a string longer than [`MAX_STRING_UNITS`].
+    #[cold]
+    fn string_too_long(&mut self) -> Thrown {
+        self.throw_error(ErrorType::Range, "the string would be too long")
+    }
+
     /// A new (not interned) string cell holding `units`.
     pub(crate) fn make_string(&mut self, units: &[u16]) -> Completion {
         if units.len() > MAX_STRING_UNITS {
-            return self.fail();
+            return Err(self.string_too_long());
         }
         match string::alloc_units(self.s, units) {
             Ok(g) => Ok(Value::string(HeapRef(g.bind(self.s.nogc()).offset()))),
@@ -1280,7 +1287,7 @@ impl Interp<'_, '_> {
             return self.fail();
         };
         if la + lb > MAX_STRING_UNITS {
-            return self.fail();
+            return Err(self.string_too_long());
         }
         if la + lb < string::MIN_ROPE as usize {
             let (Some(mut x), Some(y)) =
