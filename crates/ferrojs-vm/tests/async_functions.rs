@@ -159,3 +159,63 @@ fn many_pending_async_functions_survive_collection() {
     // sum(i + 1) for i in 0..200
     assert_eq!(run(&mut vm, src), "20100");
 }
+
+#[test]
+fn a_settled_promise_is_never_settled_again_near_a_full_stack() {
+    // Review of 1.12g: settling writes the state, then can fail catchably
+    // (a full frame stack); the code catching it must not settle the
+    // promise a second time. Async functions with 0..23 locals, each
+    // called where the stack is nearly full: each promise settles once
+    // (fulfilled, or rejected with the RangeError the full stack gives).
+    let mut src = String::from("var log = ''; function rec(n, f) { try { return rec(n + 1, f); } catch (e) { return f(); } }\n");
+    for k in 0..24 {
+        let locals: String = (0..k).map(|i| format!("var v{i} = {i}; ")).collect();
+        src += &format!("async function af{k}() {{ {locals}return 1; }}\n");
+        src += &format!(
+            "try {{ rec(0, af{k}).then(function () {{ log += '{k};'; }}, function (e) {{ if (e instanceof RangeError) log += '{k};'; }}); }} catch (e) {{}}\n"
+        );
+    }
+    let f = compile_script_source(&src).unwrap();
+    let mut vm = Vm::new(options(false)).unwrap();
+    assert!(matches!(
+        vm.run_script(&f).expect("loads"),
+        Outcome::Returned(_)
+    ));
+    assert!(matches!(vm.run_jobs(), Outcome::Returned(_)));
+    let v = vm.global("log").expect("a log");
+    let want: String = (0..24).map(|k| format!("{k};")).collect();
+    assert_eq!(
+        String::from_utf16(&vm.string_units(v).unwrap()).unwrap(),
+        want
+    );
+}
+
+#[test]
+fn a_resolve_that_fails_near_a_full_stack_changes_nothing() {
+    // Review of 1.12g: resolving (or rejecting) near a full frame stack
+    // either works or fails with a catchable error before anything is
+    // written, so a later resolve still resumes the awaiting function.
+    let mut src = String::from("var log = ''; function rec(n, f) { try { return rec(n + 1, f); } catch (e) { return f(); } }\n");
+    for k in 0..24 {
+        let locals: String = (0..k).map(|i| format!("var v{i} = {i}; ")).collect();
+        src += &format!(
+            "(function () {{ var res; var p = new Promise(function (r) {{ res = r; }}); \
+             var mine = ''; async function w() {{ await p; mine += 'A'; }} w(); \
+             function call() {{ {locals}try {{ res(0); }} catch (e) {{}} return 0; }} \
+             try {{ rec(0, call); }} catch (e) {{}} res(1); \
+             Promise.resolve().then(function () {{}}).then(function () {{}}).then(function () {{ log += mine; }}); }})();\n"
+        );
+    }
+    let f = compile_script_source(&src).unwrap();
+    for stress in [false, true] {
+        let mut vm = Vm::new(options(stress)).unwrap();
+        assert!(matches!(
+            vm.run_script(&f).expect("loads"),
+            Outcome::Returned(_)
+        ));
+        assert!(matches!(vm.run_jobs(), Outcome::Returned(_)));
+        let v = vm.global("log").expect("a log");
+        let log = String::from_utf16(&vm.string_units(v).unwrap()).unwrap();
+        assert_eq!(log, "A".repeat(24), "gc stress: {stress}");
+    }
+}

@@ -306,6 +306,17 @@ impl Interp<'_, '_> {
         r
     }
 
+    /// A `RangeError` unless `n` more temporaries fit on the frame stack:
+    /// for code that must not fail catchably halfway (settling a promise
+    /// once its state is written; review of 1.12g).
+    pub(crate) fn reserve_temps(&mut self, n: u32) -> Result<(), Thrown> {
+        let top = u64::from(self.stack.top.get());
+        if top + u64::from(n) + u64::from(RESERVE) >= u64::from(self.stack.capacity()) {
+            return Err(self.error(ErrorKind::StackOverflow));
+        }
+        Ok(())
+    }
+
     // Async functions (task 1.12g, D-100).
 
     /// `AsyncStart`: the running async function's frame object (a
@@ -356,10 +367,14 @@ impl Interp<'_, '_> {
         if self.generator_cell(gen).is_none() || !builtins::promise::is_promise(self, promise) {
             return self.fail();
         }
-        self.set_generator_state(gen, DONE);
         let mark = self.temps_mark();
         let r = builtins::promise::settle_capability(self, promise, v, reject);
         self.pop_temps(mark);
+        // Done only once it settled: a caught failure leaves the function
+        // running (and its promise settled, so later settles do nothing).
+        if r.is_ok() {
+            self.set_generator_state(gen, DONE);
+        }
         r
     }
 

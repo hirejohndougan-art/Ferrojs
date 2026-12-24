@@ -88,6 +88,12 @@ const REACTION_JOB: u32 = tag::REACTION_JOB;
 /// `then`.
 const THENABLE_JOB: u32 = tag::THENABLE_JOB;
 
+/// Frame stack temporaries `trigger_reactions` pushes.
+const TRIGGER_TEMPS: u32 = 2;
+/// Temporaries a resolution needs before it settles or queues a job
+/// (`resolve_promise_inner` pushes three; settling reserves its own).
+const RESOLVE_TEMPS: u32 = 3 + TRIGGER_TEMPS;
+
 /// An Await Fulfilled or Await Rejected function: the async function's
 /// frame object (task 1.12g).
 const AWAIT: u32 = tag::AWAIT;
@@ -496,6 +502,10 @@ fn resolve_function(it: &mut Interp<'_, '_>, f: Value, resolution: Value) -> Com
     if slot(it, already, ALREADY, 0) == Value::TRUE {
         return Ok(Value::UNDEFINED);
     }
+    // Steps 7-16 may not fail catchably once [[AlreadyResolved]] is set
+    // (the promise would stay pending for good): room for their
+    // temporaries first (review of 1.12g).
+    it.reserve_temps(RESOLVE_TEMPS)?;
     // Step 6.
     set_slot(it, already, ALREADY, 0, Value::TRUE);
     resolve_promise(it, promise, resolution)?;
@@ -570,6 +580,8 @@ fn reject_function(it: &mut Interp<'_, '_>, f: Value, reason: Value) -> Completi
     if slot(it, already, ALREADY, 0) == Value::TRUE {
         return Ok(Value::UNDEFINED);
     }
+    // As in the resolve function: no catchable failure after step 6.
+    it.reserve_temps(TRIGGER_TEMPS)?;
     // Step 6.
     set_slot(it, already, ALREADY, 0, Value::TRUE);
     // Step 7. Perform RejectPromise(promise, reason).
@@ -600,6 +612,10 @@ fn settle(it: &mut Interp<'_, '_>, promise: Value, v: Value, state: i32) -> Resu
         REJECT_REACTIONS
     };
     let reactions = slot(it, promise, PROMISE, list);
+    // Once the state is written nothing may fail catchably (the reactions
+    // would be lost): room for TriggerPromiseReactions' temporaries
+    // first (review of 1.12g).
+    it.reserve_temps(TRIGGER_TEMPS)?;
     // Steps 3-6.
     set_slot(it, promise, PROMISE, RESULT, v);
     set_slot(it, promise, PROMISE, FULFILL_REACTIONS, Value::UNDEFINED);
@@ -1178,6 +1194,14 @@ pub(crate) fn settle_capability(
     v: Value,
     reject: bool,
 ) -> Result<(), Thrown> {
+    // Like the resolving functions' [[AlreadyResolved]]: a promise that is
+    // no longer pending stays as it is. (Settling writes the state before
+    // it triggers the reactions, and that can still fail catchably, e.g.
+    // with a full frame stack; code catching it can reach AsyncReturn or
+    // AsyncReject again.)
+    if slot(it, promise, PROMISE, STATE) != Value::from_i32(PENDING) {
+        return Ok(());
+    }
     if reject {
         reject_promise(it, promise, v)
     } else {
