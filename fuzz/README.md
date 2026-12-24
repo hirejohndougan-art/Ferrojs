@@ -25,6 +25,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `engine_api` | Sequences of embedding-API operations (host functions that return, throw, echo or log their arguments; scripts that store results in globals; global `var`/`let`/`const` redeclaration and the TDZ; interrupt; stack overflow; a too-long string; a full heap), sometimes with GC stress: after each step every global matches a model of what ECMA-262 says it holds |
 
+| `number_convert` | StringToNumber, Number::toString and the array-index parsers in `ferrojs_bytecode::number` against separately written references: the spec's grammar and whitespace list, exact non-decimal values, Rust's shortest digits, and number/string agreement on array indices |
+
 ## Running
 
 ```

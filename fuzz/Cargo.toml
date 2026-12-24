@@ -139,3 +139,10 @@ path = "fuzz_targets/engine_api.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "number_convert"
+path = "fuzz_targets/number_convert.rs"
+test = false
+doc = false
+bench = false
