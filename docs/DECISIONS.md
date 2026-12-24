@@ -2816,3 +2816,31 @@ planning document and gets logged here as each is implemented.
   switches on an operand (worse code, and it only delays the problem by
   three ops); lowering the 150 to a smaller fixed number (that would
   weaken the check for no reason).
+
+## D-130 Combining 1.12c, 1.12d and 1.12f with the other lanes
+- **Status:** Accepted (combine run, 2026-12-24, on `hold/combined`;
+  held for John's merge).
+- **Choice:**
+  - **Object header flags** (amends D-095, D-126, D-097 and D-129): bits
+    8-14 are as in D-129 and bit 15 is free. An object has at most 256
+    inline slots, so their count now takes bits 16-24 instead of 16-31,
+    and the freed bits hold `ARGS_MAP` (26), `ARRAY_ITER` (27),
+    `GENERATOR` (28), an array iterator's kind (29-30) and the new
+    `ARGUMENTS` (31, every arguments object, for `[object Arguments]`).
+    Bits 15 and 25 are free.
+  - **`this` in arrows inside classes:** a derived constructor's `this`
+    slot starts as the TDZ marker, `super()` fills it, and arrows check
+    it. A static block keeps `this` for its arrows like a function. An
+    arrow in a field initializer that uses `this` is refused when
+    compiling: the initializer function has no scope to keep it in, and
+    a scope walk would find the enclosing function's `this` instead.
+  - **Mapped arguments** (the step D-095 left to 1.13a): making an
+    element non-writable, or freezing the object, ends its mapping; a
+    refused `delete` does not.
+  - **ToPropertyKey** has one op and one implementation (1.12c's): an
+    index stays an int32, nothing is interned.
+  - Generator methods work in classes. Object rest patterns read a
+    string's characters through its wrapper (1.13d).
+- **Rejected:** array iterators and generators as `INTERNALS` objects
+  (D-129's idea): a bigger rewrite of two reviewed lanes, with larger
+  objects, for bits that were not in use.

@@ -719,7 +719,9 @@ pub fn set_integrity(
             // A mapped arguments object: as for `writable: false` in
             // `define_property`.
             let index = nogc.read_u32(e, DATA + ENTRY * i);
-            crate::arguments::unmap(nogc, o.get(nogc), index);
+            let bits = nogc.read_u64(e, DATA + ENTRY * i + 8);
+            let v = Value::from_bits_checked(bits).expect("elements hold valid values");
+            crate::arguments::unmap_with(nogc, o.get(nogc), index, v);
         }
     }
     Ok(())
@@ -843,8 +845,11 @@ fn regrow(
 /// the element is gone.
 pub fn delete(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) -> bool {
     if nogc.read_u64(o, 0) & object::ARGS_MAP != 0 {
-        // A mapped arguments object stops aliasing the parameter (task
-        // 1.12d, D-095).
+        // A mapped arguments object stops aliasing the parameter, unless
+        // the element stays (§10.4.4.5 step 4; task 1.12d, D-095).
+        if get_own_property(nogc, o, index).is_some_and(|(_, a)| !a.contains(Attrs::CONFIGURABLE)) {
+            return false;
+        }
         crate::arguments::unmap(nogc, o, index);
     }
     let Some(e) = store(nogc, o) else {

@@ -57,13 +57,20 @@ fn param_map<'a>(nogc: NoGc<'a>, o: Gc<'_, Object>) -> Option<Gc<'a, Elements>> 
 /// (§10.4.4.5 \[\[Delete\]\] step 4) and after it becomes non-writable
 /// (§10.4.4.2 \[\[DefineOwnProperty\]\] step 7.b).
 pub(crate) fn unmap(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32) {
+    if param_map(nogc, o).is_some() {
+        let v = elements::get_own(nogc, o, index).unwrap_or(Value::UNDEFINED);
+        unmap_with(nogc, o, index, v);
+    }
+}
+
+/// [`unmap`] when the element's value `v` is already at hand.
+pub(crate) fn unmap_with(nogc: NoGc<'_>, o: Gc<'_, Object>, index: u32, v: Value) {
     let Some(map) = param_map(nogc, o) else {
         return;
     };
     if elements::dense_bits(nogc, map, index) != Some(Value::UNINITIALIZED.to_bits()) {
         return;
     }
-    let v = elements::get_own(nogc, o, index).unwrap_or(Value::UNDEFINED);
     elements::write_dense(nogc, map, index, v);
 }
 

@@ -181,8 +181,8 @@ pub(crate) const INLINE: u32 = 16;
 
 /// Inline slots of a plain object (ARCHITECTURE.md §7.1).
 pub const DEFAULT_INLINE: u32 = 4;
-/// At most this many inline slots (a limit on object size; the header
-/// field itself has 16 bits).
+/// At most this many inline slots (a limit on object size; it must
+/// fit the header field's 9 bits).
 pub const MAX_INLINE: u32 = 256;
 /// Header flag of a closure (an object with a template and an
 /// environment).

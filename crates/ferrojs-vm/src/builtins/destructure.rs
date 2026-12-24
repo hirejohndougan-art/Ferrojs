@@ -65,7 +65,7 @@ impl Interp<'_, '_> {
 
     /// CopyDataProperties(target, `src`, excludedItems) (§7.3.25) onto a
     /// new ordinary object, the excluded keys being the elements of array
-    /// `excluded` (strings and symbols, from [`Self::property_key_of`]
+    /// `excluded` (strings, symbols and indices, from [`Self::property_key_of`]
     /// or the pattern's literal keys).
     pub(crate) fn copy_data_properties(&mut self, src: Value, excluded: Value) -> Completion {
         let mark = self.temps_mark();
