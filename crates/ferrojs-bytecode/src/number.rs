@@ -433,10 +433,11 @@ mod tests {
             (f64::NAN, "NaN"),
             (f64::NEG_INFINITY, "-Infinity"),
             (2f64.powi(53), "9007199254740992"),
-            // Exact ties between two shortest candidates: the even one
+            // Exact ties between two shortest candidates (52005 / 2^18 =
+            // 0.198383331298828125): the even one
             // (Note 2), as V8 and SpiderMonkey print them.
-            (0.198383331298828125, "0.19838333129882812"),
-            (-0.198383331298828125, "-0.19838333129882812"),
+            (52005.0 / 262144.0, "0.19838333129882812"),
+            (-52005.0 / 262144.0, "-0.19838333129882812"),
         ] {
             assert_eq!(to_js_string(x), want, "{x}");
         }
