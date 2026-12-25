@@ -11,5 +11,6 @@
 pub mod baseline;
 pub mod control;
 pub mod inputs;
+pub mod interp;
 pub mod scaling;
 pub mod versus;
