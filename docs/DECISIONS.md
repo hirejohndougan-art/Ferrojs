@@ -3090,3 +3090,24 @@ planning document and gets logged here as each is implemented.
   forbid rewriting branches; merge commits keep each branch's history);
   merging the lane branches one by one instead of `hold/combined` (it
   already resolved where they meet, with two independent reviews).
+
+## D-138 Number::toString takes the even digits on an exact tie
+- **Status:** Accepted (autopilot, 2026-12-25), on `hold/side-numfmt-corpus`.
+- **Choice:** `ferrojs_bytecode::number::shortest_digits` picks the
+  radix-10 digits for Number::toString, `toExponential()` with no
+  argument and JSON: the fewest digits that round-trip, the closest of
+  those, and on an exact tie the even one, as Note 2 of ECMA-262
+  §6.1.6.1.20 recommends and V8 and SpiderMonkey do. Rust's `{:e}` gives
+  the shortest closest digits but rounds an exact tie up (52005 / 2^18
+  printed `0.19838333129882813`, Node `…812`). A tie needs the exact
+  expansion of `x` to have `k + 1` digits ending in 5, with `k` (the
+  shortest length) 16 or 17, so it is detected with `u128` arithmetic on
+  the double's bits, without formatting the full expansion; everything
+  else keeps Rust's digits. The `number_convert` fuzz target checks the
+  rule against a reference built from the exact expansion, and
+  `value/number_text/to_js_string` measures the cost.
+- **Rejected:** keeping Rust's digits (normative text allows any of the
+  shortest, but output would differ from every other engine and from
+  Node in `tests/diff`); formatting the exact expansion on every call
+  (hundreds of digits on a hot path); writing our own Ryu (much more
+  code for the same digits).
