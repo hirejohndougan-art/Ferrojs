@@ -146,6 +146,92 @@ pub fn unary_int(op: UnaryOp, a: i32) -> Option<i32> {
     }
 }
 
+/// The digits `s` and the decimal exponent of the first digit for
+/// finite `x > 0` (`x = s[0].s[1]… × 10^exp`), as Number::toString picks
+/// them (ECMA-262 §6.1.6.1.20 step 5 and its Note 2): as few digits as
+/// round-trip to `x`; of those, the ones closest to `x`; on an exact tie,
+/// the even ones. Number::toString, `toExponential()` with no argument
+/// and JSON all use these, so they agree with each other and with the
+/// other engines.
+pub fn shortest_digits(x: f64) -> (String, i32) {
+    debug_assert!(x.is_finite() && x > 0.0);
+    // Rust's `{:e}` prints the shortest round-trip digits, the closest of
+    // them, as "d.ddde±x". On an exact tie it rounds up, where Note 2
+    // asks for the even neighbour.
+    let text = format!("{x:e}");
+    let (mantissa, exp) = text.split_once('e').expect("exponent form");
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let exp: i32 = exp.parse().expect("an exponent");
+    match even_tie(x, &digits, exp) {
+        Some(even) => even,
+        None => (digits, exp),
+    }
+}
+
+/// When `x` lies exactly halfway between two `k`-digit decimals that both
+/// round-trip to it (`k = digits.len()`), the even one with its exponent;
+/// `None` otherwise (also when `digits` already is the even one).
+///
+/// Such a tie needs the exact decimal expansion of `x` to have `k + 1`
+/// significant digits ending in 5. Two neighbouring `k`-digit decimals
+/// can only both round-trip when `k` is near the 15.95 digits of a
+/// double, so the expansion fits a `u128`: `x = m × 2^-p` with `m` odd is
+/// `m × 5^p / 10^p`. Integers never tie: an even one can't end in 5 and
+/// an odd one is below 2^53, all of whose digits are needed.
+fn even_tie(x: f64, digits: &str, exp: i32) -> Option<(String, i32)> {
+    let k = digits.len();
+    if !(15..=17).contains(&k) {
+        return None;
+    }
+    let bits = x.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (mut m, mut e) = if biased == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1u64 << 52), biased - 1075)
+    };
+    let tz = m.trailing_zeros();
+    m >>= tz;
+    e += tz as i32;
+    if e >= 0 || -e > 54 {
+        return None;
+    }
+    let p = (-e) as u32;
+    let exact = u128::from(m).checked_mul(5u128.pow(p))?;
+    let exact_digits = exact.to_string();
+    if exact_digits.len() != k + 1 {
+        return None;
+    }
+    // x = exact × 10^-p, so its first digit has exponent len - 1 - p.
+    let exact_exp = exact_digits.len() as i32 - 1 - p as i32;
+    let down: u128 = exact / 10;
+    let up = down + 1;
+    let (even, even_exp) = if down % 2 == 0 {
+        (down, exact_exp)
+    } else {
+        // 10^k has more digits than a k-digit s may: no such candidate.
+        if up.to_string().len() != k {
+            return None;
+        }
+        (up, exact_exp)
+    };
+    let even = even.to_string();
+    if even == digits && even_exp == exp {
+        return None;
+    }
+    // Only a candidate that reads back as `x` qualifies (just below a
+    // power of two the round-trip interval is lopsided).
+    let back: f64 = format!("{}.{}e{even_exp}", &even[..1], &even[1..])
+        .parse()
+        .ok()?;
+    if back != x {
+        return None;
+    }
+    let trimmed = even.trim_end_matches('0');
+    Some((trimmed.to_owned(), even_exp))
+}
+
 /// Number::toString(x) in radix 10 (ECMA-262 §6.1.6.1.20): the shortest
 /// digits that round-trip, laid out as the spec says.
 pub fn to_js_string(x: f64) -> String {
@@ -161,12 +247,9 @@ pub fn to_js_string(x: f64) -> String {
     if x.is_infinite() {
         return "Infinity".into();
     }
-    // Rust's `{:e}` prints the shortest round-trip digits: "d.ddde±x".
-    let e = format!("{x:e}");
-    let (mantissa, exp) = e.split_once('e').expect("exponent form");
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let (digits, exp) = shortest_digits(x);
     let k = digits.len() as i32;
-    let n = exp.parse::<i32>().expect("an exponent") + 1;
+    let n = exp + 1;
     if k <= n && n <= 21 {
         format!("{digits}{}", "0".repeat((n - k) as usize))
     } else if 0 < n && n <= 21 {
@@ -350,6 +433,10 @@ mod tests {
             (f64::NAN, "NaN"),
             (f64::NEG_INFINITY, "-Infinity"),
             (2f64.powi(53), "9007199254740992"),
+            // Exact ties between two shortest candidates: the even one
+            // (Note 2), as V8 and SpiderMonkey print them.
+            (0.198383331298828125, "0.19838333129882812"),
+            (-0.198383331298828125, "-0.19838333129882812"),
         ] {
             assert_eq!(to_js_string(x), want, "{x}");
         }

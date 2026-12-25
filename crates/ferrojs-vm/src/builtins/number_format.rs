@@ -46,17 +46,11 @@ fn exact_digits_up_to(x: f64, prec: usize) -> (Vec<u8>, i32) {
     (digits, exp.parse().expect("an integer exponent"))
 }
 
-/// The shortest digits that round-trip to `x > 0` and their exponent
-/// (what Number::toString uses).
+/// The shortest digits that round-trip to `x > 0` and their exponent,
+/// exactly as Number::toString picks them.
 fn shortest_digits(x: f64) -> (Vec<u8>, i32) {
-    let text = format!("{:e}", x);
-    let (mantissa, exp) = text.split_once('e').expect("exponent form");
-    let digits = mantissa
-        .bytes()
-        .filter(u8::is_ascii_digit)
-        .map(|b| b - b'0')
-        .collect();
-    (digits, exp.parse().expect("an integer exponent"))
+    let (digits, exp) = ferrojs_bytecode::number::shortest_digits(x);
+    (digits.bytes().map(|b| b - b'0').collect(), exp)
 }
 
 /// `digits` (exponent `exp`) rounded half up to `n` significant digits:
@@ -317,6 +311,7 @@ mod tests {
             (9.99, Some(1), "1.0e+1"),
             (1.0, None, "1e+0"),
             (25.0, Some(0), "3e+1"),
+            (0.198383331298828125, None, "1.9838333129882812e-1"),
         ] {
             assert_eq!(to_exponential(x, f), want, "{x}.toExponential({f:?})");
         }

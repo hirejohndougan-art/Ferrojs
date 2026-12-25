@@ -6,7 +6,10 @@
 //!   list, decimal values from Rust's correctly rounded parser, and
 //!   non-decimal values converted exactly to a decimal string first;
 //! - `to_js_string` (Number::toString, §6.1.6.1.20) round-trips through
-//!   `string_to_number`, and its layout matches Rust's shortest digits;
+//!   `string_to_number`, picks the digits Note 2 asks for (closest of the
+//!   shortest, the even one on an exact tie: a reference built here from
+//!   the exact decimal expansion), and its layout matches Rust's
+//!   shortest digits wherever those are the same;
 //! - `array_index_of_number` and `array_index_of_units` agree with each
 //!   other and with CanonicalNumericIndexString, so a property key names
 //!   the same array index whether it arrives as a number or a string.
@@ -183,6 +186,75 @@ fn shortest_digits(x: f64) -> (String, i32) {
     (digits, int.len() as i32 - lead as i32)
 }
 
+/// The digits Number::toString must pick for finite nonzero `x` (Note 2 of
+/// §6.1.6.1.20), as `shortest_digits` gives them: of the `k`-digit
+/// decimals that round-trip (`k` the shortest length, from Rust), the one
+/// closest to `x`, and on an exact tie the even one. Closeness comes from
+/// the exact decimal expansion (at most 767 significant digits).
+fn note2_digits(x: f64) -> (String, i32) {
+    let a = x.abs();
+    let (rust, n) = shortest_digits(x);
+    let k = rust.len();
+    let exact = format!("{a:.1100e}");
+    let (mantissa, exp) = exact.split_once('e').unwrap();
+    let all: String = mantissa.chars().filter(|c| *c != '.').collect();
+    if exp.parse::<i32>().unwrap() + 1 != n {
+        // Rust's digits carried into a new leading digit (…999 → 1000…):
+        // only one candidate has k digits there.
+        return (rust, n);
+    }
+    let down = all[..k].to_string();
+    let rest = &all[k..];
+    let up = {
+        let mut d: Vec<u8> = down.bytes().collect();
+        let mut i = d.len();
+        loop {
+            if i == 0 {
+                break None; // 10^k: not a k-digit candidate
+            }
+            i -= 1;
+            if d[i] == b'9' {
+                d[i] = b'0';
+            } else {
+                d[i] += 1;
+                break Some(String::from_utf8(d).unwrap());
+            }
+        }
+    };
+    let reads_back = |d: &str| format!("0.{d}e{n}").parse::<f64>().unwrap() == a;
+    let tail = rest.trim_end_matches('0');
+    let prefer_up = match tail.cmp("5") {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        // Exactly half: the even one.
+        std::cmp::Ordering::Equal => (down.as_bytes()[k - 1] - b'0') % 2 == 1,
+    };
+    let (first, second) = if prefer_up {
+        (up.clone(), Some(down.clone()))
+    } else {
+        (Some(down.clone()), up.clone())
+    };
+    let pick = [first, second]
+        .into_iter()
+        .flatten()
+        .find(|d| reads_back(d))
+        .unwrap_or(rust.clone());
+    (pick.trim_end_matches('0').to_string(), n)
+}
+
+/// The significant digits and exponent (value = 0.d1d2… × 10^n) that the
+/// text `s` of a finite nonzero Number spells, whatever its layout.
+fn layout_digits(s: &str) -> (String, i32) {
+    let body = s.strip_prefix('-').unwrap_or(s);
+    let (mantissa, exp) = body.split_once('e').unwrap_or((body, "0"));
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = format!("{int}{frac}");
+    let lead = all.len() - all.trim_start_matches('0').len();
+    let digits = all.trim_matches('0').to_string();
+    let exp: i32 = exp.trim_start_matches('+').parse().unwrap();
+    (digits, int.len() as i32 - lead as i32 + exp)
+}
+
 fn check_number(x: f64) {
     let s = to_js_string(x);
     let back = string_to_number(&s);
@@ -190,6 +262,12 @@ fn check_number(x: f64) {
     assert!(same(back, expect), "{x:?} -> {s:?} -> {back:?}");
 
     if x.is_finite() && x != 0.0 {
+        let want = note2_digits(x);
+        assert_eq!(layout_digits(&s), want, "Note 2 digits of {x:?} ({s:?})");
+    }
+    // Where Note 2 agrees with Rust's digits (all but exact ties), the
+    // layout matches Rust's too.
+    if x.is_finite() && x != 0.0 && note2_digits(x) == shortest_digits(x) {
         let a = x.abs();
         if (1e-6..1e21).contains(&a) {
             assert_eq!(s, format!("{x}"), "positional layout of {x:?}");
