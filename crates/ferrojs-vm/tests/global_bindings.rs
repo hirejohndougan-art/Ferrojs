@@ -100,6 +100,15 @@ const CASES: &[(&str, &str)] = &[
         "Object.defineProperty(globalThis, 'once', { get: function () { delete globalThis.once; return 'first'; }, configurable: true }); var log = once + typeof once; try { once; } catch (e) { log += e.name; }",
         "firstundefinedReferenceError",
     ),
+    // A getter or setter that reads or assigns its own name recurses as
+    // calls from the instruction (D-059), so deep recursion is a
+    // RangeError well past the native-call limit; through `typeof` the
+    // getter is called from the runtime function, bounded by the
+    // native-call limit.
+    (
+        "var n = 0; Object.defineProperty(globalThis, 'r', { get: function () { n++; return r; }, configurable: true }); var log = ''; try { r; } catch (e) { log += e.name + (n > 1000); } var m = 0; Object.defineProperty(globalThis, 'w', { set: function (v) { m++; w = v; }, configurable: true }); try { w = 1; } catch (e) { log += e.name + (m > 1000); } var k = 0; Object.defineProperty(globalThis, 't', { get: function () { k++; return typeof t; }, configurable: true }); try { typeof t; } catch (e) { log += e.name + (k > 10); }",
+        "RangeErrortrueRangeErrortrueRangeErrortrue",
+    ),
     // `var` makes a non-configurable property (Node's vm: configurable).
     (
         "var v = 1; var d = Object.getOwnPropertyDescriptor(globalThis, 'v'); var log = '' + d.writable + d.enumerable + d.configurable + delete globalThis.v;",
