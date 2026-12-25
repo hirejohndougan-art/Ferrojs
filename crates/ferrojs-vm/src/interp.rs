@@ -1472,6 +1472,36 @@ impl Interp<'_, '_> {
     /// 1.17, D-067). Kept out of `rt_add` so the numeric path stays small.
     #[inline(never)]
     fn concat_values(&mut self, a: Value, b: Value) -> Completion {
+        if a.is_string() && b.is_string() {
+            // Two strings, the common case (D-139): each cell is looked
+            // up once, where the general path below looks up each twice.
+            let done = self.s.scope(|n| {
+                let nogc = n.nogc();
+                let (Some(x), Some(y)) = (string_cell(nogc, a), string_cell(nogc, b)) else {
+                    return Ok(None);
+                };
+                let len = string::len(nogc, x) as usize + string::len(nogc, y) as usize;
+                if len > MAX_STRING_UNITS {
+                    return Ok(Some(None));
+                }
+                if len < string::MIN_ROPE as usize {
+                    let mut u = string::units(nogc, x);
+                    u.extend_from_slice(&string::units(nogc, y));
+                    return string::alloc_units(n, &u).map(|g| Some(Some(g)));
+                }
+                let (x, y) = (n.root(x), n.root(y));
+                string::concat(n, x, y).map(|g| Some(Some(g)))
+            });
+            match done {
+                Ok(Some(Some(g))) => {
+                    return Ok(Value::string(HeapRef(g.bind(self.s.nogc()).offset())));
+                }
+                Ok(Some(None)) => return Err(self.string_too_long()),
+                // Not a live string cell: the general path decides.
+                Ok(None) => {}
+                Err(_) => return Err(self.out_of_memory()),
+            }
+        }
         let text = |v: Value| match self.str_len(v) {
             Some(l) => Some((l as usize, None)),
             None => self.text(v).map(|t| (t.len(), Some(t))),
