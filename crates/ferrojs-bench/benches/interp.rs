@@ -16,7 +16,7 @@
 use std::hint::black_box;
 
 #[cfg(target_os = "linux")]
-use ferrojs_bench::interp::{self, Kind, N};
+use ferrojs_bench::interp::{workload as find, Kind, N};
 #[cfg(target_os = "linux")]
 use ferrojs_compiler::{compile_function_source, compile_script_source, CompiledFunction};
 #[cfg(target_os = "linux")]
@@ -52,7 +52,7 @@ fn loaded(f: &CompiledFunction) -> (Vm, u32) {
 /// `ferrojs_bench::interp`) loaded, and its template index.
 #[cfg(target_os = "linux")]
 fn workload(id: &str) -> (Vm, u32) {
-    let w = interp::workload(id);
+    let w = find(id);
     let f = match w.kind {
         Kind::Function => compile_function_source(w.source),
         Kind::Script => compile_script_source(w.source),
