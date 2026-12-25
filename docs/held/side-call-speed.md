@@ -32,7 +32,7 @@ are already covered by the unit tests, Test262 and the corpus.
 
 ## What it builds on
 
-`main` at 073fc6a (all Phase 1 work, D-135, plus the CI concurrency fix).
+`main` at 0631f4e (all Phase 1 work and held side branches, D-135).
 Only `ferrojs-vm`'s interpreter changes; `ferrojs-core` doesn't.
 
 ## Gate (all passed, on this branch)
