@@ -3090,3 +3090,35 @@ planning document and gets logged here as each is implemented.
   forbid rewriting branches; merge commits keep each branch's history);
   merging the lane branches one by one instead of `hold/combined` (it
   already resolved where they meet, with two independent reviews).
+
+## D-139 Element writes into a store's room and string + string skip repeated lookups
+- **Status:** Accepted (autopilot, 2026-12-25, on `hold/side-grow-speed`;
+  held for John's merge).
+- **Choice:** two of the slowdowns D-131 and D-135 list, traced with
+  Callgrind:
+  - `elements::set`: a new element in a hole of a plain dense store
+    (below its capacity) is written in place when no non-writable element
+    exists yet (D-071's hint) and the object is extensible; for an array
+    at or past its length the length must be writable and grows. Before,
+    only an array's next index took this path: a plain object grown by
+    index looked the element up again (`get_own_property`) and went
+    through `put`, which re-read the store. When the fast path has seen a
+    hole or an index past a dense store's end, the slow path no longer
+    repeats the own lookup either. The checks are the slow path's own
+    (OrdinarySet: extensible, no inherited non-writable element, writable
+    `length`), so nothing that refused before is accepted now.
+  - `concat_values`: when both operands are strings, each cell is looked
+    up (and validated) once; the general path looked each up twice
+    (length, then again to root it). Short results are still flat
+    copies, long ones ropes (D-067), too-long ones a RangeError (D-134).
+  - Instruction counts: `index_grow_n` 5,790,309 -> 4,510,426 (-22%),
+    `concat_n` 2,454,007 -> 2,101,632 (-14%), `concat_index_n`
+    6,003,911 -> 5,651,193 (-6%).
+  - New corpus file `tests/diff/objects/element-writes.js` covers the
+    refusals (non-extensible objects, non-writable `length`, frozen
+    prototypes, sloppy mode) and lengths around the rope threshold.
+- **Rejected:** a cheaper unchecked handle in `ferrojs-core` (most of the
+  remaining cost is handle validation; a core change needs Miri and a
+  review, and isn't needed for these two); caching the last element store
+  in the interpreter (state that every store replacement would have to
+  invalidate).
