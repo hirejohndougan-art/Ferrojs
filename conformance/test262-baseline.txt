@@ -12668,6 +12668,7 @@ language/block-scope/shadowing/const-declaration-shadowing-catch-parameter.js:de
 language/block-scope/shadowing/const-declaration-shadowing-catch-parameter.js:strict
 language/block-scope/shadowing/const-declarations-shadowing-parameter-name-let-const-and-var-variables.js:default
 language/block-scope/shadowing/const-declarations-shadowing-parameter-name-let-const-and-var-variables.js:strict
+language/block-scope/shadowing/dynamic-lookup-from-closure.js:strict
 language/block-scope/shadowing/dynamic-lookup-in-and-through-block-contexts.js:default
 language/block-scope/shadowing/dynamic-lookup-in-and-through-block-contexts.js:strict
 language/block-scope/shadowing/hoisting-var-declarations-out-of-blocks.js:default
@@ -12676,6 +12677,7 @@ language/block-scope/shadowing/let-declaration-shadowing-catch-parameter.js:defa
 language/block-scope/shadowing/let-declaration-shadowing-catch-parameter.js:strict
 language/block-scope/shadowing/let-declarations-shadowing-parameter-name-let-const-and-var.js:default
 language/block-scope/shadowing/let-declarations-shadowing-parameter-name-let-const-and-var.js:strict
+language/block-scope/shadowing/lookup-from-closure.js:strict
 language/block-scope/shadowing/lookup-in-and-through-block-contexts.js:default
 language/block-scope/shadowing/lookup-in-and-through-block-contexts.js:strict
 language/block-scope/shadowing/parameter-name-shadowing-catch-parameter.js:default
@@ -12692,6 +12694,8 @@ language/block-scope/syntax/for-in/disallow-multiple-lexical-bindings-without-an
 language/block-scope/syntax/for-in/disallow-multiple-lexical-bindings-without-and-with-initializer.js:strict
 language/block-scope/syntax/for-in/disallow-multiple-lexical-bindings.js:default
 language/block-scope/syntax/for-in/disallow-multiple-lexical-bindings.js:strict
+language/block-scope/syntax/function-declarations/in-statement-position-case-expression-statement-list.js:strict
+language/block-scope/syntax/function-declarations/in-statement-position-default-statement-list.js:strict
 language/block-scope/syntax/function-declarations/in-statement-position-do-statement-while-expression.js:default
 language/block-scope/syntax/function-declarations/in-statement-position-do-statement-while-expression.js:strict
 language/block-scope/syntax/function-declarations/in-statement-position-for-statement.js:default
@@ -25564,6 +25568,9 @@ language/function-code/S10.4A1.1_T2.js:default
 language/function-code/S10.4A1.1_T2.js:strict
 language/function-code/S10.4_A1.1_T1.js:default
 language/function-code/S10.4_A1.1_T1.js:strict
+language/function-code/block-decl-onlystrict.js:strict
+language/function-code/switch-case-decl-onlystrict.js:strict
+language/function-code/switch-dflt-decl-onlystrict.js:strict
 language/future-reserved-words/_implements.js:default
 language/future-reserved-words/_implements.js:strict
 language/future-reserved-words/abstract.js:default
@@ -25653,6 +25660,7 @@ language/global-code/S10.1.7_A1_T1.js:default
 language/global-code/S10.1.7_A1_T1.js:strict
 language/global-code/S10.4.1_A1_T1.js:default
 language/global-code/S10.4.1_A1_T2.js:default
+language/global-code/block-decl-strict.js:strict
 language/global-code/decl-func-dup.js:default
 language/global-code/decl-func-dup.js:strict
 language/global-code/decl-lex-configurable-global.js:default
@@ -25693,6 +25701,8 @@ language/global-code/super-prop-arrow.js:default
 language/global-code/super-prop-arrow.js:strict
 language/global-code/super-prop.js:default
 language/global-code/super-prop.js:strict
+language/global-code/switch-case-decl-strict.js:strict
+language/global-code/switch-dflt-decl-strict.js:strict
 language/global-code/unscopables-ignored.js:default
 language/global-code/unscopables-ignored.js:strict
 language/global-code/yield-non-strict.js:default
@@ -27771,6 +27781,10 @@ language/statements/break/S12.8_A1_T3.js:default
 language/statements/break/S12.8_A1_T3.js:strict
 language/statements/break/S12.8_A1_T4.js:default
 language/statements/break/S12.8_A1_T4.js:strict
+language/statements/break/S12.8_A3.js:strict
+language/statements/break/S12.8_A4_T1.js:strict
+language/statements/break/S12.8_A4_T2.js:strict
+language/statements/break/S12.8_A4_T3.js:strict
 language/statements/break/S12.8_A5_T1.js:default
 language/statements/break/S12.8_A5_T1.js:strict
 language/statements/break/S12.8_A5_T2.js:default
@@ -31480,6 +31494,7 @@ language/statements/class/syntax/early-errors/class-definition-evaluation-script
 language/statements/class/syntax/early-errors/class-definition-evaluation-scriptbody-duplicate-binding.js:strict
 language/statements/class/syntax/escaped-static.js:default
 language/statements/class/syntax/escaped-static.js:strict
+language/statements/const/block-local-closure-get-before-initialization.js:strict
 language/statements/const/block-local-use-before-initialization-in-declaration-statement.js:default
 language/statements/const/block-local-use-before-initialization-in-declaration-statement.js:strict
 language/statements/const/block-local-use-before-initialization-in-prior-statement.js:default
@@ -34259,6 +34274,8 @@ language/statements/labeled/value-yield-non-strict-escaped.js:default
 language/statements/labeled/value-yield-non-strict.js:default
 language/statements/labeled/value-yield-strict-escaped.js:strict
 language/statements/labeled/value-yield-strict.js:strict
+language/statements/let/block-local-closure-get-before-initialization.js:strict
+language/statements/let/block-local-closure-set-before-initialization.js:strict
 language/statements/let/block-local-use-before-initialization-in-declaration-statement.js:default
 language/statements/let/block-local-use-before-initialization-in-declaration-statement.js:strict
 language/statements/let/block-local-use-before-initialization-in-prior-statement.js:default
@@ -34575,6 +34592,7 @@ language/statements/switch/S12.11_A3_T5.js:default
 language/statements/switch/S12.11_A3_T5.js:strict
 language/statements/switch/S12.11_A4_T1.js:default
 language/statements/switch/S12.11_A4_T1.js:strict
+language/statements/switch/scope-lex-async-function.js:strict
 language/statements/switch/scope-lex-class.js:default
 language/statements/switch/scope-lex-class.js:strict
 language/statements/switch/scope-lex-close-case.js:default
@@ -34583,6 +34601,7 @@ language/statements/switch/scope-lex-close-dflt.js:default
 language/statements/switch/scope-lex-close-dflt.js:strict
 language/statements/switch/scope-lex-const.js:default
 language/statements/switch/scope-lex-const.js:strict
+language/statements/switch/scope-lex-generator.js:strict
 language/statements/switch/scope-lex-let.js:default
 language/statements/switch/scope-lex-let.js:strict
 language/statements/switch/scope-lex-open-case.js:default
@@ -36157,6 +36176,7 @@ staging/sm/global/parseInt-01.js:default
 staging/sm/global/parseInt-01.js:strict
 staging/sm/global/parseInt-default-to-decimal.js:default
 staging/sm/global/parseInt-default-to-decimal.js:strict
+staging/sm/lexical-environment/block-scoped-functions-strict.js:strict
 staging/sm/lexical-environment/bug-1216623.js:default
 staging/sm/lexical-environment/bug-1216623.js:strict
 staging/sm/misc/bug1126318.js:default
@@ -36241,6 +36261,7 @@ staging/sm/regress/regress-441477-01.js:default
 staging/sm/regress/regress-441477-01.js:strict
 staging/sm/regress/regress-449627.js:default
 staging/sm/regress/regress-449627.js:strict
+staging/sm/regress/regress-452498-051.js:strict
 staging/sm/regress/regress-452498-079.js:default
 staging/sm/regress/regress-452498-079.js:strict
 staging/sm/regress/regress-459085.js:default
@@ -36259,6 +36280,7 @@ staging/sm/regress/regress-553778.js:default
 staging/sm/regress/regress-553778.js:strict
 staging/sm/regress/regress-559402-2.js:default
 staging/sm/regress/regress-559402-2.js:strict
+staging/sm/regress/regress-560998-1.js:strict
 staging/sm/regress/regress-560998-2.js:default
 staging/sm/regress/regress-560998-2.js:strict
 staging/sm/regress/regress-561031.js:default
