@@ -98,6 +98,11 @@ const RESERVE: u32 = 64;
 /// other (each nests the interpreter on the Rust stack); deeper is a
 /// `RangeError`, like a full frame stack.
 const MAX_NATIVE_DEPTH: u32 = 300;
+
+/// Calls with up to this many arguments (and no spread) copy them to the
+/// Rust stack rather than a `Vec`.
+const INLINE_ARGS: usize = 8;
+
 /// The largest environment one `PushEnv` may make (verified bytecode can
 /// ask for 2^32 slots).
 pub const MAX_ENV_SLOTS: u32 = 1 << 16;
@@ -1200,8 +1205,17 @@ impl Interp<'_, '_> {
     /// The template of closure `callee` (a value in a frame).
     #[inline]
     fn template_of(&self, callee: Value) -> Option<u32> {
+        self.closure_word(callee).map(|word| word as u32)
+    }
+
+    /// Closure `callee`'s internal word: its template in the low half,
+    /// its environment's offset (0 for none) in the high half. Fixed when
+    /// the closure is made, and the heap doesn't move cells (D-002), so a
+    /// call reads it once and passes it on to [`Self::write_frame`].
+    #[inline]
+    fn closure_word(&self, callee: Value) -> Option<u64> {
         match function_word(self.s.nogc(), callee)? {
-            (flags, word) if flags & object::CLOSURE != 0 => Some(word as u32),
+            (flags, word) if flags & object::CLOSURE != 0 => Some(word),
             _ => None,
         }
     }
@@ -2310,7 +2324,7 @@ impl Interp<'_, '_> {
         let callee = self.reg(site.callee);
         let this = self.reg(site.this);
         let info = u64::from(site.dst.0);
-        let Some(t) = self.template_of(callee) else {
+        let Some(word) = self.closure_word(callee) else {
             // Bytecode functions first: host calls are the rare case.
             // Not callable before the arguments: a spread call's may be
             // billions of holes.
@@ -2320,8 +2334,19 @@ impl Interp<'_, '_> {
             let args = self.call_args(&site)?;
             return self.call_other(callee, this, args, site.tail, info, pc);
         };
+        // A few arguments are copied to the Rust stack, not a new `Vec`:
+        // one allocation less per call. They must be copied either way,
+        // since a tail call's frame overwrites its caller's registers.
+        let argc = site.argc.0 as usize;
+        if !site.spread && argc <= INLINE_ARGS {
+            let mut buf = [Value::UNDEFINED; INLINE_ARGS];
+            for (i, a) in buf[..argc].iter_mut().enumerate() {
+                *a = self.reg(Reg(site.args.0 + i as u32));
+            }
+            return self.enter(word, callee, this, &buf[..argc], site.tail, info, pc);
+        }
         let args = self.call_args(&site)?;
-        self.enter(t, callee, this, &args, site.tail, info, pc)
+        self.enter(word, callee, this, &args, site.tail, info, pc)
     }
 
     /// The interrupt check (`OpCtx::check_interrupt`) for code outside the dispatch loop.
@@ -2361,8 +2386,8 @@ impl Interp<'_, '_> {
         }
         let original = callee;
         let (callee, this, args) = builtins::unwrap_call(self, callee, this, args)?;
-        match self.template_of(callee) {
-            Some(t) => self.enter(t, callee, this, &args, tail, info, pc),
+        match self.closure_word(callee) {
+            Some(word) => self.enter(word, callee, this, &args, tail, info, pc),
             None if callee == original => self.call_host(callee, this, &args),
             None => self.call_host_kept(callee, this, &args),
         }
@@ -2393,13 +2418,14 @@ impl Interp<'_, '_> {
         r
     }
 
-    /// Pushes the frame for closure `callee` (template `t`) called from the
-    /// instruction at `pc`, replacing the current frame for a tail call;
-    /// `info` is the return info of a call that isn't a tail call.
+    /// Pushes the frame for closure `callee` (internal word `word`, from
+    /// [`Self::closure_word`]) called from the instruction at `pc`,
+    /// replacing the current frame for a tail call; `info` is the return
+    /// info of a call that isn't a tail call.
     #[allow(clippy::too_many_arguments)]
     fn enter(
         &mut self,
-        t: u32,
+        word: u64,
         callee: Value,
         this: Value,
         args: &[Value],
@@ -2407,6 +2433,7 @@ impl Interp<'_, '_> {
         info: u64,
         pc: usize,
     ) -> Result<Called, Thrown> {
+        let t = word as u32;
         let argc = u32::try_from(args.len()).unwrap_or(u32::MAX);
         if self.templates[t as usize].class_kind != ClassKind::None {
             return Err(self.error(ErrorKind::ClassConstructorCall));
@@ -2428,10 +2455,11 @@ impl Interp<'_, '_> {
                 self.slot(RETURN_INFO),
             );
             let fp = self.fp;
-            self.push_frame(fp, callee, this, args, caller, call_pc, info)?;
+            self.write_frame(fp, word, callee, this, args, caller, call_pc, info)?;
         } else {
             let top = self.frame_end();
-            self.push_frame(top, callee, this, args, u64::from(self.fp), pc as u64, info)?;
+            let caller = u64::from(self.fp);
+            self.write_frame(top, word, callee, this, args, caller, pc as u64, info)?;
         }
         Ok(Called::Frame)
     }
@@ -2621,8 +2649,8 @@ impl Interp<'_, '_> {
             None => &[],
         };
         let info = dst.map_or(DISCARD, |d| u64::from(d.0));
-        match self.template_of(p.callee) {
-            Some(t) => self.enter(t, p.callee, p.this, args, false, info, pc),
+        match self.closure_word(p.callee) {
+            Some(word) => self.enter(word, p.callee, p.this, args, false, info, pc),
             // Only functions are stored as getters and setters, so
             // NotCallable can't happen yet; Object.defineProperty (1.13)
             // checks too. A bound function getter unwraps like a call.
@@ -2643,8 +2671,25 @@ impl Interp<'_, '_> {
         call_pc: u64,
         info: u64,
     ) -> Result<(), Thrown> {
-        let (flags, word) = function_word(self.s.nogc(), callee).expect("checked by the caller");
-        debug_assert!(flags & object::CLOSURE != 0, "a closure");
+        let word = self.closure_word(callee).expect("checked by the caller");
+        self.write_frame(fp, word, callee, this, args, caller, call_pc, info)
+    }
+
+    /// [`Self::push_frame`] with closure `callee`'s internal word already
+    /// read ([`Self::closure_word`]).
+    #[allow(clippy::too_many_arguments)]
+    fn write_frame(
+        &mut self,
+        fp: u32,
+        word: u64,
+        callee: Value,
+        this: Value,
+        args: &[Value],
+        caller: u64,
+        call_pc: u64,
+        info: u64,
+    ) -> Result<(), Thrown> {
+        debug_assert_eq!(self.closure_word(callee), Some(word), "callee's own word");
         let t = word as u32;
         let env = match (word >> 32) as u32 {
             0 => Value::UNDEFINED,
