@@ -1834,7 +1834,9 @@ impl Interp<'_, '_> {
     /// SetMutableBinding then reach the same property through Get and
     /// Set), or `None` if the name is unresolvable. One found on
     /// Object.prototype or beyond fails cleanly where the built-ins will
-    /// have a different one (as [`builtins::props::get`]).
+    /// have a different one, as in [`builtins::props::get`]; a name found
+    /// nowhere is unresolvable even if a built-in still to come would
+    /// have it (as before: a missing global stays a `ReferenceError`).
     fn global_lookup(&mut self, key: u32) -> Result<Option<PropertyValue>, Thrown> {
         let g = self.global_value();
         let k = builtins::props::PropKey::Name(key);
@@ -1871,8 +1873,8 @@ impl Interp<'_, '_> {
     /// [`Interp::global_put`]; for an assignment (`attrs` `None`),
     /// `strict` says what a refusal does: a `TypeError` in strict code,
     /// nothing in sloppy code (`undefined = 1`, task 1.13d). `None` keeps
-    /// the old clean failure. A setter is a clean failure here:
-    /// `rt_store_name` calls setters itself.
+    /// the old clean failure. A setter is a clean failure here (see
+    /// [`Interp::global_put_or_setter`]).
     fn global_put_strict(
         &mut self,
         key: u32,
@@ -1880,6 +1882,22 @@ impl Interp<'_, '_> {
         attrs: Option<Attrs>,
         strict: Option<bool>,
     ) -> Result<(), Thrown> {
+        match self.global_put_or_setter(key, v, attrs, strict)? {
+            None => Ok(()),
+            Some(_) => self.fail(),
+        }
+    }
+
+    /// [`Interp::global_put_strict`], except that for an assignment
+    /// (`strict` given) a setter (own or inherited) is handed back for
+    /// the caller to call, with the global object as `this`.
+    fn global_put_or_setter(
+        &mut self,
+        key: u32,
+        v: Value,
+        attrs: Option<Attrs>,
+        strict: Option<bool>,
+    ) -> Result<Option<Value>, Thrown> {
         let object = &self.globals.object;
         let done = self.s.scope(|n| {
             let nogc = n.nogc();
@@ -1893,16 +1911,16 @@ impl Interp<'_, '_> {
                 Some(a) => object::define(n, o, k, v, a).map(|ok| Some(SetResult::Done(ok))),
             }
         });
-        let done = done.map(|r| match r {
-            Some(SetResult::Done(ok)) => Some(ok),
-            // A setter is called by the caller (rt_store_name, which
-            // looks for accessors first), never here.
-            Some(SetResult::Setter(_)) | None => None,
-        });
+        let done = match done {
+            Ok(Some(SetResult::Setter(f))) if strict.is_some() => return Ok(Some(f)),
+            Ok(Some(SetResult::Done(ok))) => Ok(Some(ok)),
+            Ok(_) => Ok(None),
+            Err(e) => Err(e),
+        };
         match (done, strict) {
-            (Ok(Some(true)), _) => Ok(()),
+            (Ok(Some(true)), _) => Ok(None),
             // A non-writable global (NaN, Infinity, undefined since 1.13d).
-            (Ok(Some(false)), Some(false)) => Ok(()),
+            (Ok(Some(false)), Some(false)) => Ok(None),
             (Ok(Some(false)), Some(true)) => Err(self.error(ErrorKind::PropertyRefused)),
             // Refused, a setter, or a value no property can hold.
             (Ok(_), _) => self.fail(),
@@ -2959,7 +2977,27 @@ impl OpCtx for Interp<'_, '_> {
             self.lexical_set(b.slot, v);
             return Ok(());
         }
-        // The common case: an own data property of the global object.
+        // Sloppy code: Set(globalObject, N, V, false) right away, one
+        // lookup on the common path. OrdinarySet creates a writable,
+        // enumerable, configurable property for an unresolvable name (an
+        // implicit global, §6.2.5.6 step 3b), ignores a refusal and
+        // hands back a setter (own or inherited), which runs as a call
+        // from this instruction with the global object as `this`
+        // (D-059); the assignment succeeds whatever it returns.
+        if !strict {
+            return match self.global_put_or_setter(key, v, None, Some(false))? {
+                None => Ok(()),
+                Some(set) => {
+                    self.pending = Some(PendingCall {
+                        callee: set,
+                        this: self.global_value(),
+                        arg: Some(v),
+                    });
+                    Err(Detour::Call)
+                }
+            };
+        }
+        // Strict code. The common case: an own data property.
         if let Some((PropertyValue::Data(_), _)) = self.global_own(key) {
             return Ok(self.global_put_strict(key, v, None, Some(strict))?);
         }
