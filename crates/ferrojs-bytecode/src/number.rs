@@ -149,6 +149,25 @@ pub fn unary_int(op: UnaryOp, a: i32) -> Option<i32> {
 /// Number::toString(x) in radix 10 (ECMA-262 §6.1.6.1.20): the shortest
 /// digits that round-trip, laid out as the spec says.
 pub fn to_js_string(x: f64) -> String {
+    // Fast path for integers of magnitude below 2^53 (array indices, loop
+    // counters, `'k' + i`): every integer in that range is a Number, so
+    // the shortest digits that round-trip are all of its decimal digits,
+    // at most 16 of them (k <= n <= 21: the plain-integer layout). This
+    // skips the `{:e}` formatting and the string rebuilding below, about
+    // 2,000 instructions per call. `-0` is caught here too (prints "0").
+    if x.abs() < SAFE_INTEGER_LIMIT && x.fract() == 0.0 {
+        // In range, so the cast is exact.
+        return (x as i64).to_string();
+    }
+    to_js_string_general(x)
+}
+
+/// 2^53: integers of smaller magnitude are all exactly representable.
+const SAFE_INTEGER_LIMIT: f64 = 9_007_199_254_740_992.0;
+
+/// Number::toString(x) in radix 10 for any Number (the general algorithm
+/// behind `to_js_string`'s integer fast path).
+fn to_js_string_general(x: f64) -> String {
     if x.is_nan() {
         return "NaN".into();
     }
@@ -353,6 +372,57 @@ mod tests {
         ] {
             assert_eq!(to_js_string(x), want, "{x}");
         }
+    }
+
+    #[test]
+    fn integer_fast_path_agrees_with_the_general_algorithm() {
+        let limit = SAFE_INTEGER_LIMIT;
+        let mut xs = vec![
+            1.0,
+            -1.0,
+            9.0,
+            10.0,
+            99.0,
+            100.0,
+            1e15,
+            limit - 1.0,
+            -(limit - 1.0),
+            limit - 2.0,
+            4_294_967_295.0,
+            4_294_967_296.0,
+            -2_147_483_648.0,
+        ];
+        // Every power of ten and of two in range, with its neighbours.
+        let mut p = 1.0;
+        while p < limit {
+            xs.extend([p - 1.0, p, p + 1.0, -p]);
+            p *= 10.0;
+        }
+        let mut p = 1.0;
+        while p < limit {
+            xs.extend([p - 1.0, p, p + 1.0, -p]);
+            p *= 2.0;
+        }
+        // A spread of values with many distinct digits (a 64-bit LCG).
+        let mut s: u64 = 0x2545_f491_4f6c_dd1d;
+        for _ in 0..10_000 {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let shift = (s >> 58) as u32 % 54;
+            xs.push(((s >> 11) >> shift) as f64);
+        }
+        for x in xs {
+            assert!(x.abs() < limit && x.fract() == 0.0, "{x}");
+            assert_eq!(to_js_string(x), to_js_string_general(x), "{x}");
+        }
+        // Just outside the range: the general algorithm's layouts.
+        assert_eq!(to_js_string(limit), "9007199254740992");
+        assert_eq!(to_js_string(limit + 2.0), "9007199254740994");
+        assert_eq!(to_js_string(2f64.powi(60)), "1152921504606847000");
+        assert_eq!(to_js_string(-(2f64.powi(60))), "-1152921504606847000");
+        assert_eq!(to_js_string(1.5), "1.5");
+        assert_eq!(to_js_string(-0.0), "0");
     }
 
     #[test]
