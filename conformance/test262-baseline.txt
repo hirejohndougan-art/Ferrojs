@@ -19901,6 +19901,17 @@ language/expressions/compound-assignment/btws-or-non-simple.js:default
 language/expressions/compound-assignment/btws-or-non-simple.js:strict
 language/expressions/compound-assignment/btws-xor-non-simple.js:default
 language/expressions/compound-assignment/btws-xor-non-simple.js:strict
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--1.js:default
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--11.js:default
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--13.js:default
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--15.js:default
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--17.js:default
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--19.js:default
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--21.js:default
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--3.js:default
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--5.js:default
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--7.js:default
+language/expressions/compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--9.js:default
 language/expressions/compound-assignment/div-arguments-strict.js:strict
 language/expressions/compound-assignment/div-eval-strict.js:strict
 language/expressions/compound-assignment/div-non-simple.js:default
@@ -24534,6 +24545,7 @@ language/expressions/postfix-decrement/line-terminator-line-separator.js:default
 language/expressions/postfix-decrement/line-terminator-line-separator.js:strict
 language/expressions/postfix-decrement/line-terminator-paragraph-separator.js:default
 language/expressions/postfix-decrement/line-terminator-paragraph-separator.js:strict
+language/expressions/postfix-decrement/operator-x-postfix-decrement-calls-putvalue-lhs-newvalue--1.js:default
 language/expressions/postfix-decrement/target-cover-id.js:default
 language/expressions/postfix-decrement/target-cover-id.js:strict
 language/expressions/postfix-decrement/target-cover-newtarget.js:default
@@ -24590,6 +24602,7 @@ language/expressions/postfix-increment/line-terminator-line-separator.js:default
 language/expressions/postfix-increment/line-terminator-line-separator.js:strict
 language/expressions/postfix-increment/line-terminator-paragraph-separator.js:default
 language/expressions/postfix-increment/line-terminator-paragraph-separator.js:strict
+language/expressions/postfix-increment/operator-x-postfix-increment-calls-putvalue-lhs-newvalue--1.js:default
 language/expressions/postfix-increment/target-cover-id.js:default
 language/expressions/postfix-increment/target-cover-id.js:strict
 language/expressions/postfix-increment/target-cover-newtarget.js:default
@@ -24638,6 +24651,7 @@ language/expressions/prefix-decrement/S11.4.5_A6_T2.js:strict
 language/expressions/prefix-decrement/arguments-nostrict.js:default
 language/expressions/prefix-decrement/arguments.js:strict
 language/expressions/prefix-decrement/eval.js:strict
+language/expressions/prefix-decrement/operator-prefix-decrement-x-calls-putvalue-lhs-newvalue--1.js:default
 language/expressions/prefix-decrement/target-cover-id.js:default
 language/expressions/prefix-decrement/target-cover-id.js:strict
 language/expressions/prefix-decrement/target-cover-newtarget.js:default
@@ -24685,6 +24699,7 @@ language/expressions/prefix-increment/S11.4.4_A6_T2.js:strict
 language/expressions/prefix-increment/arguments-nostrict.js:default
 language/expressions/prefix-increment/arguments.js:strict
 language/expressions/prefix-increment/eval.js:strict
+language/expressions/prefix-increment/operator-prefix-increment-x-calls-putvalue-lhs-newvalue--1.js:default
 language/expressions/prefix-increment/target-cover-id.js:default
 language/expressions/prefix-increment/target-cover-id.js:strict
 language/expressions/prefix-increment/target-cover-newtarget.js:default
@@ -25070,6 +25085,8 @@ language/expressions/typeof/built-in-functions.js:default
 language/expressions/typeof/built-in-functions.js:strict
 language/expressions/typeof/get-value-ref-err.js:default
 language/expressions/typeof/get-value-ref-err.js:strict
+language/expressions/typeof/get-value.js:default
+language/expressions/typeof/get-value.js:strict
 language/expressions/typeof/number.js:default
 language/expressions/typeof/number.js:strict
 language/expressions/typeof/symbol.js:default
@@ -36222,6 +36239,7 @@ staging/sm/object/preventExtensions-idempotent.js:default
 staging/sm/object/preventExtensions-idempotent.js:strict
 staging/sm/object/preventExtensions.js:default
 staging/sm/object/preventExtensions.js:strict
+staging/sm/object/proto-property-change-writability-set.js:default
 staging/sm/object/regress-459405.js:default
 staging/sm/object/regress-459405.js:strict
 staging/sm/object/seal.js:default
@@ -36231,6 +36249,8 @@ staging/sm/object/setPrototypeOf-same-value.js:strict
 staging/sm/object/toLocaleString-01.js:strict
 staging/sm/object/toLocaleString.js:default
 staging/sm/object/toLocaleString.js:strict
+staging/sm/object/vacuous-accessor-unqualified-name.js:default
+staging/sm/object/vacuous-accessor-unqualified-name.js:strict
 staging/sm/object/values-entries-indexed.js:default
 staging/sm/object/values-entries-indexed.js:strict
 staging/sm/regress/regress-306794.js:default
