@@ -3090,3 +3090,29 @@ planning document and gets logged here as each is implemented.
   forbid rewriting branches; merge commits keep each branch's history);
   merging the lane branches one by one instead of `hold/combined` (it
   already resolved where they meet, with two independent reviews).
+
+## D-137 One closure-word read per call, arguments on the Rust stack
+- **Status:** Accepted (autopilot, 2026-12-24, on `hold/side-call-speed`;
+  held for John's merge).
+- **Choice:** a call from bytecode reads the callee's closure word
+  (template in the low half, environment offset in the high half) once,
+  with `Interp::closure_word`, and passes it through `enter` to
+  `write_frame` (the body of `push_frame`, which other callers still
+  use). Before, `function_word` ran twice per call, each time with a heap
+  liveness check. A non-spread call with up to `INLINE_ARGS` (8) arguments
+  copies them into a stack array, not a new `Vec`. The word can be passed
+  on because nothing allocates between the read and the frame write, the
+  heap doesn't move cells (D-002), and the word is fixed when the closure
+  is made. A `debug_assert` checks the word matches the callee.
+  - The return path still finds the caller's template through
+    `template_of` (one liveness check per return). Keeping the template in
+    the frame would remove it, but changes the frame layout
+    (ARCHITECTURE.md §3), generators and unwinding; left for a task of its
+    own.
+  - Benchmarks: `loop_with_calls` -14.3%, `recursion` -15.3%, `unwind`
+    -16.6%, `deep_unwind_n/_2n` -17%, `upvalues` -9.5%, `closures` -3.8%,
+    `accessors` and `arguments` -2.5%; nothing slower. This wins back
+    D-131's +4.8% on `loop_with_calls`.
+- **Rejected:** a `smallvec` dependency (a 20-line array does it, and no
+  new direct dependency); skipping the liveness check in `ferrojs-core`
+  (a change to the heap API that guards every handle, for a smaller win).
