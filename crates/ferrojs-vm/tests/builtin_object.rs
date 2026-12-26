@@ -153,6 +153,16 @@ const OBJECT_CASES: &[&[&str]] = &[
     &["var a = Object.keys({ x: 1, y: 2, z: 3 }); Object.defineProperty(a, 'length', { value: 1 }); var result = a.length + a[0] + a[1];"],
     &["var a = Object.keys({ x: 1, y: 2 }); Object.defineProperty(a, 1, { value: 'k', configurable: false }); Object.defineProperty(a, 'length', { value: 0 }); var result = a.length;", "Object.defineProperty(a, 'length', { value: 2, writable: false }); var result = a.length + ',' + Object.getOwnPropertyDescriptor(a, 'length').writable;"],
     &["var result; try { Object.defineProperty(Object.keys({}), 'length', { value: -1 }); } catch (e) { result = e.name; }"],
+    // ArraySetLength converts a non-number length with ToUint32 and then
+    // ToNumber (two conversions), before reading the old length.
+    &["var a = [1, 2]; a.length = '3'; var result = a.length + ',' + (2 in a);"],
+    &["var a = [1, 2, 3]; var n = 0; a.length = { valueOf: function () { n++; return 1; } }; var result = a.length + ',' + n + ',' + a[0];"],
+    &["var a = [1, 2]; var result; try { a.length = 'x'; } catch (e) { result = e.name + a.length; }"],
+    &["var a = [1, 2]; var result; try { Object.defineProperty(a, 'length', { value: { valueOf: function () { return 1.5; } } }); } catch (e) { result = e.name + a.length; }"],
+    &["var a = [1, 2]; a.length = true; var result = a.length; a.length = null; result += ',' + a.length;"],
+    &["var a = [1, 2, 3]; a.length = { valueOf: function () { Object.defineProperty(a, 'length', { value: 0, writable: false }); return 2; } }; var result = a.length + ',' + Object.getOwnPropertyDescriptor(a, 'length').writable;"],
+    &["'use strict'; var a = [1, 2, 3]; var result; try { a.length = { valueOf: function () { Object.defineProperty(a, 'length', { writable: false }); return 1; } }; } catch (e) { result = e.name + a.length; }"],
+    &["var a = [1, 2, 3]; var s = ''; a.length = { valueOf: function () { s += 'v'; var b = []; for (var i = 0; i < 200; i++) b.push({ i: i }); return 1; }, toString: function () { s += 't'; return '9'; } }; var result = a.length + s;"],
     &["var o = {}; o.toString = Object.prototype.toLocaleString; var result; try { String(o); } catch (e) { result = e.name; }"],
     &["var get = 0; var o = { get toString() { get++; return function () { return 'via getter'; }; } }; var result = String(o) + get;"],
     &["var big = {}; for (var i = 0; i < 300; i++) big['k' + i] = i; var k = Object.keys(big); var v = Object.values(big); var result = k.length + k[299] + v[150];"],
