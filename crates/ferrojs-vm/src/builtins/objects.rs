@@ -213,13 +213,12 @@ fn assign(it: &mut Interp<'_, '_>, target: Value, sources: &[Value]) -> Completi
         // Step 3a.iii. For each element nextKey of keys.
         for key in keys {
             // Step 3a.iii.1. Let desc be ? from.[[GetOwnProperty]](nextKey).
-            let enumerable =
-                get_own_property(it, from, key).is_some_and(|(_, a)| a.contains(Attrs::ENUMERABLE));
+            let desc = get_own_property(it, from, key);
             // Step 3a.iii.2. If desc is not undefined and
             // desc.[[Enumerable]] is true.
-            if enumerable {
+            if let Some((pv, _)) = desc.filter(|(_, a)| a.contains(Attrs::ENUMERABLE)) {
                 // Step 3a.iii.2.a. Let propValue be ? Get(from, nextKey).
-                let v = get(it, from, key, from)?;
+                let v = own_get(it, from, key, pv)?;
                 let mark = it.temps_mark();
                 keep(it, v)?;
                 // Step 3a.iii.2.b. Perform ? Set(to, nextKey, propValue,
@@ -330,18 +329,28 @@ enum Collect {
 fn enumerable_own(it: &mut Interp<'_, '_>, o: Value, kind: Collect) -> Completion {
     // Step 1. Let obj be ? ToObject(O).
     let obj = to_object(it, o)?;
-    // Step 2. Let results be a new empty List (here the array).
-    let out = create_array(it, &[])?;
-    keep(it, out)?;
-    let mut n = 0u32;
+    keep(it, obj)?;
     // Steps 1 and 3 for the elements first, in one pass over the store:
     // they are data properties, and nothing below runs script code until
     // the named keys, so they can't change meanwhile (each value stays
-    // reachable through the array once appended).
+    // reachable through the object until it is appended).
     let nogc = it.s.nogc();
     let elems = crate::interp::cell_of::<Object>(nogc, obj, CellKind::Object)
         .map(|o| elements::entries(nogc, o))
         .unwrap_or_default();
+    // EnumerableOwnProperties step 1. Let ownKeys be
+    // ? O.[[OwnPropertyKeys]]() (the named ones; no script has run).
+    let keys = own_property_keys(it, obj);
+    // Step 2. Let results be a new empty List (here the array), with
+    // room for every candidate so appending never regrows its store.
+    let named = keys
+        .iter()
+        .filter(|k| matches!(k, PropKey::Name(_)))
+        .count();
+    let cap = u32::try_from(elems.len().saturating_add(named)).unwrap_or(u32::MAX);
+    let out = it.new_array(cap)?;
+    keep(it, out)?;
+    let mut n = 0u32;
     for (i, v, attrs) in elems {
         if !attrs.contains(Attrs::ENUMERABLE) {
             continue;
@@ -349,26 +358,22 @@ fn enumerable_own(it: &mut Interp<'_, '_>, o: Value, kind: Collect) -> Completio
         let item = collect_item(it, PropKey::Index(i), v, kind)?;
         append(it, out, &mut n, item)?;
     }
-    // EnumerableOwnProperties step 1. Let ownKeys be
-    // ? O.[[OwnPropertyKeys]]() (the named ones; no script has run).
-    let keys = own_property_keys(it, obj);
     // Step 3. For each element key of ownKeys that is a String.
     for key in keys {
         if !matches!(key, PropKey::Name(_)) {
             continue;
         }
         // Step 3a.i. Let desc be ? O.[[GetOwnProperty]](key).
-        let enumerable =
-            get_own_property(it, obj, key).is_some_and(|(_, a)| a.contains(Attrs::ENUMERABLE));
+        let desc = get_own_property(it, obj, key);
         // Step 3a.ii. If desc is not undefined and desc.[[Enumerable]].
-        if !enumerable {
+        let Some((pv, _)) = desc.filter(|(_, a)| a.contains(Attrs::ENUMERABLE)) else {
             continue;
-        }
+        };
         // Step 3a.ii.2.a. Let value be ? Get(O, key) (not for keys).
         let v = if kind == Collect::Keys {
             Value::UNDEFINED
         } else {
-            get(it, obj, key, obj)?
+            own_get(it, obj, key, pv)?
         };
         let mark = it.temps_mark();
         keep(it, v)?;
@@ -377,6 +382,20 @@ fn enumerable_own(it: &mut Interp<'_, '_>, o: Value, kind: Collect) -> Completio
         it.pop_temps(mark);
     }
     Ok(out)
+}
+
+/// Get(`obj`, `key`) (§7.3.2) right after `obj.[[GetOwnProperty]](key)`
+/// returned a descriptor with value `pv`, with no script run in between:
+/// an own data property's value is the descriptor's (OrdinaryGet steps
+/// 1-3), so the lookup isn't repeated. Accessors, and Object.prototype
+/// (whose [[Get]] checks for built-ins that don't exist yet first), take
+/// the full [[Get]].
+fn own_get(it: &mut Interp<'_, '_>, obj: Value, key: PropKey, pv: PropertyValue) -> Completion {
+    let op = it.intrinsics.object_prototype.get(it.s.nogc()).offset();
+    match pv {
+        PropertyValue::Data(v) if obj != Value::object(HeapRef(op)) => Ok(v),
+        _ => get(it, obj, key, obj),
+    }
 }
 
 /// What EnumerableOwnProperties appends for `key` with `value`: the key
@@ -397,16 +416,24 @@ fn collect_item(it: &mut Interp<'_, '_>, key: PropKey, value: Value, kind: Colle
     entry
 }
 
-/// Appends `v` to the new array `out` at index `*n`.
+/// Appends `v` to the new array `out` at index `*n`, its length: in
+/// place when its store has room (`out` is a fresh, extensible array
+/// with a writable length whose elements were all appended, so that is
+/// CreateDataPropertyOrThrow), else through the general path.
 fn append(it: &mut Interp<'_, '_>, out: Value, n: &mut u32, v: Value) -> Result<(), Thrown> {
-    create_data_property_or_throw(it, out, PropKey::Index(*n), v)?;
+    let nogc = it.s.nogc();
+    let in_place = crate::interp::cell_of::<Object>(nogc, out, CellKind::Object)
+        .is_some_and(|a| elements::length(nogc, a) == *n && elements::append_in_place(nogc, a, v));
+    if !in_place {
+        create_data_property_or_throw(it, out, PropKey::Index(*n), v)?;
+    }
     *n += 1;
     Ok(())
 }
 
 /// The keys of an object as an array of strings.
 fn keys_array(it: &mut Interp<'_, '_>, keys: &[PropKey]) -> Completion {
-    let out = create_array(it, &[])?;
+    let out = it.new_array(u32::try_from(keys.len()).unwrap_or(u32::MAX))?;
     keep(it, out)?;
     let mut n = 0u32;
     for &k in keys {

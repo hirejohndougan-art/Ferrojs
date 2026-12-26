@@ -787,9 +787,18 @@ pub(crate) fn create_array(it: &mut Interp<'_, '_>, values: &[Value]) -> Complet
     let made =
         it.s.scope(|n| -> Result<Option<u32>, ferrojs_core::AllocError> {
             let proto = n.root(intr.array_prototype.get(n.nogc()));
-            let a = elements::new_array(n, tables, Some(proto))?.bind(n.nogc());
+            // Room for every value up front: no store regrown per element.
+            let cap = u32::try_from(values.len()).unwrap_or(u32::MAX);
+            let a = elements::new_array_with(n, tables, Some(proto), cap)?.bind(n.nogc());
             let a = n.root(a);
             for (i, &v) in values.iter().enumerate() {
+                // The new array is extensible with a writable length and
+                // its elements so far all appended: writing at its length
+                // is CreateDataProperty. The general path below takes what
+                // that refuses (a store past the dense limit, a dead cell).
+                if elements::append_in_place(n.nogc(), a.get(n.nogc()), v) {
+                    continue;
+                }
                 let Some(v) = rooted(n, v) else {
                     return Ok(None);
                 };
