@@ -8,3 +8,4 @@ basics/strings.js  # `replaceAll` needs IsRegExp (RegExp, Phase 2); ran as a who
 builtins/arrays.js  # `Array` methods (1.13f, 1.13g), then `flat` and `Array.from`
 builtins/collections.js  # `Map` and `Set` (Phase 2)
 async/microtasks.js  # `Promise.all` (not in 1.14); runs to there since async functions (1.12g)
+destructuring/strings.js  # array patterns over strings need String.prototype[@@iterator] (Phase 2, iterators complete)
