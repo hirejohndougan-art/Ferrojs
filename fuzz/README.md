@@ -27,6 +27,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `number_convert` | StringToNumber, Number::toString and the array-index parsers in `ferrojs_bytecode::number` against separately written references: the spec's grammar and whitespace list, exact non-decimal values, Rust's shortest digits, and number/string agreement on array indices |
 
+| `math_builtins` | The 36 `Math` functions called from scripts (directly, through `call`, `apply`, a spread, or as a plain function value) with edge-value, string, symbol and side-effecting object arguments, against a model of §21.3.2: which arguments are converted and in what order, thrown values, exact results bit for bit, and the spec's special values exactly with other approximated results within a few ulps of Rust's `f64` methods |
+
 ## Running
 
 ```
