@@ -8,3 +8,5 @@ basics/strings.js  # `replaceAll` needs IsRegExp (RegExp, Phase 2); ran as a who
 builtins/arrays.js  # `Array` methods (1.13f, 1.13g), then `flat` and `Array.from`
 builtins/collections.js  # `Map` and `Set` (Phase 2)
 async/microtasks.js  # `Promise.all` (not in 1.14); runs to there since async functions (1.12g)
+arrays/pending-methods.js  # `copyWithin`, `flat`, `flatMap`, `toReversed`, `toSorted`, `toSpliced`, `with` (Phase 2 built-ins)
+arrays/pending-accessors.js  # accessor elements (an index with a getter or setter) can't be defined yet (Phase 2)

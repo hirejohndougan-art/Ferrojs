@@ -617,30 +617,39 @@ pub(crate) fn define_own_property(
 }
 
 /// \[\[DefineOwnProperty\]\] of array `a`'s `length` (§10.4.2.1 step 2,
-/// ArraySetLength §10.4.2.4). The new length must be a number value
-/// (ToNumber on objects and strings comes with 1.13d).
+/// ArraySetLength §10.4.2.4).
 fn define_array_length(it: &mut Interp<'_, '_>, a: Value, desc: &PropDesc) -> Result<bool, Thrown> {
+    // Steps 3-5 come before any validation (their RangeError wins).
+    let asked = match desc.value {
+        // ArraySetLength step 1: no [[Value]], OrdinaryDefineOwnProperty.
+        None => None,
+        Some(v) => {
+            // Step 3. Let newLen be ? ToUint32(Desc.[[Value]]): ToNumber,
+            // then the modulo.
+            let first = super::primitives::to_number(it, v)?;
+            let len = number::to_uint32(first);
+            // Step 4. Let numberLen be ? ToNumber(Desc.[[Value]]): a
+            // second conversion, which an object's valueOf observes
+            // (a number needs none).
+            let x = if v.is_number() {
+                first
+            } else {
+                super::primitives::to_number(it, v)?
+            };
+            // Step 5. SameValueZero(newLen, numberLen), else a RangeError.
+            if f64::from(len) != x {
+                return Err(it.throw_error(ErrorType::Range, "invalid array length"));
+            }
+            Some(len)
+        }
+    };
+    // Step 7 reads the old length only now: the conversions above can
+    // run script that changes it or makes it read-only.
     let nogc = it.s.nogc();
     let obj = cell_of::<Object>(nogc, a, CellKind::Object).expect("an array");
     let writable = elements::length_writable(nogc, obj);
     let old = elements::length(nogc, obj);
-    // Steps 3-5 come before any validation (their RangeError wins).
-    let new_len = match desc.value {
-        // ArraySetLength step 1: no [[Value]], OrdinaryDefineOwnProperty.
-        None => old,
-        Some(v) => {
-            // Steps 3-5. ToUint32 and ToNumber must agree, else a
-            // RangeError.
-            let Some(x) = v.as_number() else {
-                return it.fail();
-            };
-            let len = number::to_uint32(x);
-            if f64::from(len) != x {
-                return Err(it.throw_error(ErrorType::Range, "invalid array length"));
-            }
-            len
-        }
-    };
+    let new_len = asked.unwrap_or(old);
     // `length` is a non-configurable, non-enumerable data property: the
     // generic validation (§10.1.6.3 step 5) for what's asked (steps 1
     // and 11 go through OrdinaryDefineOwnProperty).

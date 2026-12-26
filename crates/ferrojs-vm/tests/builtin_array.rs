@@ -157,3 +157,22 @@ fn assigning_length_matches_node() {
         &["var a = [1, 2, 3]; Object.defineProperty(a, 1, { configurable: false }); a.length = 0; var result = a.length;"],
     ]);
 }
+
+/// A length that isn't a number goes through ToNumber twice (ArraySetLength
+/// steps 3-4), and the old length is read after that.
+#[test]
+fn assigning_a_converted_length_matches_node() {
+    match_node(&[
+        &["var a = [1, 2, 3]; a.length = '2'; var result = a.join() + a.length;"],
+        &["var a = [1, 2, 3]; var result; try { a.length = 'x'; } catch (e) { result = e.name + a.length; }"],
+        &["var a = [1, 2, 3]; var result; try { a.length = '1.5'; } catch (e) { result = e.name + a.length; }"],
+        &["var a = [1, 2, 3]; a.length = true; var result = a.join() + a.length;"],
+        &["var a = [1, 2, 3]; a.length = null; var result = a.length;"],
+        &["var n = 0; var a = [1, 2, 3]; a.length = { valueOf: function () { n++; return 1; } }; var result = a.length + ',' + n;"],
+        &["var a = [1, 2, 3]; a.length = { valueOf: function () { Object.freeze(a); return 0; } }; var result = a.length;"],
+        &["var a = [1]; a.length = { valueOf: function () { a[4] = 'z'; return 2; } }; var result = a.length + ',' + (4 in a);"],
+        &["var a = [1, 2, 3]; Object.defineProperty(a, 'length', { value: '1' }); var result = a.join() + a.length;"],
+        &["var a = [1, 2]; var result; try { a.length = Symbol(); } catch (e) { result = e.name + a.length; }"],
+        &["var a = [1, 2]; var result; try { a.length = { valueOf: function () { throw 7; } }; } catch (e) { result = e + ',' + a.length; }"],
+    ]);
+}
