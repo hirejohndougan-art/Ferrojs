@@ -3559,6 +3559,8 @@ impl Gen<'_> {
                         .as_expression()
                         .expect("a computed key is an expression");
                     self.expr_to(key, k)?;
+                    // ComputedPropertyName: ToPropertyKey before the method.
+                    self.asm.to_property_key(k, k);
                 } else {
                     let name = self.literal_key(&p.key)?;
                     let c = self.string_const(&name)?;
@@ -3584,6 +3586,10 @@ impl Gen<'_> {
                     .as_expression()
                     .expect("a computed key is an expression");
                 self.expr_to(key, k)?;
+                // ComputedPropertyName (§13.2.5.4) converts the key with
+                // ToPropertyKey before the value is evaluated, so a key's
+                // `toString` runs before the value expression.
+                self.asm.to_property_key(k, k);
                 let v = self.temp()?;
                 // The name of a function under a computed key is only
                 // known at run time (SetFunctionName): left "" for now.
