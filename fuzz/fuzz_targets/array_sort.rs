@@ -36,7 +36,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use arbitrary::Arbitrary;
 use ferrojs::{Engine, Error, JsValue, Options};
 use libfuzzer_sys::fuzz_target;
 
@@ -82,7 +81,7 @@ const STRINGS: [&str; 14] = [
     " ",
 ];
 
-#[derive(Arbitrary, Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Elem {
     Hole,
     Undefined,
@@ -96,14 +95,32 @@ enum Elem {
     },
 }
 
+impl Elem {
+    /// Two bytes per element. Small keys come up often, so equal keys
+    /// (which is where stability shows) are common.
+    fn decode(tag: u8, x: u8) -> Elem {
+        match tag % 8 {
+            0 => Elem::Hole,
+            1 => Elem::Undefined,
+            2 => Elem::Int(x as i8),
+            3 => Elem::Int((x % 5) as i8 - 2),
+            4 | 5 => Elem::Str(x),
+            _ => Elem::Obj {
+                k: (x % 5) as i8 - 2,
+                s: x >> 4,
+            },
+        }
+    }
+}
+
 /// A value the prototype holds at some index.
-#[derive(Arbitrary, Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum ProtoVal {
     Int(i8),
     Str(u8),
 }
 
-#[derive(Arbitrary, Debug, Clone)]
+#[derive(Debug, Clone)]
 enum Cmp {
     /// No comparator: ToString order.
     Default,
@@ -131,15 +148,79 @@ enum Cmp {
     Mutate(u8),
 }
 
-#[derive(Arbitrary, Debug)]
+/// Everything but the elements.
+#[derive(Debug)]
 struct Input {
-    elems: Vec<Elem>,
     /// Extra length past the last element (all holes).
     tail: u8,
     proto: Vec<(u8, ProtoVal)>,
     cmp: Cmp,
     array_like: bool,
     gc_stress: bool,
+}
+
+impl Input {
+    /// Decoded by hand so the header stays short (libFuzzer starts with
+    /// inputs of a few bytes and lengthens them slowly): byte 0 picks the
+    /// comparator, byte 1 is its parameter, byte 2 holds flags and the
+    /// tail, byte 3 the number of prototype values. Then two bytes per
+    /// prototype value, the comparator's table if it has one, and two
+    /// bytes per element for the rest. Missing bytes read as zero, so a
+    /// short input is the default sort of a plain array.
+    fn decode(data: &[u8]) -> (Input, Vec<Elem>) {
+        let mut pos = 0;
+        let mut byte = || {
+            let b = data.get(pos).copied().unwrap_or(0);
+            pos += 1;
+            b
+        };
+        let (tag, param, flags, nproto) = (byte(), byte(), byte(), byte());
+        let proto = (0..nproto % 5)
+            .map(|_| {
+                let (i, x) = (byte(), byte());
+                let v = if x & 1 == 0 {
+                    ProtoVal::Int((x as i8) >> 1)
+                } else {
+                    ProtoVal::Str(x >> 1)
+                };
+                (i, v)
+            })
+            .collect();
+        let cmp = match tag % 11 {
+            0 => Cmp::Default,
+            1 => Cmp::Asc,
+            2 => Cmp::Desc,
+            3 => Cmp::AscString,
+            4 => Cmp::AscValueOf,
+            5 => Cmp::AscHuge,
+            6 => Cmp::AscNegZero,
+            7 => Cmp::ThrowAt(param),
+            8 => Cmp::NotCallable(param),
+            9 => Cmp::Table((0..param % 9).map(|_| byte() as i8).collect()),
+            _ => Cmp::Mutate(param),
+        };
+        let rest = data.get(pos..).unwrap_or(&[]);
+        // Collecting before every allocation makes a run some 30 times
+        // slower, so it is rare (one value in eight of three bits) and
+        // short, and needs two elements to say anything.
+        let gc_stress = (flags >> 1) & 7 == 7 && rest.len() >= 4;
+        let max = if gc_stress { 6 } else { 48 };
+        let elems = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take(max)
+            .map(|&[tag, x]| Elem::decode(tag, x))
+            .collect();
+        let input = Input {
+            tail: flags >> 4,
+            proto,
+            cmp,
+            array_like: flags & 1 == 1,
+            gc_stress,
+        };
+        (input, elems)
+    }
 }
 
 /// One value as the model sees it.
@@ -211,10 +292,9 @@ fn js_val(v: V) -> String {
     }
 }
 
-fuzz_target!(|input: Input| {
-    // Bounded work: gc_stress collects before every allocation.
-    let max = if input.gc_stress { 12 } else { 48 };
-    let elems = &input.elems[..input.elems.len().min(max)];
+fuzz_target!(|data: &[u8]| {
+    let (input, elems) = Input::decode(data);
+    let gc_stress = input.gc_stress;
     let len = elems.len() + usize::from(input.tail % 8);
     let proto: Vec<(usize, V)> = input
         .proto
@@ -337,7 +417,7 @@ fuzz_target!(|input: Input| {
     let mut engine = Engine::with_options(Options {
         heap_size: 16 * 256 * 1024,
         stack_slots: 1 << 14,
-        gc_stress: input.gc_stress,
+        gc_stress,
     })
     .expect("engine");
     FIRED.store(false, Ordering::SeqCst);
