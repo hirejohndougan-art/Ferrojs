@@ -33,9 +33,13 @@
 //!   `f64` method (an n-argument `hypot` is compared with a chain of
 //!   two-argument ones). `random` must be in [0, 1).
 //!
-//! GC stress is on for short inputs: every allocation the calls make
-//! (argument arrays, objects, the rest list of `max`) collects first.
-//! Running out of heap ends the input; any other failure is a bug.
+//! The engine gets a 4 MiB heap and a small stack, and is reused from
+//! one input to the next (the scripts declare nothing): setting one up
+//! is most of the cost of a short input. There is no GC stress mode:
+//! stress also applies while the engine installs its built-ins, which
+//! then takes about a second, and the `gc_stress` and `gen_script`
+//! targets already collect during calls and `valueOf`. Running out of
+//! heap ends the input (and the engine); any other failure is a bug.
 #![no_main]
 
 use std::cell::RefCell;
@@ -152,7 +156,6 @@ struct Call {
 
 #[derive(Arbitrary, Debug)]
 struct Input {
-    gc_stress: bool,
     calls: Vec<Call>,
 }
 
@@ -374,17 +377,23 @@ fn exponentiate(base: f64, exponent: f64) -> Expect {
         });
     }
     if exponent == f64::INFINITY {
-        return Exact(match base.abs() {
-            a if a > 1.0 => f64::INFINITY,
-            a if a == 1.0 => f64::NAN,
-            _ => 0.0,
+        let a = base.abs();
+        return Exact(if a > 1.0 {
+            f64::INFINITY
+        } else if a == 1.0 {
+            f64::NAN
+        } else {
+            0.0
         });
     }
     if exponent == f64::NEG_INFINITY {
-        return Exact(match base.abs() {
-            a if a > 1.0 => 0.0,
-            a if a == 1.0 => f64::NAN,
-            _ => f64::INFINITY,
+        let a = base.abs();
+        return Exact(if a > 1.0 {
+            0.0
+        } else if a == 1.0 {
+            f64::NAN
+        } else {
+            f64::INFINITY
         });
     }
     if base < 0.0 && exponent.trunc() != exponent {
@@ -513,7 +522,7 @@ fn round(n: f64) -> f64 {
     if n > 0.0 && n < 0.5 {
         return 0.0;
     }
-    if n < 0.0 && n >= -0.5 {
+    if (-0.5..0.0).contains(&n) {
         return -0.0;
     }
     // The two integers around n; `n - lo` is exact for a double with a
@@ -697,18 +706,20 @@ fn call_source(i: u32, name: &str, style: u8, args: &[Arg]) -> String {
     )
 }
 
-fuzz_target!(|input: Input| {
-    if input.calls.len() > 24 || input.calls.iter().any(|c| c.args.len() > 12) {
-        return;
-    }
-    let total_args: usize = input.calls.iter().map(|c| c.args.len()).sum();
+/// The host's record of what a script did.
+type Log = Rc<RefCell<Vec<Event>>>;
+
+/// An engine with the host functions `seen`, `rec` and `fail` writing to
+/// the returned log.
+fn new_engine() -> (Engine, Log) {
+    // A small heap and stack keep engine setup cheap.
     let options = Options {
-        gc_stress: input.gc_stress && total_args <= 12,
-        ..Options::default()
+        heap_size: 16 * 256 * 1024,
+        stack_slots: 1 << 14,
+        gc_stress: false,
     };
     let mut engine = Engine::with_options(options).expect("an engine");
-    let log: Rc<RefCell<Vec<Event>>> = Rc::default();
-
+    let log: Log = Rc::default();
     let l = log.clone();
     engine
         .register("seen", move |args| {
@@ -743,6 +754,24 @@ fuzz_target!(|input: Input| {
             Ok(JsValue::Undefined)
         })
         .expect("fail");
+    (engine, log)
+}
+
+thread_local! {
+    /// The engine every input reuses. Setting one up is
+    /// most of the cost of a short input, and the scripts leave nothing
+    /// behind: they declare no globals and only read `Math`.
+    static SHARED: RefCell<Option<(Engine, Log)>> = const { RefCell::new(None) };
+}
+
+fuzz_target!(|input: Input| {
+    if input.calls.len() > 24 || input.calls.iter().any(|c| c.args.len() > 12) {
+        return;
+    }
+    let (mut engine, log) = SHARED
+        .with(|s| s.borrow_mut().take())
+        .unwrap_or_else(new_engine);
+    log.borrow_mut().clear();
 
     let mut source = String::new();
     let mut expected = Vec::new();
@@ -766,6 +795,7 @@ fuzz_target!(|input: Input| {
 
     match engine.run(&source) {
         Ok(()) => {}
+        // A full heap ends the input, and the engine with it.
         Err(Error::OutOfMemory) => return,
         Err(e) => panic!("script failed: {e}\n{source}"),
     }
@@ -799,4 +829,6 @@ fuzz_target!(|input: Input| {
             );
         }
     }
+    drop(got);
+    SHARED.with(|s| *s.borrow_mut() = Some((engine, log)));
 });
