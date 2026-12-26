@@ -146,3 +146,10 @@ path = "fuzz_targets/number_convert.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "string_methods"
+path = "fuzz_targets/string_methods.rs"
+test = false
+doc = false
+bench = false
