@@ -170,4 +170,20 @@ fn computed_object_literal_keys_name_functions() {
         "var out = typeof ({ ['k']: class { static name() {} } }).k.name;",
         "function",
     );
+    // Static fields and blocks run before the spec names the class, so
+    // a class with them is not renamed afterwards (it stays unnamed).
+    check(
+        "var o = { ['k']: class { static { Object.defineProperty(this, 'name', { value: 'own' }); } } };
+         var out = o.k.name;",
+        "own",
+    );
+    check(
+        "var o = { ['k']: class { static { delete this.name; } } };
+         var out = Object.getOwnPropertyNames(o.k).join();",
+        "length,prototype",
+    );
+    check(
+        "var out = ({ ['k']: class { static m() {} static get g() { return 1; } } }).k.name;",
+        "k",
+    );
 }

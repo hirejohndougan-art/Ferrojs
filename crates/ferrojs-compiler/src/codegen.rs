@@ -3668,9 +3668,12 @@ impl Gen<'_> {
 
 /// Whether `value`, under a computed key in an object literal, is named
 /// after the key (NamedEvaluation): an anonymous function, arrow or
-/// class. A class with a static element that may be called `name` is
-/// left alone: in the spec that element replaces the name SetFunctionName
-/// gave the class, and naming it afterwards would overwrite the element.
+/// class. The name is set at run time, after the value exists, but the
+/// spec names a class before its static elements run
+/// (ClassDefinitionEvaluation), and they can see or replace the name. So
+/// a class is named here only when its static elements are methods or
+/// accessors under literal keys other than `name`; any other class stays
+/// unnamed, as before.
 fn computed_value_takes_key_name(value: &Expression<'_>) -> bool {
     if !class::is_anonymous_function(value) {
         return false;
@@ -3678,14 +3681,15 @@ fn computed_value_takes_key_name(value: &Expression<'_>) -> bool {
     let Expression::ClassExpression(c) = value.without_parentheses() else {
         return true;
     };
-    !c.body.body.iter().any(|e| {
-        e.r#static()
-            && match e.property_key() {
-                Some(PropertyKey::StaticIdentifier(id)) => id.name == "name",
-                Some(PropertyKey::StringLiteral(s)) => s.value == "name",
-                Some(k) => k.is_expression(),
-                None => false,
-            }
+    c.body.body.iter().all(|e| match e {
+        ClassElement::MethodDefinition(m) if m.r#static => match &m.key {
+            PropertyKey::StaticIdentifier(id) => id.name != "name",
+            PropertyKey::StringLiteral(s) => s.value != "name",
+            PropertyKey::NumericLiteral(_) | PropertyKey::PrivateIdentifier(_) => true,
+            _ => false,
+        },
+        ClassElement::StaticBlock(_) => false,
+        e => !e.r#static(),
     })
 }
 
