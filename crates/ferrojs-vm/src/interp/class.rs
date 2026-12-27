@@ -160,8 +160,9 @@ impl Interp<'_, '_> {
     }
 
     /// Defines class element `f` on `obj` under `key` (`kind`: see the
-    /// `DefineMethod` op). Methods, getters and setters are not
-    /// enumerable (DefineMethodProperty, ECMA-262 §15.4.4, §15.4.5);
+    /// `DefineMethod` op). Class methods, getters and setters are not
+    /// enumerable (DefineMethodProperty, ECMA-262 §15.4.4, §15.4.5); an
+    /// object literal's getters and setters (`kind & 8`) are;
     /// fields are CreateDataPropertyOrThrow (DefineField). A refusal is a
     /// `TypeError` (DefinePropertyOrThrow).
     pub(super) fn define_method(
@@ -208,7 +209,8 @@ impl Interp<'_, '_> {
             half => PropDesc {
                 get: (half == 1).then_some(f),
                 set: (half == 2).then_some(f),
-                enumerable: Some(false),
+                // An object literal's accessors are enumerable (`kind & 8`).
+                enumerable: Some(kind & 8 != 0),
                 configurable: Some(true),
                 ..PropDesc::default()
             },
