@@ -27,6 +27,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `number_convert` | StringToNumber, Number::toString and the array-index parsers in `ferrojs_bytecode::number` against separately written references: the spec's grammar and whitespace list, exact non-decimal values, Rust's shortest digits, and number/string agreement on array indices |
 
+| `number_format` | `toFixed`, `toExponential`, `toPrecision` and `toString(radix)` called from scripts (on primitives, Number objects, through `call`, and on a non-number `this`) against a model computed with exact big-integer arithmetic: the exact result string, or the right error in the spec's order; radix strings by property (digits, exact integers below 2^53, close to `x`) |
+
 ## Running
 
 ```
