@@ -634,7 +634,7 @@ fn define_array_length(it: &mut Interp<'_, '_>, a: Value, desc: &PropDesc) -> Re
     let new_len = new_len.unwrap_or(old);
     // `length` is a non-configurable, non-enumerable data property: the
     // generic validation (§10.1.6.3 step 5) for what's asked (steps 1
-    // and 11 go through OrdinaryDefineOwnProperty).
+    // and 10 go through OrdinaryDefineOwnProperty).
     if desc.configurable == Some(true) || desc.enumerable == Some(true) || desc.is_accessor() {
         return Ok(false);
     }
