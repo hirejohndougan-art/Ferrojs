@@ -27,6 +27,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `number_convert` | StringToNumber, Number::toString and the array-index parsers in `ferrojs_bytecode::number` against separately written references: the spec's grammar and whitespace list, exact non-decimal values, Rust's shortest digits, and number/string agreement on array indices |
 
+| `json_stringify` | `JSON.stringify` on generated values (edge numbers, strings full of escapes and lone surrogates, wrappers, arrays with holes, objects mixing index and named keys with hidden, inherited, getter, throwing and symbol-keyed properties, `toJSON`, cycles) with every kind of replacer and space, against a model of the spec algorithm: the text, `undefined` or the error, and the keys a replacer function saw, in order |
+
 ## Running
 
 ```
