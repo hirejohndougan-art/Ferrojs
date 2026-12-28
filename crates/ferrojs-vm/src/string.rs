@@ -37,6 +37,12 @@ pub struct JsString;
 const TWO_BYTE: u64 = 1 << 8;
 /// Flag: the string is an interned atom.
 const ATOM: u64 = 1 << 9;
+/// Flag, with [`ATOM`]: [`is_plain_key`] has classified the atom, and
+/// [`PLAIN_KEY`] holds its answer.
+const KEY_CHECKED: u64 = 1 << 12;
+/// Flag, with [`KEY_CHECKED`]: the atom works as a named property key
+/// just as it stands.
+const PLAIN_KEY: u64 = 1 << 13;
 /// Flag: the cell is a rope; `left` and `right` replace the units.
 pub const ROPE: u64 = 1 << 10;
 /// Flag, with [`ROPE`]: the rope has been flattened; both halves now
@@ -439,6 +445,36 @@ pub fn to_rust(nogc: NoGc<'_>, s: Gc<'_, JsString>) -> String {
 /// Whether `s` is an interned atom.
 pub fn is_atom(nogc: NoGc<'_>, s: Gc<'_, JsString>) -> bool {
     header(nogc, s) & ATOM != 0
+}
+
+/// Whether `s` is an atom that works as a named property key just as it
+/// stands: not an array index, not `length`, and named by no unfinished
+/// built-in list (`__proto__` is on one). The interpreter's `o.name` fast
+/// path uses it instead of copying the units and looking the atom up
+/// again by hash.
+///
+/// Decided on the first call for each atom and kept in its header (two
+/// flag bits nothing else reads), so atoms never used as `o.name` (keys
+/// made at run time, `o['k' + i]`) cost nothing extra.
+pub fn is_plain_key(nogc: NoGc<'_>, s: Gc<'_, JsString>) -> bool {
+    let h = header(nogc, s);
+    if h & ATOM == 0 {
+        return false;
+    }
+    if h & KEY_CHECKED != 0 {
+        return h & PLAIN_KEY != 0;
+    }
+    let u = units(nogc, s);
+    let plain = ferrojs_bytecode::number::array_index_of_units(&u).is_none()
+        && !u.iter().copied().eq("length".encode_utf16())
+        && !crate::builtins::names_unfinished(&u);
+    let flags = if plain {
+        KEY_CHECKED | PLAIN_KEY
+    } else {
+        KEY_CHECKED
+    };
+    nogc.write_u64(s, 0, h | flags);
+    plain
 }
 
 /// The atom with these code units, interning it if needed.

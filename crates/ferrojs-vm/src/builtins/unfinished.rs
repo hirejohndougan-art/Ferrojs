@@ -26,6 +26,12 @@ const GLOBAL: u8 = 32;
 /// `String.prototype`'s methods (1.13e).
 const STRING_PROTO: u8 = 64;
 
+/// Whether any unfinished list names `units` (`__proto__` among them):
+/// when not, [`unfinished_name`] is false for every base.
+pub(crate) fn names_unfinished(units: &[u16]) -> bool {
+    class(units) != 0
+}
+
 /// Which unfinished lists name `units` (a bit per list; 0 for most keys,
 /// decided without allocating).
 fn class(units: &[u16]) -> u8 {

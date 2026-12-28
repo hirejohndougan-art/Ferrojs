@@ -38,7 +38,7 @@ pub(crate) use iterator::IteratorIntrinsics;
 pub(crate) use primitives::PrimitiveIntrinsics;
 pub(crate) use symbol::{SymbolIntrinsics, WellKnown};
 pub(crate) use unfinished::{
-    unfinished_name, unfinished_own, unfinished_own_symbol, unfinished_symbol,
+    names_unfinished, unfinished_name, unfinished_own, unfinished_own_symbol, unfinished_symbol,
 };
 
 pub(crate) use function::{bound_target, unwrap_call, unwrap_construct};
