@@ -617,30 +617,21 @@ pub(crate) fn define_own_property(
 }
 
 /// \[\[DefineOwnProperty\]\] of array `a`'s `length` (§10.4.2.1 step 2,
-/// ArraySetLength §10.4.2.4). The new length must be a number value
-/// (ToNumber on objects and strings comes with 1.13d).
+/// ArraySetLength §10.4.2.4).
 fn define_array_length(it: &mut Interp<'_, '_>, a: Value, desc: &PropDesc) -> Result<bool, Thrown> {
+    // Steps 3-5 come before any validation (their RangeError wins), and
+    // before step 9 reads the old length: the conversions can run script
+    // that changes the array.
+    let new_len = match desc.value {
+        // ArraySetLength step 1: no [[Value]], OrdinaryDefineOwnProperty.
+        None => None,
+        Some(v) => Some(array_length_of(it, a, v)?),
+    };
     let nogc = it.s.nogc();
     let obj = cell_of::<Object>(nogc, a, CellKind::Object).expect("an array");
     let writable = elements::length_writable(nogc, obj);
     let old = elements::length(nogc, obj);
-    // Steps 3-5 come before any validation (their RangeError wins).
-    let new_len = match desc.value {
-        // ArraySetLength step 1: no [[Value]], OrdinaryDefineOwnProperty.
-        None => old,
-        Some(v) => {
-            // Steps 3-5. ToUint32 and ToNumber must agree, else a
-            // RangeError.
-            let Some(x) = v.as_number() else {
-                return it.fail();
-            };
-            let len = number::to_uint32(x);
-            if f64::from(len) != x {
-                return Err(it.throw_error(ErrorType::Range, "invalid array length"));
-            }
-            len
-        }
-    };
+    let new_len = new_len.unwrap_or(old);
     // `length` is a non-configurable, non-enumerable data property: the
     // generic validation (§10.1.6.3 step 5) for what's asked (steps 1
     // and 11 go through OrdinaryDefineOwnProperty).
@@ -668,6 +659,36 @@ fn define_array_length(it: &mut Interp<'_, '_>, a: Value, desc: &PropDesc) -> Re
         elements::set_length_readonly(nogc, obj);
     }
     Ok(ok)
+}
+
+/// ArraySetLength steps 3-5 (§10.4.2.4) for new length `v` of array `a`:
+/// ToUint32 and ToNumber of `v` (each converting it, so an object's
+/// `valueOf` runs twice) must agree, else a `RangeError`.
+fn array_length_of(it: &mut Interp<'_, '_>, a: Value, v: Value) -> Result<u32, Thrown> {
+    let (len, x) = match v.as_number() {
+        Some(x) => (number::to_uint32(x), x),
+        None => {
+            // The conversions can run script (and collect garbage).
+            let mark = it.temps_mark();
+            let r = (|| {
+                keep(it, a)?;
+                keep(it, v)?;
+                // Step 3. Let newLen be ? ToUint32(Desc.[[Value]]).
+                let len = number::to_uint32(super::primitives::to_number(it, v)?);
+                // Step 4. Let numberLen be ? ToNumber(Desc.[[Value]]).
+                let x = super::primitives::to_number(it, v)?;
+                Ok((len, x))
+            })();
+            it.pop_temps(mark);
+            r?
+        }
+    };
+    // Step 5. If SameValueZero(newLen, numberLen) is false, throw a
+    // RangeError (-0 and +0 agree; NaN never does).
+    if f64::from(len) != x {
+        return Err(it.throw_error(ErrorType::Range, "invalid array length"));
+    }
+    Ok(len)
 }
 
 /// \[\[OwnPropertyKeys\]\] (OrdinaryOwnPropertyKeys, §10.1.11.1): array
