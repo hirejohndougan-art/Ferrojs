@@ -3298,44 +3298,32 @@ impl OpCtx for Interp<'_, '_> {
             return Err(self.error(ErrorKind::NullishBase).into());
         }
         // An object and a plain atom (`o.name`): the `Key::Name` path
-        // below without its special cases, none of which apply.
+        // below without its special cases, none of which apply. (Objects
+        // whose named properties aren't ordinary, such as proxies or
+        // typed arrays once they exist, must be kept out of this path.)
         let string_key = self.string_key(key);
         if let Some(Ok(atom)) = string_key {
-            let found = match self.base(obj) {
+            let got = match self.base(obj) {
                 Base::Object(o) => {
                     let nogc = self.s.nogc();
                     let k = nogc
                         .handle::<JsString>(atom)
                         .expect("checked by string_key");
-                    let mut cur = Some(o);
-                    let mut found = None;
-                    while let Some(x) = cur {
-                        if let Some((v, _)) = object::get_own(nogc, x, k) {
-                            found = Some(v);
-                            break;
-                        }
-                        cur = object::prototype(nogc, x);
-                    }
-                    Some(found)
+                    Some(object::get(nogc, o, k))
                 }
                 _ => None,
             };
-            if let Some(found) = found {
-                return match found {
-                    Some(PropertyValue::Data(v)) => Ok(v),
-                    Some(PropertyValue::Accessor { get, .. }) if get.is_undefined() => {
-                        Ok(Value::UNDEFINED)
-                    }
-                    Some(PropertyValue::Accessor { get, .. }) => {
-                        self.pending = Some(PendingCall {
-                            callee: get,
-                            this: obj,
-                            arg: None,
-                        });
-                        Err(Detour::Call)
-                    }
-                    None => Ok(Value::UNDEFINED),
-                };
+            match got {
+                Some(object::Got::Value(v)) => return Ok(v),
+                Some(object::Got::Getter(get)) => {
+                    self.pending = Some(PendingCall {
+                        callee: get,
+                        this: obj,
+                        arg: None,
+                    });
+                    return Err(Detour::Call);
+                }
+                None => {}
             }
         }
         let key = match string_key {
@@ -3510,7 +3498,8 @@ impl OpCtx for Interp<'_, '_> {
             return Err(self.error(ErrorKind::NullishBase).into());
         }
         // An object and a plain atom (`o.name = v`): the object case below
-        // without interning the key again.
+        // without interning the key again (the same exclusions as in
+        // `rt_get_property`).
         let string_key = self.string_key(key);
         if let Some(Ok(atom)) = string_key {
             if matches!(self.base(obj), Base::Object(_)) {
