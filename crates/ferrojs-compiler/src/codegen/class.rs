@@ -25,7 +25,8 @@
 //!   the semantic model: they are compiled with the class scope as their
 //!   ("virtual") scope, and every reference in a field initializer is
 //!   treated as captured ([`ClassScan::field_refs`]), so it is reached
-//!   through the environment chain.
+//!   through the environment chain; so is the name of a class expression
+//!   in a field initializer ([`ClassScan::field_decls`]).
 //! - **Derived constructors** start with `this` uninitialized (the TDZ
 //!   marker in the frame's `this` slot); `this` reads check it, `super()`
 //!   binds it (`BindThis`), and the interpreter checks the constructor's
@@ -94,6 +95,11 @@ pub(super) struct ClassScan {
     /// References inside field initializers (outside nested functions):
     /// they run in a synthetic function, so they count as captured.
     pub(super) field_refs: HashSet<ReferenceId>,
+    /// Names of class expressions inside field initializers (outside
+    /// nested functions): the initializer's synthetic function has no
+    /// registers of the enclosing function, so they count as captured
+    /// too, even when nothing refers to them.
+    pub(super) field_decls: HashSet<SymbolId>,
     /// Each class: its scope, a declaration's name, its computed field
     /// keys.
     classes: Vec<(ScopeId, Option<SymbolId>, u32)>,
@@ -136,6 +142,9 @@ impl<'a> Visit<'a> for Scanner {
                 .as_ref()
                 .filter(|_| it.is_declaration())
                 .map(symbol_of);
+            if it.is_expression() && self.init > 0 && self.functions == 0 {
+                self.out.field_decls.extend(it.id.as_ref().map(symbol_of));
+            }
             let keys = it
                 .body
                 .body

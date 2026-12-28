@@ -16,8 +16,13 @@
 //!
 //! What `main` can't compile yet is left out, so scripts don't end as
 //! `Unsupported`: `for-of`, `for-in`, optional chaining, tagged templates,
-//! spread in object literals, function declarations in blocks and private
-//! class members. Add them here as they land.
+//! spread in object literals, function declarations in blocks, private
+//! class members and accessors on array-index keys, and built-ins that
+//! still fail cleanly as unfinished (`builtins/unfinished.rs`: `flat`,
+//! `copyWithin`, `replace`, `localeCompare`, `normalize`, the global
+//! `Function`). Strings go through the prelude's `iter` (a spread into an
+//! array) wherever an iterator is taken, since `String.prototype
+//! [@@iterator]` is unfinished too. Add them here as they land.
 //!
 //! Each script runs on three fresh engines, as in `gen_script`: a large
 //! heap, a small heap (collections happen on their own) and GC stress (a
@@ -112,6 +117,7 @@ function sh(x) {
   }
 }
 function out(label, x) { print(label + ': ' + sh(x)); }
+function iter(x) { return typeof x === 'string' ? [...x] : x; }
 const s0 = Symbol('s0');
 const s1 = Symbol();
 class C0 {
@@ -399,9 +405,9 @@ impl Gen<'_> {
                         self.push(")]");
                     }
                     1 => {
-                        self.push("[...g1(");
+                        self.push("[...g1(iter(");
                         self.iterable(i)?;
-                        self.push(")]");
+                        self.push("))]");
                     }
                     2 => {
                         let w = self.fresh();
@@ -546,9 +552,9 @@ impl Gen<'_> {
                     }
                     2 => self.push("Symbol.for('k') === Symbol.for('k')"),
                     _ => {
-                        self.push("(");
+                        self.push("[typeof Symbol.iterator, Symbol.iterator === Symbol.iterator, ");
                         self.expr(i)?;
-                        self.push(")[Symbol.iterator]");
+                        self.push("]");
                     }
                 }
             }
@@ -708,7 +714,10 @@ impl Gen<'_> {
                     self.expr(s)?;
                 }
                 2 => {
+                    // Not on an index key: accessor elements aren't on
+                    // main yet (Phase 2).
                     let p = self.pick(PROPS);
+                    let p = if p == "0" { "p0" } else { p };
                     let _ = write!(self.out, "get {p}() {{ return ");
                     self.expr(Scope {
                         in_generator: false,
@@ -829,9 +838,9 @@ impl Gen<'_> {
                 self.expr(s)?;
                 self.push(")");
             }
-            12 => self.push(".flat()"),
+            12 => self.push(".keys().next().done"),
             13 => {
-                self.push(".copyWithin(");
+                self.push(".lastIndexOf(");
                 self.args(s)?;
                 self.push(")");
             }
@@ -859,7 +868,7 @@ impl Gen<'_> {
                     ".trim()",
                     ".length",
                     ".split('')",
-                    "[Symbol.iterator]().next().value",
+                    ".codePointAt(0)",
                 ]);
                 self.push(m);
             }
@@ -897,20 +906,14 @@ impl Gen<'_> {
                 self.push(")");
             }
             5 => {
-                self.push(".replace(");
+                self.push(".indexOf(");
                 self.expr(s)?;
                 self.push(", ");
-                if self.r.ratio(1, 2) {
-                    self.push("(m) => '<' + m + '>'");
-                } else {
-                    self.expr(s)?;
-                }
+                self.expr(s)?;
                 self.push(")");
             }
-            6 => {
-                self.push(".localeCompare === undefined");
-            }
-            7 => self.push(".normalize === undefined || true"),
+            6 => self.push(".toString()"),
+            7 => self.push(".valueOf()"),
             _ => {
                 self.push(".split(");
                 let sep = self.pick(STRINGS);
@@ -1051,12 +1054,13 @@ impl Gen<'_> {
                 let mut names = Vec::new();
                 self.push("{ let ");
                 self.pattern(i, &mut names, 1)?;
-                self.push(" = ");
+                self.push(" = iter(");
                 if self.r.ratio(1, 2) {
                     self.iterable(i)?;
                 } else {
                     self.expr(i)?;
                 }
+                self.push(")");
                 let _ = write!(
                     self.out,
                     "; out('destructured', [{}]); }} ",
@@ -1068,7 +1072,7 @@ impl Gen<'_> {
                 // yet), maybe labelled, maybe left early.
                 let n = s.loop_vars;
                 let label = self.r.ratio(1, 4);
-                let _ = write!(self.out, "{{ const it{n} = (");
+                let _ = write!(self.out, "{{ const it{n} = iter(");
                 self.iterable(i)?;
                 let _ = write!(self.out, ")[Symbol.iterator](); ");
                 if label {
