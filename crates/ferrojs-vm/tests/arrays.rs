@@ -177,6 +177,46 @@ const REST: &[&[&str]] = &[
     &[D, "function f(a, ...r) { a = 5; return a + d(r); } var result = f(1, 2);"],
 ];
 
+/// Setting or defining an array's `length` to a value that is not a
+/// number: ArraySetLength converts it with ToUint32 and ToNumber (so an
+/// object's `valueOf` runs twice), before it reads the old length.
+const LENGTH_CONVERSIONS: &[&[&str]] = &[
+    &[D, "var a = [1, 2, 3, 4]; a.length = '2'; var result = d(a);"],
+    &[D, "var a = [1, 2, 3]; a.length = true; var s = d(a); a.length = null; var result = s + d(a);"],
+    &[D, "var a = [1, 2, 3, 4]; a.length = ' 0x3 '; var s = d(a); a.length = [2]; s += d(a); a.length = new String('1'); var result = s + d(a);"],
+    &["var a = [1]; a.length = '-0'; var result = Object.is(a.length, 0) + '' + a.length;"],
+    &["var n = 0; var v = { valueOf: function () { n++; return 2; } }; var a = [1, 2, 3]; a.length = v; var result = a.length + ':' + n;"],
+    &["var n = 0; var v = { valueOf: function () { n++; return 2; } }; var a = [1, 2, 3]; Object.defineProperty(a, 'length', { value: v }); var result = a.length + ':' + n;"],
+    &["var log = ''; var v = { toString: function () { log += 's'; return '1'; }, valueOf: undefined }; var a = [5, 6]; a.length = v; var result = a.length + log;"],
+    &["var r = ''; var vals = [undefined, '1.5', '-1', 'abc', '4294967296', NaN, {}, [1, 2], '1_0']; \
+       for (var i = 0; i < vals.length; i++) { var a = [1]; try { a.length = vals[i]; r += 'ok'; } catch (e) { r += e.name[0]; } r += a.length; } var result = r;"],
+    &["var r = ''; var vals = ['', ' ', '0b11', '0o7', '4294967295']; \
+       for (var i = 0; i < vals.length; i++) { var a = [1]; a.length = vals[i]; r += a.length + ','; } var result = r;"],
+    &["var result; try { [1].length = Symbol('s'); } catch (e) { result = e.name; }"],
+    &["var result; try { [1].length = { valueOf: function () { throw 7; } }; } catch (e) { result = e; }"],
+    &["var result; try { [1].length = { valueOf: function () { return {}; }, toString: function () { return {}; } }; } catch (e) { result = e.name; }"],
+    &["var result; try { Object.defineProperty([1], 'length', { value: 'x' }); } catch (e) { result = e.name; }"],
+    // The conversion runs script that changes the array first.
+    &[D, "var a = [1, 2, 3, 4, 5]; a.length = { valueOf: function () { a.length = 1; return 3; } }; var result = d(a);"],
+    &[D, "var a = [1, 2]; a.length = { valueOf: function () { a.push(9, 9, 9); return 3; } }; var result = d(a);"],
+    &[D, "var a = [1, 2, 3]; a.length = { valueOf: function () { Object.defineProperty(a, 'length', { writable: false }); return 1; } }; var result = d(a);"],
+    &["'use strict'; var a = [1, 2, 3]; var result; \
+       try { a.length = { valueOf: function () { Object.defineProperty(a, 'length', { writable: false }); return 1; } }; } catch (e) { result = e.name + a.length; }"],
+    // A frozen array refuses before converting.
+    &["'use strict'; var a = Object.freeze([1, 2]); var n = 0; var result; \
+       try { a.length = { valueOf: function () { n++; return 0; } }; } catch (e) { result = e.name + n + a.length; }"],
+    &["var a = [1, 2, 3]; Object.defineProperty(a, 'length', { writable: false }); var ok = Object.defineProperty(a, 'length', { value: '3' }) === a; var result; \
+       try { Object.defineProperty(a, 'length', { value: '2' }); } catch (e) { result = ok + e.name; }"],
+    &[D, "var a = [1, 2, 3]; Object.defineProperty(a, 1, { value: 2, configurable: false }); a.length = '0'; var result = d(a);"],
+    // Garbage made during the conversion (under GC stress).
+    &[D, "var a = [1, 2, 3, 4]; a.length = { valueOf: function () { var t = []; for (var i = 0; i < 20; i++) t.push({ i: i }); return t.length - 18; } }; var result = d(a);"],
+];
+
+#[test]
+fn length_conversions_match_node() {
+    match_node(LENGTH_CONVERSIONS);
+}
+
 #[test]
 fn array_literals_match_node() {
     match_node(LITERALS);
