@@ -92,6 +92,60 @@ const LIVE_SET: &str = "function f(n) { let head = null; \
 const PROMISE_CHAIN: &str = "function f(n) { let p = Promise.resolve(0); \
      for (let i = 0; i < n; i++) p = p.then(function (v) { return v + 1; }); return 0; }";
 
+/// `Object.keys`, `Object.values` and `Object.entries` over an object of
+/// `n` named properties, each key then read back by name.
+#[cfg(target_os = "linux")]
+const OBJECT_KEYS: &str =
+    "function f(n) { const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i; \
+     const k = Object.keys(o); let s = 0; for (let i = 0; i < k.length; i++) s += o[k[i]]; \
+     const e = Object.entries(o); for (let i = 0; i < e.length; i++) s += e[i][1]; \
+     return s + Object.values(o).length; }";
+
+/// `n` named properties added, tested with `in` and `hasOwnProperty`,
+/// then all deleted: removal must not shift or rehash the whole table
+/// each time.
+#[cfg(target_os = "linux")]
+const DELETE_PROPS: &str =
+    "function f(n) { const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i; \
+     let c = 0; for (let i = 0; i < n; i++) if (('k' + i) in o && o.hasOwnProperty('k' + i)) c++; \
+     for (let i = 0; i < n; i++) delete o['k' + i]; return c + Object.keys(o).length; }";
+
+/// A string of `2n` units built with `+=`, then read with `charCodeAt`,
+/// `slice` and `substring` at every position (task 1.17's ropes must be
+/// flattened once, not on each call).
+#[cfg(target_os = "linux")]
+const STRING_READS: &str = "function f(n) { let s = ''; for (let i = 0; i < n; i++) s += 'ab'; \
+     let c = 0; for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 97) c++; \
+     for (let i = 0; i < n; i++) c += s.slice(i, i + 2).length + s.substring(i, i + 1).length; \
+     return c; }";
+
+/// An array of `n` numbers joined, the string split again and joined
+/// with another separator.
+#[cfg(target_os = "linux")]
+const SPLIT_JOIN: &str = "function f(n) { const a = []; for (let i = 0; i < n; i++) a.push(i); \
+     const p = a.join(',').split(','); return p.join('-').length + p.length; }";
+
+/// `n` closures, each over its own per-iteration `let` binding, kept in an
+/// array and then called.
+#[cfg(target_os = "linux")]
+const CLOSURES: &str = "function f(n) { const fs = []; \
+     for (let i = 0; i < n; i++) fs.push(function () { return i; }); \
+     let s = 0; for (let i = 0; i < fs.length; i++) s += fs[i](); return s; }";
+
+/// `n` two-element arrays, each destructured; then copied by `slice`,
+/// `concat` and `reverse` and searched by `indexOf` and `includes`.
+#[cfg(target_os = "linux")]
+const NESTED_ARRAYS: &str = "function f(n) { const a = []; for (let i = 0; i < n; i++) a.push([i, i]); \
+     let s = 0; for (let i = 0; i < a.length; i++) { const [x, y] = a[i]; s += x + y; } \
+     const b = a.slice(1).concat(a).reverse(); return s + b.indexOf(a[0]) + b.includes(a[n - 1]); }";
+
+/// An object of `n` one-element arrays through `JSON.stringify`,
+/// `JSON.parse` and `JSON.stringify` again.
+#[cfg(target_os = "linux")]
+const JSON_ROUNDTRIP: &str =
+    "function f(n) { const o = {}; for (let i = 0; i < n; i++) o['k' + i] = [i]; \
+     return JSON.stringify(JSON.parse(JSON.stringify(o))).length; }";
+
 /// The engine with `source` loaded, its template index and the size.
 #[cfg(target_os = "linux")]
 fn loaded(source: &str, n: i32) -> (Vm, u32, i32) {
@@ -188,6 +242,63 @@ fn push_pop_2n() -> (Vm, u32, i32) {
 }
 
 #[cfg(target_os = "linux")]
+fn object_keys_n() -> (Vm, u32, i32) {
+    loaded(OBJECT_KEYS, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn object_keys_2n() -> (Vm, u32, i32) {
+    loaded(OBJECT_KEYS, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn delete_props_n() -> (Vm, u32, i32) {
+    loaded(DELETE_PROPS, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn delete_props_2n() -> (Vm, u32, i32) {
+    loaded(DELETE_PROPS, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn string_reads_n() -> (Vm, u32, i32) {
+    loaded(STRING_READS, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn string_reads_2n() -> (Vm, u32, i32) {
+    loaded(STRING_READS, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn split_join_n() -> (Vm, u32, i32) {
+    loaded(SPLIT_JOIN, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn split_join_2n() -> (Vm, u32, i32) {
+    loaded(SPLIT_JOIN, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn closures_n() -> (Vm, u32, i32) {
+    loaded(CLOSURES, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn closures_2n() -> (Vm, u32, i32) {
+    loaded(CLOSURES, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn nested_arrays_n() -> (Vm, u32, i32) {
+    loaded(NESTED_ARRAYS, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn nested_arrays_2n() -> (Vm, u32, i32) {
+    loaded(NESTED_ARRAYS, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn json_roundtrip_n() -> (Vm, u32, i32) {
+    loaded(JSON_ROUNDTRIP, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn json_roundtrip_2n() -> (Vm, u32, i32) {
+    loaded(JSON_ROUNDTRIP, 2_000)
+}
+
+#[cfg(target_os = "linux")]
 fn promise_chain_n() -> (Vm, u32, i32) {
     loaded(PROMISE_CHAIN, 300)
 }
@@ -216,6 +327,20 @@ fn promise_chain_2n() -> (Vm, u32, i32) {
 #[bench::many_props_2n(setup = many_props_2n)]
 #[bench::live_set_n(setup = live_set_n)]
 #[bench::live_set_2n(setup = live_set_2n)]
+#[bench::object_keys_n(setup = object_keys_n)]
+#[bench::object_keys_2n(setup = object_keys_2n)]
+#[bench::delete_props_n(setup = delete_props_n)]
+#[bench::delete_props_2n(setup = delete_props_2n)]
+#[bench::string_reads_n(setup = string_reads_n)]
+#[bench::string_reads_2n(setup = string_reads_2n)]
+#[bench::split_join_n(setup = split_join_n)]
+#[bench::split_join_2n(setup = split_join_2n)]
+#[bench::closures_n(setup = closures_n)]
+#[bench::closures_2n(setup = closures_2n)]
+#[bench::nested_arrays_n(setup = nested_arrays_n)]
+#[bench::nested_arrays_2n(setup = nested_arrays_2n)]
+#[bench::json_roundtrip_n(setup = json_roundtrip_n)]
+#[bench::json_roundtrip_2n(setup = json_roundtrip_2n)]
 fn run(setup: (Vm, u32, i32)) -> Outcome {
     work(black_box(setup))
 }
