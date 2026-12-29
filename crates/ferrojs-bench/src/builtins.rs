@@ -77,6 +77,17 @@ pub const NUMBER_FORMAT: &str = "function f(n) { 'use strict'; let c = 0; \
      + parseInt('' + i * 13, 10) + parseFloat((i / 4) + 'e1') + (i * 31).toString(16).length; } \
      return c; }";
 
+/// A queue over a dense array of numbers and strings: `unshift`,
+/// `splice` and `shift` each move about `n` elements inside the store
+/// (one memmove, `elements::move_dense`), then the array is drained
+/// with `shift`. Not a scaling pair: a queue built on `shift` is
+/// quadratic by nature.
+pub const ARRAY_MOVES: &str = "function f(n) { 'use strict'; const a = []; \
+     for (let i = 0; i < n; i++) a.push(i % 2 ? 'x' + i : i); let s = 0; \
+     for (let i = 0; i < n; i++) { a.unshift(i); a.splice(n >> 1, 1); const v = a.shift(); \
+     s += typeof v === 'number' ? v : v.length; a.push(v); } \
+     while (a.length) { const v = a.shift(); s += typeof v === 'number' ? v : 1; } return s; }";
+
 /// Every workload, in benchmark order. `_n`/`_2n` pairs are scaling
 /// workloads (task 1.16, D-066): a `JSON` path that is quadratic in the
 /// size of the data fails the gate. The sorts are not paired: N log N
@@ -141,6 +152,12 @@ pub const WORKLOADS: &[Workload] = &[
         source: NUMBER_FORMAT,
         n: 200,
         expect: 310_963.0,
+    },
+    Workload {
+        id: "array_moves",
+        source: ARRAY_MOVES,
+        n: 500,
+        expect: 234_248.0,
     },
 ];
 

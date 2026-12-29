@@ -1,7 +1,8 @@
 //! Built-in library functions (side task, D-136): `JSON.stringify` and
 //! `JSON.parse`, `Array.prototype.sort` with and without a comparator,
 //! `String.prototype` methods, `Object` reflection, `Math` and number
-//! formatting. The sources, sizes and expected results are in
+//! formatting, and the element moves of `shift`, `unshift` and `splice`.
+//! The sources, sizes and expected results are in
 //! `ferrojs_bench::builtins`, where a unit test checks each against
 //! Node.js.
 //!
@@ -92,6 +93,11 @@ fn number_format() -> (Vm, u32, i32) {
 }
 
 #[cfg(target_os = "linux")]
+fn array_moves() -> (Vm, u32, i32) {
+    loaded("array_moves")
+}
+
+#[cfg(target_os = "linux")]
 #[library_benchmark]
 #[bench::json_stringify_n(setup = json_stringify_n)]
 #[bench::json_stringify_2n(setup = json_stringify_2n)]
@@ -103,6 +109,7 @@ fn number_format() -> (Vm, u32, i32) {
 #[bench::object_reflect(setup = object_reflect)]
 #[bench::math(setup = math)]
 #[bench::number_format(setup = number_format)]
+#[bench::array_moves(setup = array_moves)]
 fn run(setup: (Vm, u32, i32)) -> Outcome {
     work(black_box(setup))
 }
