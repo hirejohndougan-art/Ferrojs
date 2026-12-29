@@ -77,8 +77,8 @@ Every step passed on this branch:
 - deny
 
 Miri can't run here (nightly can't be downloaded). The CI `miri` job passed
-on d7cbdb0 (run 52637123186), and the final commit changes only doc
-comments in `ferrojs-core`.
+on d7cbdb0 (run 52637123186), and again on 225df4a, the last
+`ferrojs-core` change (run 52639998809, every CI job green).
 
 Independent review: two rounds on fresh subagents. Round 1 found two minor
 issues: a barrier flag not tied to the barrier, and the SATB caveat. It also
