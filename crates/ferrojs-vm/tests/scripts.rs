@@ -173,6 +173,16 @@ const CLASS_CASES: &[&[&str]] = &[
     &["class A { constructor(a = this.k) { this.a = a; } k = 'field-first'; } var result = new A().a;"],
     &["class A { constructor() { this.t = new.target === A; } } class B extends A {} var result = new A().t + '' + new B().t;"],
     &["class A { static { let f = () => 2; A.v = f(); } } var result = A.v;"],
+    // A class expression's name inside a field initializer: the
+    // initializer's synthetic function reaches it through the class
+    // environment, referenced or not (found by the `gen_features` fuzz
+    // target; the compiler panicked).
+    &["class A { f = class B {}; } var result = new A().f.name;"],
+    &["class A { static f = (class K {}); } var result = A.f.name;"],
+    &["var result = new (class K { f = new (class K {})(); })().f instanceof Object;"],
+    &["class A { f = (class B { static n = B.name; }).n; } var result = new A().f;"],
+    &["class A { f = [class B { [B] = 1; }]; } var result; try { new A(); } catch (e) { result = e.name; }"],
+    &["class A { f = class B extends A { g = class C {}; }; } var result = new (new A().f)().g.name;"],
 ];
 
 #[test]

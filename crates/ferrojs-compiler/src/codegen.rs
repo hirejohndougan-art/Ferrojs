@@ -349,7 +349,7 @@ impl<'s> Analysis<'s> {
                 owner(scoping, scoping.get_reference(r).scope_id()) != home
                     || scan.field_refs.contains(&r)
             });
-            if used_elsewhere {
+            if used_elsewhere || scan.field_decls.contains(&sym) {
                 captured.insert(sym);
             }
         }
