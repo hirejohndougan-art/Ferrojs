@@ -548,8 +548,10 @@ pub trait OpCtx {
     }
     /// Defines a class element on `obj` (a prototype or a constructor):
     /// method `f` (`kind & 3` 0), getter (1) or setter (2) under `key`,
-    /// not enumerable; with `kind & 4` the function is named after the
-    /// key first (a computed key). A refusal is a `TypeError`.
+    /// not enumerable, or an enumerable data property (`kind & 3` 3);
+    /// with `kind & 4` the function is named after the key first (a
+    /// computed key); `kind & 8` makes a getter or setter enumerable. A
+    /// refusal is a `TypeError`.
     fn rt_define_method(
         &mut self,
         obj: Value,
