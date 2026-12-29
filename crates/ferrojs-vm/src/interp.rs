@@ -1623,6 +1623,57 @@ impl Interp<'_, '_> {
         })
     }
 
+    /// A string key looked at once: `Ok` with the offset of an atom that
+    /// works as a named key just as it stands ([`string::is_plain_key`]:
+    /// every name constant is an atom, and most aren't an array index,
+    /// `length` or an unfinished built-in's name, so none of the property
+    /// paths' special cases apply), else `Err` with what [`Self::key`]
+    /// makes of it. `None` for anything but a live string. Lets `o.name`
+    /// skip copying the name and looking its atom up again by hash.
+    fn string_key(&self, k: Value) -> Option<Result<u32, Key>> {
+        let Kind::String(HeapRef(r)) = k.kind() else {
+            return None;
+        };
+        let nogc = self.s.nogc();
+        let s = nogc.handle::<JsString>(r)?;
+        if nogc.read_u8(s, 0) != CellKind::String as u8 {
+            return None;
+        }
+        if string::is_plain_key(nogc, s) {
+            return Some(Ok(r));
+        }
+        let units = string::units(nogc, s);
+        Some(Err(match number::array_index_of_units(&units) {
+            Some(i) => Key::Index(i),
+            None => Key::Name(units),
+        }))
+    }
+
+    /// OrdinarySet of property `atom` (an atom's offset, from
+    /// [`Self::string_key`]) of object `o` to `v`: [`Self::put`] without
+    /// interning the key.
+    fn put_atom(&mut self, o: Value, atom: u32, v: Value) -> Result<SetResult, Thrown> {
+        let done = self.s.scope(|n| {
+            let nogc = n.nogc();
+            let obj = cell_of::<Object>(nogc, o, CellKind::Object).expect("checked by the caller");
+            let obj = n.root(obj);
+            let Some(v) = rooted(n, v) else {
+                return Ok(None);
+            };
+            let Some(k) = n.nogc().handle::<JsString>(atom) else {
+                return Ok(None);
+            };
+            let k = n.root(k);
+            object::set(n, obj, k, v).map(Some)
+        });
+        match done {
+            Ok(Some(r)) => Ok(r),
+            // A value no property can hold.
+            Ok(None) => self.fail(),
+            Err(_) => Err(self.out_of_memory()),
+        }
+    }
+
     /// What kind of base `v` is.
     fn base(&self, v: Value) -> Base<'_> {
         let nogc = self.s.nogc();
@@ -3422,7 +3473,39 @@ impl OpCtx for Interp<'_, '_> {
         if obj.is_nullish() {
             return Err(self.error(ErrorKind::NullishBase).into());
         }
-        let key = self.key(key)?;
+        // An object and a plain atom (`o.name`): the `Key::Name` path
+        // below without its special cases, none of which apply. (Objects
+        // whose named properties aren't ordinary, such as proxies or
+        // typed arrays once they exist, must be kept out of this path.)
+        let string_key = self.string_key(key);
+        if let Some(Ok(atom)) = string_key {
+            let got = match self.base(obj) {
+                Base::Object(o) => {
+                    let nogc = self.s.nogc();
+                    let k = nogc
+                        .handle::<JsString>(atom)
+                        .expect("checked by string_key");
+                    Some(object::get(nogc, o, k))
+                }
+                _ => None,
+            };
+            match got {
+                Some(object::Got::Value(v)) => return Ok(v),
+                Some(object::Got::Getter(get)) => {
+                    self.pending = Some(PendingCall {
+                        callee: get,
+                        this: obj,
+                        arg: None,
+                    });
+                    return Err(Detour::Call);
+                }
+                None => {}
+            }
+        }
+        let key = match string_key {
+            Some(Err(key)) => key,
+            _ => self.key(key)?,
+        };
         if matches!(key, Key::Index(_)) {
             self.flatten(obj);
         }
@@ -3590,7 +3673,33 @@ impl OpCtx for Interp<'_, '_> {
         if obj.is_nullish() {
             return Err(self.error(ErrorKind::NullishBase).into());
         }
-        let key = self.key(key)?;
+        // An object and a plain atom (`o.name = v`): the object case below
+        // without interning the key again (the same exclusions as in
+        // `rt_get_property`).
+        let string_key = self.string_key(key);
+        if let Some(Ok(atom)) = string_key {
+            if matches!(self.base(obj), Base::Object(_)) {
+                let ok = match self.put_atom(obj, atom, v)? {
+                    SetResult::Done(ok) => ok,
+                    SetResult::Setter(f) => {
+                        self.pending = Some(PendingCall {
+                            callee: f,
+                            this: obj,
+                            arg: Some(v),
+                        });
+                        return Err(Detour::Call);
+                    }
+                };
+                if !ok && strict {
+                    return Err(self.error(ErrorKind::PropertyRefused).into());
+                }
+                return Ok(());
+            }
+        }
+        let key = match string_key {
+            Some(Err(key)) => key,
+            _ => self.key(key)?,
+        };
         // A non-writable well-known-symbol member the built-ins will have
         // (Function.prototype[@@hasInstance], ...) would refuse.
         if let Key::Symbol(sym) = key {
