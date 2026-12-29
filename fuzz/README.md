@@ -28,6 +28,7 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 | `number_convert` | StringToNumber, Number::toString and the array-index parsers in `ferrojs_bytecode::number` against separately written references: the spec's grammar and whitespace list, exact non-decimal values, Rust's shortest digits, and number/string agreement on array indices |
 
 | `array_sort` | `Array.prototype.sort` through the engine on arrays and array-likes with holes, `undefined`, values inherited from the prototype and objects with `toString`, against a model: stable order by ToString code units or by the comparator's ToNumber result (strings, `valueOf`, ±Infinity, `-0`), `undefined` last and never passed to the comparator, the tail deleted so prototype values show through; a throwing or non-callable comparator leaves the receiver unchanged; an inconsistent one still gives a permutation; a comparator's writes below `len` are overwritten or deleted, those above stay. Sometimes under GC stress |
+| `math_builtins` | The 36 `Math` functions called from scripts (directly, through `call`, `apply`, a spread, or as a plain function value) with edge-value, string, symbol and side-effecting object arguments, against a model of §21.3.2: which arguments are converted and in what order, thrown values, exact results bit for bit, and the spec's special values exactly with other approximated results within a few ulps of Rust's `f64` methods |
 
 ## Running
 
