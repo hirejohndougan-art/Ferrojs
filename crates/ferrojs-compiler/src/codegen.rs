@@ -3568,7 +3568,17 @@ impl Gen<'_> {
                 let f = self.temp()?;
                 // A method: named "get k" / "set k", not a constructor.
                 self.property_value(&p.value, fname.as_deref(), true, f)?;
-                if getter {
+                if p.computed {
+                    // Named "get [desc]" / "get key" at run time, once the
+                    // key is known (SetFunctionName, §10.2.9).
+                    let half = if getter {
+                        class::KIND_GETTER
+                    } else {
+                        class::KIND_SETTER
+                    };
+                    let kind = half | class::KIND_NAME_FROM_KEY | class::KIND_ENUMERABLE;
+                    self.asm.define_method(dst, k, f, Imm(kind));
+                } else if getter {
                     self.asm.define_getter(dst, k, f);
                 } else {
                     self.asm.define_setter(dst, k, f);
@@ -3585,10 +3595,33 @@ impl Gen<'_> {
                     .expect("a computed key is an expression");
                 self.expr_to(key, k)?;
                 let v = self.temp()?;
-                // The name of a function under a computed key is only
-                // known at run time (SetFunctionName): left "" for now.
                 self.property_value(&p.value, None, p.method, v)?;
-                self.asm.define_keyed(dst, k, v);
+                // A method or an anonymous function, arrow or class is
+                // named after the key once it is known (SetFunctionName,
+                // §10.2.9): an enumerable data property like
+                // CreateDataPropertyOrThrow. The spec names a class before
+                // its static elements run, so naming it afterwards is only
+                // the same when it has none: a static `name` member must
+                // win, and a static initializer could read the name.
+                let named_later = match p.value.without_parentheses() {
+                    Expression::ClassExpression(c) => {
+                        c.id.is_none()
+                            && !c.body.body.iter().any(|e| match e {
+                                ClassElement::MethodDefinition(m) => m.r#static,
+                                ClassElement::PropertyDefinition(f) => f.r#static,
+                                ClassElement::AccessorProperty(a) => a.r#static,
+                                ClassElement::StaticBlock(_) => true,
+                                ClassElement::TSIndexSignature(_) => false,
+                            })
+                    }
+                    _ => class::is_anonymous_function(&p.value),
+                };
+                if p.method || named_later {
+                    let kind = class::KIND_FIELD | class::KIND_NAME_FROM_KEY;
+                    self.asm.define_method(dst, k, v, Imm(kind));
+                } else {
+                    self.asm.define_keyed(dst, k, v);
+                }
                 self.free(v);
                 self.free(k);
                 continue;

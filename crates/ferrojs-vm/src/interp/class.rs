@@ -208,7 +208,8 @@ impl Interp<'_, '_> {
             half => PropDesc {
                 get: (half == 1).then_some(f),
                 set: (half == 2).then_some(f),
-                enumerable: Some(false),
+                // `kind & 8`: an object literal's accessor half.
+                enumerable: Some(kind & 8 != 0),
                 configurable: Some(true),
                 ..PropDesc::default()
             },

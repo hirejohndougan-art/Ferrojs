@@ -247,10 +247,12 @@ enum Static<'b, 'a> {
 }
 
 /// `DefineMethod` kinds (see the op).
-const KIND_GETTER: i32 = 1;
-const KIND_SETTER: i32 = 2;
-const KIND_FIELD: i32 = 3;
-const KIND_NAME_FROM_KEY: i32 = 4;
+pub(super) const KIND_GETTER: i32 = 1;
+pub(super) const KIND_SETTER: i32 = 2;
+pub(super) const KIND_FIELD: i32 = 3;
+pub(super) const KIND_NAME_FROM_KEY: i32 = 4;
+/// An enumerable getter or setter half (an object literal's).
+pub(super) const KIND_ENUMERABLE: i32 = 8;
 
 impl Gen<'_> {
     /// The class context of a function nested in `scope`'s class.
