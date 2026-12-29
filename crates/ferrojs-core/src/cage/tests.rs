@@ -191,3 +191,45 @@ fn several_cages_coexist_and_drop() {
     drop(a);
     assert_eq!(b.read_u64(C), 2);
 }
+
+#[test]
+fn copy_within_moves_overlapping_ranges_both_ways() {
+    let mut cage = small();
+    cage.commit_chunks(1, 2).unwrap();
+    // Straddle the chunk boundary so the copy crosses it.
+    let at = 2 * C - 16;
+    for i in 0..6u32 {
+        cage.write_u64(at + 8 * i, u64::from(i) + 1);
+    }
+    // Down by one slot (overlapping): 1..6 become 2,3,4,5,6,6.
+    cage.copy_within(at + 8, at, 40);
+    let got: Vec<u64> = (0..6).map(|i| cage.read_u64(at + 8 * i)).collect();
+    assert_eq!(got, [2, 3, 4, 5, 6, 6]);
+    // Up by two slots (overlapping): 2,3,2,3,4,5.
+    cage.copy_within(at, at + 16, 32);
+    let got: Vec<u64> = (0..6).map(|i| cage.read_u64(at + 8 * i)).collect();
+    assert_eq!(got, [2, 3, 2, 3, 4, 5]);
+    // Unaligned byte ranges, and a zero-length copy anywhere.
+    cage.write_bytes(at + 1, b"abcdef");
+    cage.copy_within(at + 2, at + 5, 3);
+    let mut out = [0u8; 7];
+    cage.read_bytes(at + 1, &mut out);
+    assert_eq!(&out, b"abcdbcd");
+    cage.copy_within(0, 0, 0);
+}
+
+#[test]
+#[should_panic(expected = "outside committed memory")]
+fn copy_within_from_uncommitted_memory_panics() {
+    let mut cage = small();
+    cage.commit_chunks(1, 1).unwrap();
+    cage.copy_within(2 * C - 8, C, 16);
+}
+
+#[test]
+#[should_panic(expected = "outside committed memory")]
+fn copy_within_into_uncommitted_memory_panics() {
+    let mut cage = small();
+    cage.commit_chunks(1, 1).unwrap();
+    cage.copy_within(C, 2 * C - 8, 16);
+}

@@ -453,9 +453,47 @@ impl<'a> NoGc<'a> {
         self.cx.heap.write_u64(self.field(cell, field, 8), bits)
     }
 
+    /// Moves `count` 64-bit value encodings of `cell` from the slots
+    /// starting at field `from` to those starting at field `to` (memmove:
+    /// the ranges may overlap), as if each had been stored with
+    /// [`NoGc::write_value_bits`] in an order that never overwrites a slot
+    /// before it is read. `referent` gives the cell offset an encoding
+    /// refers to (0 for none); it is called once per moved slot when the
+    /// write barrier is active ([`NoGc::BARRIER_ACTIVE`]), never otherwise.
+    /// Panics unless both ranges are inside `cell`'s handed-out memory
+    /// (with the heap verifier on: inside `cell` itself).
+    pub fn move_value_bits<T>(
+        self,
+        cell: Gc<'_, T>,
+        from: u32,
+        to: u32,
+        count: u32,
+        mut referent: impl FnMut(u64) -> u32,
+    ) {
+        if count == 0 {
+            return;
+        }
+        let len = count.checked_mul(8).expect("move larger than the cage");
+        let src = self.field(cell, from, len);
+        let dst = self.field(cell, to, len);
+        if Self::BARRIER_ACTIVE {
+            for i in 0..count {
+                let bits = self.cage().read_u64(src + 8 * i);
+                self.write_barrier(cell.offset(), referent(bits));
+            }
+        }
+        self.cx.heap.copy_within(src, dst, len)
+    }
+
+    /// Whether [`NoGc::write_barrier`] does anything. Bulk stores such as
+    /// [`NoGc::move_value_bits`] skip computing barrier arguments while it
+    /// is `false`; the collector that fills the barrier in sets it.
+    pub const BARRIER_ACTIVE: bool = false;
+
     /// The write barrier: runs before every reference store into a cell.
     /// Empty for the Phase 1 collector; generational and incremental
-    /// collection fill it in (ARCHITECTURE §6.4).
+    /// collection fill it in (ARCHITECTURE §6.4) and set
+    /// [`NoGc::BARRIER_ACTIVE`].
     #[inline(always)]
     fn write_barrier(self, _cell: u32, _target: u32) {}
 

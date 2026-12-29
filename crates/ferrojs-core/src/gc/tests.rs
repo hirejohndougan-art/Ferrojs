@@ -604,3 +604,38 @@ fn handles_are_refused_in_large_tails_and_unused_or_free_chunks() {
         .handle::<()>(head_chunk + CHUNK_SIZE + h)
         .is_none());
 }
+
+#[test]
+fn value_bits_move_inside_a_cell_like_memmove() {
+    let mut cx = checked(8, false);
+    let cell = cx.alloc::<()>(64).unwrap().bind(cx.nogc());
+    let nogc = cx.nogc();
+    let read =
+        |nogc: NoGc<'_>| -> Vec<u64> { (0..8).map(|i| nogc.read_u64(cell, 8 * i)).collect() };
+    for i in 0..8u32 {
+        nogc.write_value_bits(cell, 8 * i, u64::from(i) + 10, None::<Gc<'_, ()>>);
+    }
+    let mut seen = 0;
+    // Down by one slot, the shape of `Array.prototype.shift`.
+    nogc.move_value_bits(cell, 8, 0, 7, |_| {
+        seen += 1;
+        0
+    });
+    assert_eq!(read(nogc), [11, 12, 13, 14, 15, 16, 17, 17]);
+    // Up by three slots, the shape of `unshift`.
+    nogc.move_value_bits(cell, 0, 24, 5, |_| 0);
+    assert_eq!(read(nogc), [11, 12, 13, 11, 12, 13, 14, 15]);
+    // Nothing to move: no bounds to check, nothing changes.
+    nogc.move_value_bits(cell, 4096, 0, 0, |_| 0);
+    assert_eq!(read(nogc), [11, 12, 13, 11, 12, 13, 14, 15]);
+    // The barrier hook runs only while the barrier does something.
+    assert_eq!(seen, if NoGc::BARRIER_ACTIVE { 7 } else { 0 });
+}
+
+#[test]
+#[should_panic(expected = "outside cell")]
+fn value_bits_moved_past_the_cell_panic() {
+    let mut cx = checked(8, false);
+    let cell = cx.alloc::<()>(32).unwrap().bind(cx.nogc());
+    cx.nogc().move_value_bits(cell, 0, 8, 4, |_| 0);
+}

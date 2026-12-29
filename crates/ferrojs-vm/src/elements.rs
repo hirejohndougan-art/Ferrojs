@@ -963,17 +963,12 @@ pub(crate) fn move_dense(nogc: NoGc<'_>, o: Gc<'_, Object>, lo: u32, hi: u32, by
     {
         return false;
     }
-    let mut copy = |i: u32| {
-        let bits = nogc.read_u64(e, DATA + 8 * i);
-        let referent = crate::value_ref(bits).and_then(|r| nogc.handle::<()>(r));
-        let to = (i64::from(i) + by) as u32;
-        nogc.write_value_bits(e, DATA + 8 * to, bits, referent);
-    };
-    if by < 0 {
-        (lo..hi).for_each(&mut copy);
-    } else {
-        (lo..hi).rev().for_each(&mut copy);
-    }
+    // One memmove: what copying each slot through `write_value_bits` in
+    // the order the steps take (ascending for a move down, descending for
+    // a move up) leaves behind.
+    nogc.move_value_bits(e, DATA + 8 * lo, DATA + 8 * first as u32, hi - lo, |bits| {
+        crate::value_ref(bits).unwrap_or(0)
+    });
     true
 }
 
