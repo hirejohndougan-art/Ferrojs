@@ -19,7 +19,7 @@ use ferrojs_bytecode::{Completion, Thrown};
 use ferrojs_core::Gc;
 use ferrojs_value::{HeapRef, Kind, Value};
 
-use super::ErrorType;
+use super::{primitives, ErrorType};
 use crate::interp::{cell_of, function_word, rooted, Interp};
 use crate::object::Descriptor;
 use crate::shape::Attrs;
@@ -619,37 +619,18 @@ pub(crate) fn define_own_property(
 /// \[\[DefineOwnProperty\]\] of array `a`'s `length` (§10.4.2.1 step 2,
 /// ArraySetLength §10.4.2.4).
 fn define_array_length(it: &mut Interp<'_, '_>, a: Value, desc: &PropDesc) -> Result<bool, Thrown> {
-    // Steps 3-5 come before any validation (their RangeError wins).
-    let asked = match desc.value {
+    // Steps 3-5 come before any validation (their RangeError wins) and
+    // before the old length is read (step 7): ToNumber can run script.
+    let new_len = match desc.value {
         // ArraySetLength step 1: no [[Value]], OrdinaryDefineOwnProperty.
         None => None,
-        Some(v) => {
-            // Step 3. Let newLen be ? ToUint32(Desc.[[Value]]): ToNumber,
-            // then the modulo.
-            let first = super::primitives::to_number(it, v)?;
-            let len = number::to_uint32(first);
-            // Step 4. Let numberLen be ? ToNumber(Desc.[[Value]]): a
-            // second conversion, which an object's valueOf observes
-            // (a number needs none).
-            let x = if v.is_number() {
-                first
-            } else {
-                super::primitives::to_number(it, v)?
-            };
-            // Step 5. SameValueZero(newLen, numberLen), else a RangeError.
-            if f64::from(len) != x {
-                return Err(it.throw_error(ErrorType::Range, "invalid array length"));
-            }
-            Some(len)
-        }
+        Some(v) => Some(array_length_value(it, a, v)?),
     };
-    // Step 7 reads the old length only now: the conversions above can
-    // run script that changes it or makes it read-only.
     let nogc = it.s.nogc();
     let obj = cell_of::<Object>(nogc, a, CellKind::Object).expect("an array");
     let writable = elements::length_writable(nogc, obj);
     let old = elements::length(nogc, obj);
-    let new_len = asked.unwrap_or(old);
+    let new_len = new_len.unwrap_or(old);
     // `length` is a non-configurable, non-enumerable data property: the
     // generic validation (§10.1.6.3 step 5) for what's asked (steps 1
     // and 11 go through OrdinaryDefineOwnProperty).
@@ -677,6 +658,31 @@ fn define_array_length(it: &mut Interp<'_, '_>, a: Value, desc: &PropDesc) -> Re
         elements::set_length_readonly(nogc, obj);
     }
     Ok(ok)
+}
+
+/// ArraySetLength steps 3-5 (§10.4.2.4) for array `a`: ToUint32 and
+/// ToNumber of `v` (each converting it, as the spec does), a
+/// `RangeError` unless they agree.
+fn array_length_value(it: &mut Interp<'_, '_>, a: Value, v: Value) -> Result<u32, Thrown> {
+    let (len, number) = match v.as_number() {
+        // A number converts without running script.
+        Some(x) => (number::to_uint32(x), x),
+        None => {
+            // `a` and `v` stay reachable while valueOf or toString run.
+            let mark = it.temps_mark();
+            let converted = keep(it, a).and_then(|()| keep(it, v)).and_then(|()| {
+                let len = number::to_uint32(primitives::to_number(it, v)?);
+                let number = primitives::to_number(it, v)?;
+                Ok((len, number))
+            });
+            it.pop_temps(mark);
+            converted?
+        }
+    };
+    if f64::from(len) != number {
+        return Err(it.throw_error(ErrorType::Range, "invalid array length"));
+    }
+    Ok(len)
 }
 
 /// \[\[OwnPropertyKeys\]\] (OrdinaryOwnPropertyKeys, §10.1.11.1): array
