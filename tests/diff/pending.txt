@@ -14,3 +14,4 @@ objects/has-instance.js  # script-defined `Symbol.hasInstance`: `rt_instance_of`
 arrays/pending-methods.js  # `copyWithin`, `flat`, `flatMap`, `toReversed`, `toSorted`, `toSpliced`, `with` (Phase 2 built-ins)
 arrays/pending-accessors.js  # accessor elements (an index with a getter or setter) can't be defined yet (Phase 2)
 destructuring/strings.js  # array patterns over strings need String.prototype[@@iterator] (Phase 2, iterators complete)
+classes/pending-arrows.js  # arrows in class field initializers ("`this` in an arrow in a class field initializer") and `super` inside arrows ("super outside class methods"); not on the roadmap yet
