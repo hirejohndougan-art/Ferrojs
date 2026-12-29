@@ -27,6 +27,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `number_convert` | StringToNumber, Number::toString and the array-index parsers in `ferrojs_bytecode::number` against separately written references: the spec's grammar and whitespace list, exact non-decimal values, Rust's shortest digits, and number/string agreement on array indices |
 
+| `array_callbacks` | `Array.prototype`'s callback methods (`every`, `filter`, the `find` family, `forEach`, `map`, `reduce`, `reduceRight`, `some`) on sparse arrays and array-likes with prototype elements, edge-of-range indices and ToLength-interesting lengths, with callbacks that add, delete and inherit elements, change `length` or throw: every call's arguments and the result must match a model that steps one index at a time, so the engine's hole-skipping shortcut can't skip or repeat an index |
+
 ## Running
 
 ```

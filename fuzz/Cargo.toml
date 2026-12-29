@@ -146,3 +146,10 @@ path = "fuzz_targets/number_convert.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "array_callbacks"
+path = "fuzz_targets/array_callbacks.rs"
+test = false
+doc = false
+bench = false
