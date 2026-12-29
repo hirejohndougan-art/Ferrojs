@@ -1078,11 +1078,10 @@ define_ops! {
         }
 
     /// Defines class element `func` under `key` on `obj`, not enumerable:
-    /// a method (`kind & 3` 0), getter (1) or setter (2); `kind & 3` 3 is
-    /// an enumerable data property (a field, or an object literal member
-    /// under a computed key); `kind & 4` names the function after the key
-    /// (a computed key); `kind & 8` makes a getter or setter enumerable
-    /// (an object literal's).
+    /// a method (`kind & 3` 0), getter (1) or setter (2); or an
+    /// enumerable data property (3, a field or an object literal value).
+    /// `kind & 4` names the function after the key (a computed key);
+    /// `kind & 8` makes a getter or setter enumerable (an object literal's).
     DefineMethod(define_method) { obj: Reg, key: Reg, func: Reg, kind: Imm }
         flags(may_throw, may_gc)
         handler(cx) {

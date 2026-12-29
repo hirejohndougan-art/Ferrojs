@@ -150,22 +150,67 @@ bench = false
 [[bin]]
 name = "array_sort"
 path = "fuzz_targets/array_sort.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "string_methods"
 path = "fuzz_targets/string_methods.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "math_builtins"
 path = "fuzz_targets/math_builtins.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "number_format"
 path = "fuzz_targets/number_format.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "gen_features"
 path = "fuzz_targets/gen_features.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "json_stringify"
 path = "fuzz_targets/json_stringify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "elements_attrs"
 path = "fuzz_targets/elements_attrs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "array_callbacks"
 path = "fuzz_targets/array_callbacks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "promise_order"
 path = "fuzz_targets/promise_order.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "control_unwind"
 path = "fuzz_targets/control_unwind.rs"
 test = false

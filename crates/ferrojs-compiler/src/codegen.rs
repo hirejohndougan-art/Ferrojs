@@ -3584,7 +3584,6 @@ impl Gen<'_> {
                 // defined on its own (the other half stays as it is).
                 let k = self.temp()?;
                 let getter = p.kind == PropertyKind::Get;
-                let mut fname = None;
                 if p.computed {
                     let key = p
                         .key
@@ -3593,18 +3592,11 @@ impl Gen<'_> {
                     self.expr_to(key, k)?;
                     // ComputedPropertyName: ToPropertyKey before the method.
                     self.asm.to_property_key(k, k);
-                } else {
-                    let name = self.literal_key(&p.key)?;
-                    let c = self.string_const(&name)?;
-                    self.asm.load_const(k, c);
-                    fname = Some(format!("{} {name}", if getter { "get" } else { "set" }));
-                }
-                let f = self.temp()?;
-                // A method: named "get k" / "set k", not a constructor.
-                self.property_value(&p.value, fname.as_deref(), true, f)?;
-                if p.computed {
-                    // Named "get [desc]" / "get key" at run time, once the
-                    // key is known (SetFunctionName, §10.2.9).
+                    // The name ("get [key]" / "set [key]") comes from the
+                    // key at run time: SetFunctionName in DefineMethod,
+                    // which also defines the half, enumerable.
+                    let f = self.temp()?;
+                    self.property_value(&p.value, None, true, f)?;
                     let half = if getter {
                         class::KIND_GETTER
                     } else {
@@ -3612,7 +3604,18 @@ impl Gen<'_> {
                     };
                     let kind = half | class::KIND_NAME_FROM_KEY | class::KIND_ENUMERABLE;
                     self.asm.define_method(dst, k, f, Imm(kind));
-                } else if getter {
+                    self.free(f);
+                    self.free(k);
+                    continue;
+                }
+                let name = self.literal_key(&p.key)?;
+                let c = self.string_const(&name)?;
+                self.asm.load_const(k, c);
+                let fname = Some(format!("{} {name}", if getter { "get" } else { "set" }));
+                let f = self.temp()?;
+                // A method: named "get k" / "set k", not a constructor.
+                self.property_value(&p.value, fname.as_deref(), true, f)?;
+                if getter {
                     self.asm.define_getter(dst, k, f);
                 } else {
                     self.asm.define_setter(dst, k, f);
@@ -3634,27 +3637,11 @@ impl Gen<'_> {
                 self.asm.to_property_key(k, k);
                 let v = self.temp()?;
                 self.property_value(&p.value, None, p.method, v)?;
-                // A method or an anonymous function, arrow or class is
-                // named after the key once it is known (SetFunctionName,
-                // §10.2.9): an enumerable data property like
-                // CreateDataPropertyOrThrow. The spec names a class before
-                // its static elements run, so naming it afterwards is only
-                // the same when it has none: a static `name` member must
-                // win, and a static initializer could read the name.
-                let named_later = match p.value.without_parentheses() {
-                    Expression::ClassExpression(c) => {
-                        c.id.is_none()
-                            && !c.body.body.iter().any(|e| match e {
-                                ClassElement::MethodDefinition(m) => m.r#static,
-                                ClassElement::PropertyDefinition(f) => f.r#static,
-                                ClassElement::AccessorProperty(a) => a.r#static,
-                                ClassElement::StaticBlock(_) => true,
-                                ClassElement::TSIndexSignature(_) => false,
-                            })
-                    }
-                    _ => class::is_anonymous_function(&p.value),
-                };
-                if p.method || named_later {
+                if p.method || computed_value_takes_key_name(&p.value) {
+                    // A method or an anonymous function under a computed
+                    // key is named after the key, known only at run time
+                    // (SetFunctionName, §10.2.9): DefineMethod names it,
+                    // then defines it like CreateDataPropertyOrThrow.
                     let kind = class::KIND_FIELD | class::KIND_NAME_FROM_KEY;
                     self.asm.define_method(dst, k, v, Imm(kind));
                 } else {
@@ -3715,6 +3702,33 @@ impl Gen<'_> {
             _ => self.expr_to(value, v),
         }
     }
+}
+
+/// Whether `value`, under a computed key in an object literal, is named
+/// after the key (NamedEvaluation): an anonymous function, arrow or
+/// class. The name is set at run time, after the value exists, but the
+/// spec names a class before its static elements run
+/// (ClassDefinitionEvaluation), and they can see or replace the name. So
+/// a class is named here only when its static elements are methods or
+/// accessors under literal keys other than `name`; any other class stays
+/// unnamed, as before.
+fn computed_value_takes_key_name(value: &Expression<'_>) -> bool {
+    if !class::is_anonymous_function(value) {
+        return false;
+    }
+    let Expression::ClassExpression(c) = value.without_parentheses() else {
+        return true;
+    };
+    c.body.body.iter().all(|e| match e {
+        ClassElement::MethodDefinition(m) if m.r#static => match &m.key {
+            PropertyKey::StaticIdentifier(id) => id.name != "name",
+            PropertyKey::StringLiteral(s) => s.value != "name",
+            PropertyKey::NumericLiteral(_) | PropertyKey::PrivateIdentifier(_) => true,
+            _ => false,
+        },
+        ClassElement::StaticBlock(_) => false,
+        e => !e.r#static(),
+    })
 }
 
 /// Whether an argument list has a spread element.

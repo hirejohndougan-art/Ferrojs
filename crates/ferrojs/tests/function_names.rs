@@ -111,3 +111,79 @@ fn parameter_defaults_name_anonymous_functions() {
         "q",
     );
 }
+
+/// Object literal members under a computed key are named after the key at
+/// run time (SetFunctionName, ECMA-262 §10.2.9): methods, generator
+/// methods, getters and setters (with "get "/"set "), and anonymous
+/// functions, arrows and classes. Named functions keep their own name.
+#[test]
+fn computed_object_literal_keys_name_functions() {
+    check("var out = ({ ['a' + 'b']() {} }).ab.name;", "ab");
+    check("var out = ({ *['g' + 1]() {} }).g1.name;", "g1");
+    check("var out = ({ async ['x']() {} }).x.name;", "x");
+    check("var out = ({ [2]: function () {} })[2].name;", "2");
+    check("var out = ({ ['k']: () => 0 }).k.name;", "k");
+    check("var out = ({ ['k']: (function () {}) }).k.name;", "k");
+    check("var out = ({ ['c']: class {} }).c.name;", "c");
+    check("var out = ({ ['f']: function own() {} }).f.name;", "own");
+    check("var out = ({ ['f']: class Own {} }).f.name;", "Own");
+    // Symbols: "[description]", or "" without one.
+    check(
+        "var s = Symbol('d'); var out = ({ [s]() {} })[s].name;",
+        "[d]",
+    );
+    check(
+        "var s = Symbol(); var out = JSON.stringify(({ [s]: () => 0 })[s].name);",
+        "\"\"",
+    );
+    // Accessors: prefixed, and enumerable like any object literal member.
+    check(
+        "var d = Object.getOwnPropertyDescriptor({ get ['p']() { return 1; }, set ['p'](v) {} }, 'p');
+         var out = [d.get.name, d.set.name, d.enumerable, d.configurable].join();",
+        "get p,set p,true,true",
+    );
+    check(
+        "var s = Symbol('t'); var d = Object.getOwnPropertyDescriptor({ get [s]() {} }, s);
+         var out = d.get.name;",
+        "get [t]",
+    );
+    // The key is converted once; non-function values are left alone.
+    check(
+        "var n = 0; var k = { toString() { n++; return 'm'; } };
+         var o = { [k]() {} }; var out = o.m.name + n;",
+        "m1",
+    );
+    check(
+        "var f = function () {}; var o = { ['z']: f }; var out = JSON.stringify(o.z.name);",
+        "\"f\"",
+    );
+    // Order and attributes of the data properties are unchanged.
+    check(
+        "var o = { a: 1, ['b']() {}, ['c']: () => 0, d: 2 };
+         var dc = Object.getOwnPropertyDescriptor(o, 'c');
+         var out = Object.keys(o).join('') + [dc.writable, dc.enumerable, dc.configurable].join();",
+        "abcdtrue,true,true",
+    );
+    // A class with a static `name` member keeps it (the member replaces
+    // the name the class gets, ClassDefinitionEvaluation).
+    check(
+        "var out = typeof ({ ['k']: class { static name() {} } }).k.name;",
+        "function",
+    );
+    // Static fields and blocks run before the spec names the class, so
+    // a class with them is not renamed afterwards (it stays unnamed).
+    check(
+        "var o = { ['k']: class { static { Object.defineProperty(this, 'name', { value: 'own' }); } } };
+         var out = o.k.name;",
+        "own",
+    );
+    check(
+        "var o = { ['k']: class { static { delete this.name; } } };
+         var out = Object.getOwnPropertyNames(o.k).join();",
+        "length,prototype",
+    );
+    check(
+        "var out = ({ ['k']: class { static m() {} static get g() { return 1; } } }).k.name;",
+        "k",
+    );
+}

@@ -260,7 +260,7 @@ pub(super) const KIND_GETTER: i32 = 1;
 pub(super) const KIND_SETTER: i32 = 2;
 pub(super) const KIND_FIELD: i32 = 3;
 pub(super) const KIND_NAME_FROM_KEY: i32 = 4;
-/// An enumerable getter or setter half (an object literal's).
+/// An enumerable getter or setter (an object literal's, not a class's).
 pub(super) const KIND_ENUMERABLE: i32 = 8;
 
 impl Gen<'_> {
