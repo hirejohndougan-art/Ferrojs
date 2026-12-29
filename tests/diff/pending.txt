@@ -18,3 +18,4 @@ classes/pending-arrows.js  # arrows in class field initializers ("`this` in an a
 strings/pending-raw-iterator.js  # `String.raw` and String iterators (String.prototype[@@iterator]) are not built: both are on the unfinished lists (Phase 2)
 construct/pending-arrows.js  # `new.target` and super() inside arrows ("`new.target` in arrows", "super calls"); not on the roadmap yet
 symbols/has-instance.js  # a script-defined `Symbol.hasInstance` (InstanceofOperator step 2) and `Function.prototype[@@hasInstance]`; no roadmap task yet
+arguments/pending-accessor.js  # accessor elements (D-071): `defineProperty` with get/set on an index fails
