@@ -457,8 +457,8 @@ impl<'a> NoGc<'a> {
     /// starting at field `from` to those starting at field `to` (memmove:
     /// the ranges may overlap), as if each had been stored with
     /// [`NoGc::write_value_bits`] in an order that never overwrites a slot
-    /// before it is read. `referent` gives the cell offset an encoding
-    /// refers to (0 for none); it is called once per moved slot when the
+    /// before it is read. `referent` gives the live cell an encoding
+    /// refers to, as its offset (0 for none); it is called once per moved slot when the
     /// write barrier is active ([`NoGc::BARRIER_ACTIVE`]), never otherwise.
     /// Like `write_value_bits`, the barrier sees only the values stored,
     /// which suits an insertion or generational barrier. A
@@ -491,7 +491,7 @@ impl<'a> NoGc<'a> {
         self.cx.heap.copy_within(src, dst, len)
     }
 
-    /// Whether [`NoGc::write_barrier`] does anything. Bulk stores such as
+    /// Whether the write barrier (`NoGc::write_barrier`) does anything. Bulk stores such as
     /// [`NoGc::move_value_bits`] skip computing barrier arguments while it
     /// is `false`. The barrier returns at once while it is `false`, so a
     /// barrier body filled in without setting it never runs anywhere, and

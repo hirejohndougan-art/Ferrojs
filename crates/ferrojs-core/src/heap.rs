@@ -363,7 +363,9 @@ impl Heap {
     }
 
     /// Copies `len` bytes from `src` to `dst`, both ranges inside live
-    /// cells; they may overlap (memmove).
+    /// cells; they may overlap (memmove). Each range is checked on its
+    /// own, so this doesn't require one cell: callers that need that
+    /// check it ([`crate::gc::NoGc::move_value_bits`] does).
     pub fn copy_within(&self, src: u32, dst: u32, len: u32) {
         if len == 0 {
             return;
