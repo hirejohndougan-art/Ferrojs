@@ -3090,3 +3090,32 @@ planning document and gets logged here as each is implemented.
   forbid rewriting branches; merge commits keep each branch's history);
   merging the lane branches one by one instead of `hold/combined` (it
   already resolved where they meet, with two independent reviews).
+
+## D-136 Built-in library benchmarks, with checked results
+
+- **Status:** Accepted (autopilot, 2026-12-24; held on `hold/side-builtins-bench`, not merged: merge hold)
+- **Context:** Phase 1 added `JSON`, `Array.prototype.sort`, the
+  `String.prototype` methods, `Object.keys`/`values`/`entries`/`assign`,
+  `Math` and number formatting, but only `push`, `pop`, `join` and the
+  callback methods had a benchmark (`scaling`). A slowdown in a built-in's
+  own loop, or a `JSON` path that is quadratic in its input, passed the
+  gate unseen.
+- **Decision:** a new `builtins` benchmark group (`benches/builtins.rs`)
+  with ten workloads, built like D-132: sources, sizes and expected
+  results live in `ferrojs_bench::builtins`, and a unit test checks each
+  result against the number Node.js returns, so a workload that throws
+  or reaches an unfinished built-in fails `cargo test` instead of being
+  timed. `json_stringify_n/_2n` and `json_parse_n/_2n` are scaling pairs
+  (D-066). The group is not part of `tools/dispatch-flat.sh`.
+- **Rejected:** pairing the sorts (N log N reads about 2.2x at these
+  sizes, which is `MAX_RATIO` itself, so the check would be noise);
+  `String.prototype.replace` (unfinished until RegExp, Phase 2); adding
+  the workloads to `benches/scaling.rs` or `benches/interp.rs` (same
+  reasons as D-132).
+- **Seen while measuring (not changed here):** every global name read
+  (`Math`, `JSON`, `Object`) goes through `rt_load_name`, which copies the
+  name's code units into a fresh `Vec` (`string::units`) and hashes them
+  for the script-lexical lookup: about 2,600 instructions per read, half
+  the cost of `math`. Keying that lookup by the name's atom needs the
+  atoms of lexical bindings kept alive; a later task can take it, with
+  these benchmarks to show the gain.
