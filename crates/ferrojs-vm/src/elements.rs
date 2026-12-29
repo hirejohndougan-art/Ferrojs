@@ -421,33 +421,49 @@ pub fn set(
     let obj = o.get(nogc);
     // Fast path: an existing element of a dense store (always plain).
     let mut frozen = false;
+    // Whether the fast path has already seen that `index` is not an own
+    // element (a hole or past the end of a plain dense store), so the
+    // lookup below would find nothing.
+    let mut absent = false;
     if let Some(e) = store(nogc, obj) {
         let h = nogc.read_u64(e, 0);
         frozen = h & (SPARSE | DENSE_FROZEN) == DENSE_FROZEN;
-        if h & (SPARSE | DENSE_FROZEN) == 0 && index < cap_of(nogc, e) {
-            let at = DATA + 8 * index;
-            if nogc.read_u64(e, at) != hole() {
-                let (bits, referent) = value.resolve(nogc);
-                nogc.write_value_bits(e, at, bits, referent);
-                return Ok(true);
-            }
-            // Appending at an array's end with room in the store: nothing
-            // on the chain can refuse it before a non-writable element
-            // exists (the checks below, in their cheapest form).
-            if index == nogc.read_u32(e, LENGTH)
-                && is_array(nogc, obj)
-                && nogc.read_u64(e, 0) & LENGTH_READONLY == 0
-                && !NON_WRITABLE_MADE.load(Ordering::Relaxed)
-                && object::is_extensible(nogc, obj)
-            {
-                let (bits, referent) = value.resolve(nogc);
-                nogc.write_value_bits(e, at, bits, referent);
-                nogc.write_u32(e, LENGTH, index + 1);
-                return Ok(true);
+        if h & (SPARSE | DENSE_FROZEN) == 0 {
+            absent = true;
+            let cap = (h >> 32) as u32;
+            if index < cap {
+                let at = DATA + 8 * index;
+                if nogc.read_u64(e, at) != hole() {
+                    let (bits, referent) = value.resolve(nogc);
+                    nogc.write_value_bits(e, at, bits, referent);
+                    return Ok(true);
+                }
+                // A new element with room in the store (D-139): nothing on
+                // the chain can refuse it before a non-writable element
+                // exists, so only the object's own checks apply (those of
+                // the slow path below, in their cheapest form): it is
+                // extensible and, at or past an array's end, the length
+                // is writable.
+                if !NON_WRITABLE_MADE.load(Ordering::Relaxed) && object::is_extensible(nogc, obj) {
+                    let grows = is_array(nogc, obj) && index >= nogc.read_u32(e, LENGTH);
+                    if !grows || h & LENGTH_READONLY == 0 {
+                        let (bits, referent) = value.resolve(nogc);
+                        nogc.write_value_bits(e, at, bits, referent);
+                        if grows {
+                            nogc.write_u32(e, LENGTH, index + 1);
+                        }
+                        return Ok(true);
+                    }
+                }
             }
         }
     }
-    match get_own_property(nogc, obj, index) {
+    let own = if absent {
+        None
+    } else {
+        get_own_property(nogc, obj, index)
+    };
+    match own {
         Some((_, attrs)) if !attrs.contains(Attrs::WRITABLE) => return Ok(false),
         Some(_) => {}
         None => {
