@@ -55,6 +55,9 @@ pub fn accessor_dst(insn: &crate::Instruction) -> Option<Reg> {
         I::GetNamed(o) => Some(o.dst),
         I::GetKeyed(o) => Some(o.dst),
         I::GetSuper(o) => Some(o.dst),
+        // A global name that is an accessor of the global object.
+        I::LoadName(o) => Some(o.dst),
+        I::StoreName(_) | I::StoreNameStrict(_) => None,
         I::SetNamed(_)
         | I::SetNamedStrict(_)
         | I::SetKeyed(_)
@@ -426,12 +429,14 @@ pub trait OpCtx {
     fn rt_instance_of(&mut self, a: Value, b: Value) -> Completion;
     /// Reads the global name `name` (a string constant): a global lexical
     /// binding, else a property of the global object; `ReferenceError` if
-    /// neither exists or the binding is in its TDZ.
-    fn rt_load_name(&mut self, name: Value) -> Completion;
+    /// neither exists or the binding is in its TDZ. A getter of the
+    /// global object is left pending ([`Detour::Call`], D-059).
+    fn rt_load_name(&mut self, name: Value) -> Access;
     /// Assigns the global name `name`. An undeclared name becomes a
     /// global property in sloppy code and is a `ReferenceError` in strict
     /// code; a TDZ binding is a `ReferenceError`; a `const` a `TypeError`.
-    fn rt_store_name(&mut self, name: Value, v: Value, strict: bool) -> Result<(), Thrown>;
+    /// A setter of the global object is left pending ([`Detour::Call`]).
+    fn rt_store_name(&mut self, name: Value, v: Value, strict: bool) -> Result<(), Detour>;
     /// Declares a global (GlobalDeclarationInstantiation for one name):
     /// `SyntaxError` on a clash between lexical and other declarations.
     fn rt_declare_global(&mut self, name: Value, kind: GlobalKind) -> Result<(), Thrown>;

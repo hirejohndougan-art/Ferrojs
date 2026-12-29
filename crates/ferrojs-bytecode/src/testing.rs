@@ -486,34 +486,34 @@ impl OpCtx for ToyCtx {
         // Toy functions have no `prototype`: refuse cleanly.
         self.fail()
     }
-    fn rt_load_name(&mut self, name: Value) -> Completion {
+    fn rt_load_name(&mut self, name: Value) -> crate::Access {
         let n = self.name_of(name)?;
         if let Some(&(v, _)) = self.global_lexical.get(&n) {
             if v.is_uninitialized() {
-                return Err(self.error(ErrorKind::UninitializedBinding));
+                return Err(self.error(ErrorKind::UninitializedBinding).into());
             }
             return Ok(v);
         }
         match self.global_object.get(&n) {
             Some(&(v, _)) => Ok(v),
-            None => Err(self.error(ErrorKind::UnresolvableReference)),
+            None => Err(self.error(ErrorKind::UnresolvableReference).into()),
         }
     }
-    fn rt_store_name(&mut self, name: Value, v: Value, strict: bool) -> Result<(), Thrown> {
+    fn rt_store_name(&mut self, name: Value, v: Value, strict: bool) -> Result<(), crate::Detour> {
         let n = self.name_of(name)?;
         if let Some(&(old, constant)) = self.global_lexical.get(&n) {
             if old.is_uninitialized() {
-                return Err(self.error(ErrorKind::UninitializedBinding));
+                return Err(self.error(ErrorKind::UninitializedBinding).into());
             }
             if constant {
-                return Err(self.error(ErrorKind::ConstAssignment));
+                return Err(self.error(ErrorKind::ConstAssignment).into());
             }
             self.global_lexical.insert(n, (v, false));
             return Ok(());
         }
         match self.global_object.get_mut(&n) {
             Some(slot) => slot.0 = v,
-            None if strict => return Err(self.error(ErrorKind::UnresolvableReference)),
+            None if strict => return Err(self.error(ErrorKind::UnresolvableReference).into()),
             None => {
                 self.global_object.insert(n, (v, true));
             }

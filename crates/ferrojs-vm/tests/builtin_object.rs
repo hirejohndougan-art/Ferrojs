@@ -193,8 +193,6 @@ fn unfinished_builtins_fail_cleanly() {
         "var result = typeof Object.create(Object).fromEntries;",
         "var result = 'raw' in Object.create(String);",
         "var src = {}; Object.defineProperty(src, '__proto__', { value: {}, enumerable: true }); var result = Object.assign({}, src);",
-        "var result = typeof toString;",
-        "var result = toString();",
         "var g = (function () { return this; })(); var result = Object.getOwnPropertyNames(g);",
     ] {
         let f = compile_script_source(src).unwrap();
@@ -221,6 +219,16 @@ fn unfinished_builtins_fail_cleanly() {
     assert!(matches!(vm.run_script(&f).unwrap(), Outcome::Returned(_)));
     let v = vm.global("result").unwrap();
     assert_eq!(show(&vm, v), "s:6f,77,6e");
+    // Global names on the global object's prototype chain resolve (side
+    // task global-corpus): `toString` is Object.prototype's, called with
+    // `this` undefined, run in the same realm (Node.js: "function", "[object Undefined]").
+    let f = compile_script_source(
+        "var result = typeof toString + (toString() === '[object Undefined]');",
+    )
+    .unwrap();
+    assert!(matches!(vm.run_script(&f).unwrap(), Outcome::Returned(_)));
+    let v = vm.global("result").unwrap();
+    assert_eq!(show(&vm, v), "s:66,75,6e,63,74,69,6f,6e,74,72,75,65");
 }
 
 /// Lookups that failed cleanly until task 1.13f added the members.

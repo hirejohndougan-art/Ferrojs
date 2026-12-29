@@ -1871,28 +1871,35 @@ impl Interp<'_, '_> {
         Value::object(HeapRef(self.globals.object.get(self.s.nogc()).offset()))
     }
 
-    /// Whether global name `units` (atom `key`), found on no binding or
-    /// own property of the global object, would resolve once the
-    /// built-ins are complete or through the global object's prototype
-    /// chain, which identifier lookup doesn't walk yet: a clean failure
-    /// rather than a `ReferenceError` or `undefined` (1.13a).
-    fn global_unfinished(&self, key: u32, units: &[u16]) -> bool {
-        let nogc = self.s.nogc();
-        let global = self.globals.object.get(nogc);
-        if let Some(k) = nogc.handle::<JsString>(key) {
-            let mut cur = object::prototype(nogc, global);
-            while let Some(p) = cur {
-                if object::get_own(nogc, p, k).is_some() {
-                    return true;
+    /// The property global name `key` (an atom offset), found on no
+    /// lexical binding, resolves to: the first one on the global object
+    /// or its prototype chain (HasBinding of the global object record is
+    /// HasProperty, ECMA-262 §9.1.1.2.1; GetBindingValue and
+    /// SetMutableBinding then reach the same property through Get and
+    /// Set), or `None` if the name is unresolvable. One found on
+    /// Object.prototype or beyond fails cleanly where the built-ins will
+    /// have a different one, as in [`builtins::props::get`]; a name found
+    /// nowhere is unresolvable even if a built-in still to come would
+    /// have it (as before: a missing global stays a `ReferenceError`).
+    fn global_lookup(&mut self, key: u32) -> Result<Option<PropertyValue>, Thrown> {
+        let g = self.global_value();
+        let k = builtins::props::PropKey::Name(key);
+        let op = Value::object(HeapRef(
+            self.intrinsics.object_prototype.get(self.s.nogc()).offset(),
+        ));
+        let mut cur = g;
+        let mut past_op = false;
+        while !cur.is_null() {
+            past_op |= cur == op;
+            if let Some((p, _)) = builtins::props::get_own_property(self, cur, k) {
+                if past_op && builtins::props::unfinished(self, g, k) {
+                    return self.fail();
                 }
-                cur = object::prototype(nogc, p);
+                return Ok(Some(p));
             }
+            cur = builtins::props::prototype_value(self, cur);
         }
-        // The standard globals still to come are left alone here: a
-        // missing one stays a `ReferenceError` (or `undefined` for
-        // `typeof`), as before.
-        let _ = units;
-        false
+        Ok(None)
     }
 
     /// The global object's own property `key` (an atom offset).
@@ -1910,7 +1917,8 @@ impl Interp<'_, '_> {
     /// [`Interp::global_put`]; for an assignment (`attrs` `None`),
     /// `strict` says what a refusal does: a `TypeError` in strict code,
     /// nothing in sloppy code (`undefined = 1`, task 1.13d). `None` keeps
-    /// the old clean failure.
+    /// the old clean failure. A setter is a clean failure here (see
+    /// [`Interp::global_put_or_setter`]).
     fn global_put_strict(
         &mut self,
         key: u32,
@@ -1918,6 +1926,22 @@ impl Interp<'_, '_> {
         attrs: Option<Attrs>,
         strict: Option<bool>,
     ) -> Result<(), Thrown> {
+        match self.global_put_or_setter(key, v, attrs, strict)? {
+            None => Ok(()),
+            Some(_) => self.fail(),
+        }
+    }
+
+    /// [`Interp::global_put_strict`], except that for an assignment
+    /// (`strict` given) a setter (own or inherited) is handed back for
+    /// the caller to call, with the global object as `this`.
+    fn global_put_or_setter(
+        &mut self,
+        key: u32,
+        v: Value,
+        attrs: Option<Attrs>,
+        strict: Option<bool>,
+    ) -> Result<Option<Value>, Thrown> {
         let object = &self.globals.object;
         let done = self.s.scope(|n| {
             let nogc = n.nogc();
@@ -1927,19 +1951,20 @@ impl Interp<'_, '_> {
                 return Ok(None);
             };
             match attrs {
-                // A setter is refused until the global object can call
-                // one (none is made there yet).
-                None => object::set(n, o, k, v).map(|r| match r {
-                    SetResult::Done(ok) => Some(ok),
-                    SetResult::Setter(_) => None,
-                }),
-                Some(a) => object::define(n, o, k, v, a).map(Some),
+                None => object::set(n, o, k, v).map(Some),
+                Some(a) => object::define(n, o, k, v, a).map(|ok| Some(SetResult::Done(ok))),
             }
         });
+        let done = match done {
+            Ok(Some(SetResult::Setter(f))) if strict.is_some() => return Ok(Some(f)),
+            Ok(Some(SetResult::Done(ok))) => Ok(Some(ok)),
+            Ok(_) => Ok(None),
+            Err(e) => Err(e),
+        };
         match (done, strict) {
-            (Ok(Some(true)), _) => Ok(()),
+            (Ok(Some(true)), _) => Ok(None),
             // A non-writable global (NaN, Infinity, undefined since 1.13d).
-            (Ok(Some(false)), Some(false)) => Ok(()),
+            (Ok(Some(false)), Some(false)) => Ok(None),
             (Ok(Some(false)), Some(true)) => Err(self.error(ErrorKind::PropertyRefused)),
             // Refused, a setter, or a value no property can hold.
             (Ok(_), _) => self.fail(),
@@ -2979,47 +3004,110 @@ impl OpCtx for Interp<'_, '_> {
         }
         Ok(Value::from_bool(false))
     }
-    fn rt_load_name(&mut self, name: Value) -> Completion {
+    fn rt_load_name(&mut self, name: Value) -> Access {
         let (key, units) = self.name_key(name)?;
         if let Some(b) = self.lexical(&units) {
             let v = self.lexical_value(b);
             if v.is_uninitialized() {
-                return Err(self.error(ErrorKind::UninitializedBinding));
+                return Err(self.error(ErrorKind::UninitializedBinding).into());
             }
             return Ok(v);
         }
-        match self.global_own(key) {
-            Some((PropertyValue::Data(v), _)) => Ok(v),
-            // Calling getters comes with task 1.8e.
-            Some((PropertyValue::Accessor { .. }, _)) => self.fail(),
-            None if self.global_unfinished(key, &units) => self.fail(),
-            None => Err(self.error(ErrorKind::UnresolvableReference)),
+        if let Some((PropertyValue::Data(v), _)) = self.global_own(key) {
+            return Ok(v);
+        }
+        // GetBindingValue of the global object record (§9.1.1.2.6):
+        // Get(globalObject, N) on an accessor or an inherited property.
+        match self.global_lookup(key)? {
+            None => Err(self.error(ErrorKind::UnresolvableReference).into()),
+            Some(PropertyValue::Data(v)) => Ok(v),
+            Some(PropertyValue::Accessor { get, .. }) => {
+                if get.is_undefined() {
+                    return Ok(Value::UNDEFINED);
+                }
+                // The getter runs as a call from this instruction, with
+                // the global object as `this` (D-059).
+                self.pending = Some(PendingCall {
+                    callee: get,
+                    this: self.global_value(),
+                    arg: None,
+                });
+                Err(Detour::Call)
+            }
         }
     }
-    fn rt_store_name(&mut self, name: Value, v: Value, strict: bool) -> Result<(), Thrown> {
+
+    fn rt_store_name(&mut self, name: Value, v: Value, strict: bool) -> Result<(), Detour> {
         let (key, units) = self.name_key(name)?;
         if let Some(b) = self.lexical(&units) {
             if self.lexical_value(b).is_uninitialized() {
-                return Err(self.error(ErrorKind::UninitializedBinding));
+                return Err(self.error(ErrorKind::UninitializedBinding).into());
             }
             if b.constant {
-                return Err(self.error(ErrorKind::ConstAssignment));
+                return Err(self.error(ErrorKind::ConstAssignment).into());
             }
             if v.is_uninitialized() {
-                return self.fail();
+                return Ok(self.fail()?);
             }
             self.lexical_set(b.slot, v);
             return Ok(());
         }
-        if strict && self.global_own(key).is_none() {
-            if self.global_unfinished(key, &units) {
-                return self.fail();
-            }
-            return Err(self.error(ErrorKind::UnresolvableReference));
+        // Sloppy code: Set(globalObject, N, V, false) right away, one
+        // lookup on the common path. OrdinarySet creates a writable,
+        // enumerable, configurable property for an unresolvable name (an
+        // implicit global, §6.2.5.6 step 3b), ignores a refusal and
+        // hands back a setter (own or inherited), which runs as a call
+        // from this instruction with the global object as `this`
+        // (D-059); the assignment succeeds whatever it returns.
+        if !strict {
+            return match self.global_put_or_setter(key, v, None, Some(false))? {
+                None => Ok(()),
+                Some(set) => {
+                    self.pending = Some(PendingCall {
+                        callee: set,
+                        this: self.global_value(),
+                        arg: Some(v),
+                    });
+                    Err(Detour::Call)
+                }
+            };
         }
-        // Sloppy code creates a configurable property (an implicit
-        // global).
-        self.global_put_strict(key, v, None, Some(strict))
+        // Strict code. The common case: an own data property.
+        if let Some((PropertyValue::Data(_), _)) = self.global_own(key) {
+            return Ok(self.global_put_strict(key, v, None, Some(strict))?);
+        }
+        // SetMutableBinding of the global object record (§9.1.1.2.5) or
+        // PutValue of an unresolvable reference (§6.2.5.6 step 3).
+        match self.global_lookup(key)? {
+            // Strict code may not create a global.
+            None if strict => Err(self.error(ErrorKind::UnresolvableReference).into()),
+            // Set(globalObject, N, V, S) with an accessor (own or
+            // inherited) deciding: the setter runs as a call from this
+            // instruction with the global object as `this` (D-059); the
+            // assignment succeeds whatever it returns. Without a setter
+            // it is refused: a TypeError in strict code.
+            Some(PropertyValue::Accessor { set, .. }) => {
+                if set.is_undefined() {
+                    if strict {
+                        return Err(self.error(ErrorKind::PropertyRefused).into());
+                    }
+                    return Ok(());
+                }
+                if v.is_uninitialized() {
+                    return Ok(self.fail()?);
+                }
+                self.pending = Some(PendingCall {
+                    callee: set,
+                    this: self.global_value(),
+                    arg: Some(v),
+                });
+                Err(Detour::Call)
+            }
+            // An inherited data property (a read-only one refuses) or, in
+            // sloppy code, none: OrdinarySet creates a writable,
+            // enumerable, configurable own property (an implicit global).
+            _ => Ok(self.global_put_strict(key, v, None, Some(strict))?),
+        }
     }
     fn rt_declare_global(&mut self, name: Value, kind: GlobalKind) -> Result<(), Thrown> {
         let (key, units) = self.name_key(name)?;
@@ -3208,10 +3296,23 @@ impl OpCtx for Interp<'_, '_> {
                 v
             }
             None => match self.global_own(key) {
-                None if self.global_unfinished(key, &units) => return self.fail(),
-                None => Value::UNDEFINED,
                 Some((PropertyValue::Data(v), _)) => v,
-                Some((PropertyValue::Accessor { .. }, _)) => return self.fail(),
+                // typeof of an unresolvable reference is "undefined"
+                // (§13.5.3.1 step 2a); anything else is read through
+                // Get(globalObject, N). The getter is called from here
+                // (`typeof` has to see its result), bounded like a
+                // built-in calling back (`MAX_NATIVE_DEPTH`).
+                _ => match self.global_lookup(key)? {
+                    None => Value::UNDEFINED,
+                    Some(PropertyValue::Data(v)) => v,
+                    Some(PropertyValue::Accessor { get, .. }) if get.is_undefined() => {
+                        Value::UNDEFINED
+                    }
+                    Some(PropertyValue::Accessor { get, .. }) => {
+                        let g = self.global_value();
+                        self.call_value(get, g, &[])?
+                    }
+                },
             },
         };
         Ok(self.rt_typeof(v))

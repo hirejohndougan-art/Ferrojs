@@ -756,8 +756,13 @@ define_ops! {
         flags(may_throw, may_gc)
         handler(cx) {
             let n = cx.constant(name);
-            let c = cx.rt_load_name(n);
-            cx.complete(dst, c)
+            match cx.rt_load_name(n) {
+                Ok(v) => {
+                    cx.set(dst, v);
+                    Flow::Next
+                }
+                Err(d) => d.flow(),
+            }
         }
 
     /// The global name `constants[name]` ` = src` (sloppy code).
@@ -767,7 +772,7 @@ define_ops! {
             let (n, v) = (cx.constant(name), cx.reg(src));
             match cx.rt_store_name(n, v, false) {
                 Ok(()) => Flow::Next,
-                Err(Thrown) => Flow::Throw,
+                Err(d) => d.flow(),
             }
         }
 
@@ -778,7 +783,7 @@ define_ops! {
             let (n, v) = (cx.constant(name), cx.reg(src));
             match cx.rt_store_name(n, v, true) {
                 Ok(()) => Flow::Next,
-                Err(Thrown) => Flow::Throw,
+                Err(d) => d.flow(),
             }
         }
 
