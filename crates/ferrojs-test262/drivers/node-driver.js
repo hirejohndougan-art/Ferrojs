@@ -12,7 +12,6 @@
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
-const readline = require('node:readline');
 
 let current = null; // the job in progress, so stray errors land on it
 
@@ -215,8 +214,16 @@ async function pump() {
   busy = false;
 }
 
-readline.createInterface({ input: process.stdin }).on('line', (line) => {
-  if (!line.trim()) return;
-  queue.push(JSON.parse(line));
+// Split on LF only. `node:readline` also ends a line at a raw U+2028 or
+// U+2029 since Node.js 24, and those can stand unescaped inside a JSON
+// string, so a source holding one was cut in half and never answered.
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  const lines = (input + chunk).split('\n');
+  input = lines.pop();
+  for (const line of lines) {
+    if (line.trim()) queue.push(JSON.parse(line));
+  }
   pump();
 });

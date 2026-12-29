@@ -3195,3 +3195,28 @@ planning document and gets logged here as each is implemented.
   review, and isn't needed for these two); caching the last element store
   in the interpreter (state that every store replacement would have to
   invalidate).
+
+## D-140 Merging 46 held side branches into main
+- **Status:** Accepted (chat session, 2026-12-29; John said "Merge").
+- **Choice:** the 46 `hold/side-*` branches HELD by 2026-12-29 15:50 UTC,
+  joined on `hold/side-merge` and gated together. Where they overlapped:
+  - ArraySetLength (steps 3-5): three branches fixed it.
+    descriptor-corpus's version is kept, because it keeps the array and
+    the new length as temporaries while `valueOf` runs;
+    array-corpus's did not root them. All three branches' tests stay.
+  - Names of functions under computed keys: generator-corpus's version
+    (two reviews; also names classes whose static members can't see the
+    name) over symbol-corpus's, with conversions-corpus's ToPropertyKey
+    before the value.
+  - `functions/hoisting.js` came from two branches: bindings-corpus's is
+    now `functions/hoisting-scopes.js`.
+  - `node-driver.js` splits its input on LF only. Since Node.js 24
+    `readline` also ends a line at a raw U+2028 or U+2029, which cut the
+    `lexical/` corpus jobs in half and hung them in CI.
+- **Benchmarks:** main's baseline is kept as it was. This session's
+  toolchain (rustc 1.97) can't write comparable counts, so the next run
+  with the baseline's toolchain adds the new benchmarks. Measured against
+  `main` on one toolchain, nothing is more than 2% slower. `properties`
+  -39%, `accessors` -36%, `object_keys` -25%, `index_grow` -20%.
+- **Rejected:** dropping the two `lexical/` files that hung (the tool was
+  wrong, not the tests).

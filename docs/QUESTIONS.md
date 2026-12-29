@@ -5,12 +5,12 @@ roadmap. Written 2026-11-30 from a chat session that made no code
 changes. Remove an item once it is answered or moved into
 `docs/ROADMAP.md`.
 
-## State (updated 2026-12-22, December monthly review)
+## State (updated 2026-12-29)
 
-- Last merged task: 1.10b (2026-11-25); main fixed 2026-12-22. Next:
-  1.10c (error objects and a minimal `String()`), then 1.10d.
-- Runs were paused 2026-11-26 to 2026-12-21. The weekly report
-  (2026-W51) and the December monthly review are done.
+- Phase 1 is done (50 of 50; merged 2026-12-24, D-135). 46 side branches
+  merged 2026-12-29 (D-140). Next: break Phase 2 into tasks.
+- The Phase 1 speed goal (within 2x of QuickJS) is not confirmed: the last
+  measurement, before the Phase 1 merge, was about 8x slower (D-116).
 - Design changes that need John (D-062) are listed here under
   Questions when a run proposes one. None yet.
 

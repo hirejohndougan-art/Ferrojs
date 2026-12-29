@@ -783,3 +783,18 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Test262: 36333 (+24020)
 - Next: trace the 4-7.5% slowdowns D-131 lists; tasks for `for-of`,
   string iterators and spread in `super(...)` (see COMBINED.md)
+
+## 2026-12-29 17:42 UTC — merge: 46 held side branches into main
+- Result: merged (John: "Merge", 2026-12-29)
+- Changed: differential corpora, fuzz targets (26 now), benchmarks, six
+  speed fixes and the bug fixes the corpora found, through
+  `hold/side-merge`. The Node driver no longer hangs on raw U+2028/U+2029
+  under Node.js 24. `hold/side-numeric-corpus` was HELD after the join
+  started and is left for later.
+- Gate: every local step passes (Miri skipped here, `ferrojs-core`
+  unchanged; it passes in CI). No separate reviewer: nothing here touches
+  `ferrojs-core`, `unsafe` or a `(risky)` task (AUTOPILOT step 10).
+- Decisions: D-140 (and D-136 to D-139 from the branches)
+- Test262: 36473 (+140)
+- Next: break Phase 2 into tasks. A held branch's CI result has to be
+  checked too: `hold/side-lexical-corpus` was HELD while its CI failed.
