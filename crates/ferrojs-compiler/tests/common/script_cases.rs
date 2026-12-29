@@ -56,6 +56,16 @@ const SCRIPT_CASES: &[&[&str]] = &[
     &["let r = 1; { let r = 2; } var result = r; r = 3; result = result * 10 + r;"],
     &["var a1 = 1, a2 = 2, a3 = 3, a4 = 4, a5 = 5, a6 = 6, a7 = 7, a8 = 8, a9 = 9; var result = a1 + a9;"],
     &["let b1 = 1, b2 = 2, b3 = 3, b4 = 4, b5 = 5, b6 = 6, b7 = 7, b8 = 8, b9 = 9, b10 = 10, b11 = 11, b12 = 12, b13 = 13, b14 = 14, b15 = 15, b16 = 16, b17 = 17;", "var result = b1 + b9 + b17;"],
+    // Strict code: a function declared in a block or a case block is a
+    // binding of that block, created when the block is entered.
+    &["'use strict'; var result; { result = g(); function g() { return 4; } }"],
+    &["'use strict'; var result = typeof g; { function g() {} } result = result + typeof g;"],
+    &["'use strict'; function g() { return 1; } var result; { function g() { return 2; } result = g(); } result = result * 10 + g();"],
+    &["'use strict'; var result; { function fact(n) { return n <= 1 ? 1 : n * fact(n - 1); } result = fact(6); }"],
+    &["'use strict'; var result = 0; for (let i = 0; i < 3; i++) { function h() { return i; } result = result * 10 + h(); }"],
+    &["'use strict'; var a, b; for (let i = 0; i < 3; i++) { function h() { return i; } if (i === 0) a = h; if (i === 2) b = h; } var result = a() + b() * 10;"],
+    &["'use strict'; function s(x) { switch (x) { case 1: return e(); case 2: function e() { return 7 + x; } return e(); default: return typeof e; } } var result = s(1) + s(2) + s(3);"],
+    &["function f() { 'use strict'; { let n = 0; function inc() { return ++n; } inc(); return inc() + n; } } var result = f();"],
 ];
 
 /// Strings (task 1.6f): literals, templates, `typeof`, concatenation,

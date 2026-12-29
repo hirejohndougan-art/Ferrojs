@@ -1216,6 +1216,13 @@ impl<'s> Gen<'s> {
     /// Creates the closures of the function declarations in `stmts` (a
     /// function body) and stores them in their bindings.
     fn hoist_functions(&mut self, stmts: &[Statement<'_>]) -> CResult<()> {
+        self.hoist_functions_in(stmts, self.scope)
+    }
+
+    /// [`Gen::hoist_functions`] for the statements of scope `from`, which
+    /// is entered: a function body, or a block or case block of strict
+    /// code, whose function declarations are bindings of that scope.
+    fn hoist_functions_in(&mut self, stmts: &[Statement<'_>], from: ScopeId) -> CResult<()> {
         for s in stmts {
             if let Statement::FunctionDeclaration(fd) = s {
                 let f = FnLike::function(fd)?;
@@ -1223,7 +1230,7 @@ impl<'s> Gen<'s> {
                 let func = self.nested(&f)?;
                 let t = self.temp()?;
                 self.asm.create_closure(t, func);
-                self.init_binding(symbol_of(id), self.scope, t);
+                self.init_binding(symbol_of(id), from, t);
                 self.free(t);
                 self.hoisted.insert(fd.span.start);
             }
@@ -2111,6 +2118,13 @@ impl<'s> Gen<'s> {
         }
         let pushed = self.enter_scope(scope)?;
         self.enter_lexical(sw.cases.iter().flat_map(|c| c.consequent.iter()));
+        if self.strict() {
+            // Strict code: the case block's function declarations exist
+            // before any case test runs (§14.2.3 step 3.b, as for blocks).
+            for case in &sw.cases {
+                self.hoist_functions_in(&case.consequent, scope)?;
+            }
+        }
 
         let bodies: Vec<AsmLabel> = sw.cases.iter().map(|_| self.asm.new_label()).collect();
         let end = self.asm.new_label();
@@ -2437,6 +2451,13 @@ impl<'s> Gen<'s> {
         let scope = b.scope_id.get().expect("semantic analysis ran");
         let pushed = self.enter_scope(scope)?;
         self.enter_lexical(b.body.iter());
+        if self.strict() {
+            // In strict code a function declared in a block is a lexical
+            // binding of the block, created when the block is entered
+            // (BlockDeclarationInstantiation, §14.2.3 step 3.b). Sloppy
+            // code needs Annex B §B.3.2 and stays unsupported.
+            self.hoist_functions_in(&b.body, scope)?;
+        }
         self.statements(&b.body)?;
         self.leave_scope(pushed);
         Ok(())
