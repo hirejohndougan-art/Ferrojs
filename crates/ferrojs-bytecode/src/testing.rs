@@ -698,8 +698,10 @@ impl OpCtx for ToyCtx {
     fn rt_iterator_close(&mut self, _iter: Value, _on_throw: bool) -> Result<(), Thrown> {
         self.fail()
     }
-    fn rt_to_property_key(&mut self, _v: Value) -> Completion {
-        self.fail()
+    fn rt_to_property_key(&mut self, v: Value) -> Completion {
+        // The toy's keys are primitives (no symbols): their text.
+        let text = self.key_text(v)?;
+        self.make_string(&text)
     }
     fn rt_copy_data_properties(&mut self, _src: Value, _excluded: Value) -> Completion {
         self.fail()

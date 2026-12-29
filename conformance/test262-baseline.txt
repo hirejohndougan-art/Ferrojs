@@ -23069,6 +23069,8 @@ language/expressions/object/computed-__proto__.js:default
 language/expressions/object/computed-__proto__.js:strict
 language/expressions/object/computed-property-evaluation-order.js:default
 language/expressions/object/computed-property-evaluation-order.js:strict
+language/expressions/object/computed-property-name-topropertykey-before-value-evaluation.js:default
+language/expressions/object/computed-property-name-topropertykey-before-value-evaluation.js:strict
 language/expressions/object/cover-initialized-name.js:default
 language/expressions/object/cover-initialized-name.js:strict
 language/expressions/object/covered-ident-name-prop-name-literal-break-escaped.js:default
@@ -36230,6 +36232,8 @@ staging/sm/destructuring/array-iterator-close.js:default
 staging/sm/destructuring/array-iterator-close.js:strict
 staging/sm/expressions/destructuring-array-lexical.js:default
 staging/sm/expressions/destructuring-array-lexical.js:strict
+staging/sm/expressions/object-literal-computed-property-evaluation.js:default
+staging/sm/expressions/object-literal-computed-property-evaluation.js:strict
 staging/sm/expressions/primitive-this-boxing-behavior.js:default
 staging/sm/expressions/primitive-this-boxing-behavior.js:strict
 staging/sm/expressions/short-circuit-compound-assignment-anon-fns.js:default
