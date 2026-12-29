@@ -329,6 +329,14 @@ struct Analysis<'s> {
     derived_ctors: HashSet<ScopeId>,
     /// `arguments` and lexical `this` (task 1.12d, D-095).
     synth: Synthetic,
+    /// Every symbol grouped by the function scope that owns its scope
+    /// ([`owner`]), in symbol order: [`Gen::claim_locals`] reads its own
+    /// function's list instead of scanning the whole program per function.
+    owned: HashMap<ScopeId, Vec<SymbolId>>,
+    /// The function scopes ([`owner`]) of every scope in `env_slots`: a
+    /// function in this set creates environments ([`Gen::new`] reads it
+    /// instead of scanning `env_slots` per function).
+    env_owners: HashSet<ScopeId>,
 }
 
 impl<'s> Analysis<'s> {
@@ -339,11 +347,13 @@ impl<'s> Analysis<'s> {
         scan: &ClassScan,
     ) -> Analysis<'s> {
         let mut captured = HashSet::new();
+        let mut owned: HashMap<ScopeId, Vec<SymbolId>> = HashMap::new();
         for sym in scoping.symbol_ids() {
+            let home = owner(scoping, scoping.symbol_scope_id(sym));
+            owned.entry(home).or_default().push(sym);
             if Some(scoping.symbol_scope_id(sym)) == global {
                 continue;
             }
-            let home = owner(scoping, scoping.symbol_scope_id(sym));
             // A field initializer runs in a synthetic function (task 1.12e).
             let used_elsewhere = scoping.get_resolved_reference_ids(sym).iter().any(|&r| {
                 owner(scoping, scoping.get_reference(r).scope_id()) != home
@@ -363,6 +373,7 @@ impl<'s> Analysis<'s> {
             slots.push(sym);
         }
         let (classes, class_decls) = class::layouts(&mut env_slots, scan);
+        let env_owners = env_slots.keys().map(|&s| owner(scoping, s)).collect();
         Analysis {
             scoping,
             captured,
@@ -377,6 +388,8 @@ impl<'s> Analysis<'s> {
             field_arrows: scan.field_arrows.clone(),
             derived_ctors: scan.derived_ctors.clone(),
             synth: Synthetic::default(),
+            owned,
+            env_owners,
         }
     }
 
@@ -1027,8 +1040,7 @@ const MAX_OPERAND: u32 = i32::MAX as u32;
 
 impl<'s> Gen<'s> {
     fn new(an: &'s Analysis<'s>, scope: ScopeId) -> Gen<'s> {
-        let uses_envs = an.env_slots.keys().any(|&s| owner(an.scoping, s) == scope)
-            || an.synth.extra_slots(scope) > 0;
+        let uses_envs = an.env_owners.contains(&scope) || an.synth.extra_slots(scope) > 0;
         Gen {
             an,
             scoping: an.scoping,
@@ -1079,14 +1091,13 @@ impl<'s> Gen<'s> {
     /// parameters, in symbol order.
     fn claim_locals(&mut self, params: u32) {
         let mut next = params;
-        for sym in self.scoping.symbol_ids() {
-            if self.locals.contains_key(&sym) || self.an.captured.contains(&sym) {
+        let an = self.an;
+        for &sym in an.owned.get(&self.scope).map_or(&[][..], Vec::as_slice) {
+            if self.locals.contains_key(&sym) || an.captured.contains(&sym) {
                 continue;
             }
-            if owner(self.scoping, self.scoping.symbol_scope_id(sym)) == self.scope {
-                self.locals.insert(sym, Reg(next));
-                next += 1;
-            }
+            self.locals.insert(sym, Reg(next));
+            next += 1;
         }
         self.next_reg = next;
         self.max_reg = next;
@@ -3892,24 +3903,49 @@ fn writes_last(e: &Expression<'_>) -> bool {
 }
 
 /// Conservatively: may evaluating `e` assign a local?
+///
+/// Looks at no more than [`SIDE_EFFECT_BUDGET`] nodes and answers `true`
+/// past that. Callers ask about an operand at each level of a nested
+/// expression, so an unbounded walk made `1 + (1 + (1 + ...))` quadratic
+/// in its depth; `true` only costs them a register copy.
 fn has_side_effects(e: &Expression<'_>) -> bool {
+    let mut budget = SIDE_EFFECT_BUDGET;
+    side_effects_within(e, &mut budget)
+}
+
+/// How many nodes [`has_side_effects`] looks at before giving up.
+const SIDE_EFFECT_BUDGET: u32 = 64;
+
+fn side_effects_within(e: &Expression<'_>, budget: &mut u32) -> bool {
+    if *budget == 0 {
+        return true;
+    }
+    *budget -= 1;
     match e {
-        Expression::ParenthesizedExpression(p) => has_side_effects(&p.expression),
+        Expression::ParenthesizedExpression(p) => side_effects_within(&p.expression, budget),
         Expression::NumericLiteral(_)
         | Expression::BooleanLiteral(_)
         | Expression::NullLiteral(_)
         | Expression::StringLiteral(_)
         | Expression::Identifier(_) => false,
-        Expression::TemplateLiteral(t) => t.expressions.iter().any(has_side_effects),
-        Expression::UnaryExpression(u) => has_side_effects(&u.argument),
-        Expression::BinaryExpression(b) => has_side_effects(&b.left) || has_side_effects(&b.right),
-        Expression::LogicalExpression(l) => has_side_effects(&l.left) || has_side_effects(&l.right),
-        Expression::ConditionalExpression(c) => {
-            has_side_effects(&c.test)
-                || has_side_effects(&c.consequent)
-                || has_side_effects(&c.alternate)
+        Expression::TemplateLiteral(t) => {
+            t.expressions.iter().any(|e| side_effects_within(e, budget))
         }
-        Expression::SequenceExpression(s) => s.expressions.iter().any(has_side_effects),
+        Expression::UnaryExpression(u) => side_effects_within(&u.argument, budget),
+        Expression::BinaryExpression(b) => {
+            side_effects_within(&b.left, budget) || side_effects_within(&b.right, budget)
+        }
+        Expression::LogicalExpression(l) => {
+            side_effects_within(&l.left, budget) || side_effects_within(&l.right, budget)
+        }
+        Expression::ConditionalExpression(c) => {
+            side_effects_within(&c.test, budget)
+                || side_effects_within(&c.consequent, budget)
+                || side_effects_within(&c.alternate, budget)
+        }
+        Expression::SequenceExpression(s) => {
+            s.expressions.iter().any(|e| side_effects_within(e, budget))
+        }
         _ => true,
     }
 }
