@@ -460,8 +460,14 @@ impl<'a> NoGc<'a> {
     /// before it is read. `referent` gives the cell offset an encoding
     /// refers to (0 for none); it is called once per moved slot when the
     /// write barrier is active ([`NoGc::BARRIER_ACTIVE`]), never otherwise.
-    /// Panics unless both ranges are inside `cell`'s handed-out memory
-    /// (with the heap verifier on: inside `cell` itself).
+    /// Like `write_value_bits`, the barrier sees only the values stored,
+    /// which suits an insertion or generational barrier. A
+    /// snapshot-at-the-beginning barrier also needs the values the move
+    /// overwrites (destination slots outside the source range), so it must
+    /// extend this method as well as fill in the barrier.
+    /// Panics unless both ranges are inside `cell` (with the heap verifier
+    /// on) or, with it off, inside handed-out cell memory of one chunk or
+    /// large run, the same check as every other write.
     pub fn move_value_bits<T>(
         self,
         cell: Gc<'_, T>,
@@ -487,15 +493,24 @@ impl<'a> NoGc<'a> {
 
     /// Whether [`NoGc::write_barrier`] does anything. Bulk stores such as
     /// [`NoGc::move_value_bits`] skip computing barrier arguments while it
-    /// is `false`; the collector that fills the barrier in sets it.
+    /// is `false`. The barrier returns at once while it is `false`, so a
+    /// barrier body filled in without setting it never runs anywhere, and
+    /// the collector's own tests notice, rather than bulk stores alone
+    /// skipping it.
     pub const BARRIER_ACTIVE: bool = false;
 
     /// The write barrier: runs before every reference store into a cell.
     /// Empty for the Phase 1 collector; generational and incremental
-    /// collection fill it in (ARCHITECTURE §6.4) and set
+    /// collection fill it in (ARCHITECTURE §6.4), after the guard, and set
     /// [`NoGc::BARRIER_ACTIVE`].
     #[inline(always)]
-    fn write_barrier(self, _cell: u32, _target: u32) {}
+    // The guard stays as the first statement for the body that follows it.
+    #[allow(clippy::needless_return)]
+    fn write_barrier(self, _cell: u32, _target: u32) {
+        if !Self::BARRIER_ACTIVE {
+            return;
+        }
+    }
 
     /// Makes a [`Global`] root for `handle`.
     pub fn global<T>(self, handle: Gc<'_, T>) -> Global<T> {

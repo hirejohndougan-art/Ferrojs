@@ -639,3 +639,26 @@ fn value_bits_moved_past_the_cell_panic() {
     let cell = cx.alloc::<()>(32).unwrap().bind(cx.nogc());
     cx.nogc().move_value_bits(cell, 0, 8, 4, |_| 0);
 }
+
+#[test]
+fn value_bits_move_with_the_verifier_off() {
+    // The cheap write check (handed-out memory of one chunk) instead of
+    // the verifier's one-live-cell check.
+    let cage = Cage::new(8 * C).expect("reserve a heap");
+    let heap = Heap::from_cage(
+        cage,
+        HeapOptions {
+            poison: false,
+            verify: false,
+        },
+    );
+    let mut cx = Cx::new(heap, Box::new(TestTracer), CxOptions { gc_stress: false });
+    let cell = cx.alloc::<()>(48).unwrap().bind(cx.nogc());
+    let nogc = cx.nogc();
+    for i in 0..6u32 {
+        nogc.write_u64(cell, 8 * i, u64::from(i));
+    }
+    nogc.move_value_bits(cell, 16, 8, 4, |_| 0);
+    let got: Vec<u64> = (0..6).map(|i| nogc.read_u64(cell, 8 * i)).collect();
+    assert_eq!(got, [0, 2, 3, 4, 5, 5]);
+}

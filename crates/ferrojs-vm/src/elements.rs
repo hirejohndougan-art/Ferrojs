@@ -940,8 +940,9 @@ pub(crate) fn dense_capacity(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Option<u32> {
 /// reads each slot before it is overwritten: the element-moving loop of
 /// `shift`, `unshift` and `splice` when nothing can observe it. Refused
 /// (`false`, nothing changed) unless `o` is an extensible array with a
-/// writable length and a dense store holding every source and target
-/// below its length and capacity (a dense store's elements are all
+/// writable length and a dense store holding every target below its
+/// length and every source and target below its capacity (slots past the
+/// length are holes) (a dense store's elements are all
 /// plain). The caller makes sure no prototype has an element.
 pub(crate) fn move_dense(nogc: NoGc<'_>, o: Gc<'_, Object>, lo: u32, hi: u32, by: i64) -> bool {
     let Some(e) = store(nogc, o) else {
