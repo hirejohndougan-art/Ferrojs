@@ -91,8 +91,24 @@ library_benchmark_group!(
     benchmarks = [from_f64, number, from_bits_checked, kind, as_number]
 );
 
+// Number::toString in radix 10 (`String(x)`, JSON, property keys): the
+// shortest digits with the even-tie rule (D-138) and the layout.
 #[cfg(target_os = "linux")]
-main!(library_benchmark_groups = value_encoding);
+#[library_benchmark]
+#[bench::mixed(setup = inputs::numbers)]
+fn to_js_string(numbers: Vec<f64>) -> usize {
+    let mut acc = 0usize;
+    for &d in &numbers {
+        acc = acc.wrapping_add(ferrojs_bytecode::number::to_js_string(black_box(d)).len());
+    }
+    acc
+}
+
+#[cfg(target_os = "linux")]
+library_benchmark_group!(name = number_text, benchmarks = [to_js_string]);
+
+#[cfg(target_os = "linux")]
+main!(library_benchmark_groups = value_encoding, number_text);
 
 #[cfg(not(target_os = "linux"))]
 fn main() {}
