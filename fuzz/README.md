@@ -27,6 +27,8 @@ through `tools/fuzz.sh`; no nightly or `cargo-fuzz` install is needed.
 
 | `number_convert` | StringToNumber, Number::toString and the array-index parsers in `ferrojs_bytecode::number` against separately written references: the spec's grammar and whitespace list, exact non-decimal values, Rust's shortest digits, and number/string agreement on array indices |
 
+| `elements_attrs` | Element stores with attributes against a Rust model of the spec: defines with partial data descriptors, delete, sets through prototype chains that hold non-writable elements, sealing and freezing, a read-only or grown array `length`, ArraySetLength stopping at a non-configurable element, String objects' frozen dense stores, and the `next_index` / `prev_index` / `entries` readers; stores grow, turn sparse and shrink, and strings held only by the heap catch missed tracer edges |
+
 ## Running
 
 ```

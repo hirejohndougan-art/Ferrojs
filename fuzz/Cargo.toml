@@ -146,3 +146,10 @@ path = "fuzz_targets/number_convert.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "elements_attrs"
+path = "fuzz_targets/elements_attrs.rs"
+test = false
+doc = false
+bench = false
