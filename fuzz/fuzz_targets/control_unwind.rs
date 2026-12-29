@@ -15,7 +15,8 @@
 //!   over a generator whose `finally` prints would check IteratorClose);
 //! - labelled blocks and labelled loops; `break` and `continue`, with and
 //!   without a label, to any target in scope;
-//! - `switch` with fall-through, on a constant or a loop counter;
+//! - `switch` with fall-through, on a constant or a loop counter, and
+//!   sometimes labelled (`break L` leaves it);
 //! - `if` on a loop counter (so a jump happens on some iterations only);
 //! - `try` with `catch` (with or without a binding), `finally`, or both;
 //!   jumps out of `finally` that replace a pending throw, return or jump;
@@ -27,8 +28,9 @@
 //! (LoopContinues), §14.13.4 (LabelledEvaluation) and §14.12.4
 //! (CaseBlockEvaluation).
 //!
-//! Runs that time out (a 200 ms watchdog) or print more than the line
-//! cap are not compared. Set `CONTROL_UNWIND_DUMP=1` to print each script
+//! Every generated script ends after a few hundred steps, so a run the
+//! watchdog stops (after 2 s) is a failure too: a jump that loops forever.
+//! Scripts whose model output passes the line cap are skipped. Set `CONTROL_UNWIND_DUMP=1` to print each script
 //! with the expected and actual output to stderr.
 #![no_main]
 
@@ -38,7 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ferrojs::{Engine, Error, JsValue, Options};
+use ferrojs::{Engine, JsValue, Options};
 use libfuzzer_sys::fuzz_target;
 
 /// The running engine's interrupt flag and start time.
@@ -50,7 +52,7 @@ fn watchdog() -> &'static Watched {
         std::thread::spawn(|| loop {
             std::thread::sleep(Duration::from_millis(10));
             if let Some((flag, start)) = &*watchdog().lock().unwrap() {
-                if start.elapsed() > Duration::from_millis(200) {
+                if start.elapsed() > Duration::from_millis(2000) {
                     flag.store(true, Ordering::Relaxed);
                 }
             }
@@ -150,6 +152,8 @@ enum Stmt {
     /// `switch (d) { case 0: ... case 1: ... default: ... }`; `d` is a
     /// loop counter or a constant. Cases are listed in source order.
     Switch {
+        /// `LN: switch ...`, which `break LN` leaves.
+        label: Option<u32>,
         on: Disc,
         cases: Vec<(Option<u32>, Vec<Stmt>)>,
     },
@@ -212,7 +216,9 @@ impl Gen<'_> {
     }
 
     /// A statement that ends abruptly, or a print: what may go after `if`.
-    fn jump(&mut self, scope: &Scope) -> Stmt {
+    /// No `return` at the top level of `f`, where it would end the script
+    /// at once (a review found one script in eight printed nothing else).
+    fn jump(&mut self, scope: &Scope, depth: u32) -> Stmt {
         let labels = scope.labels.clone();
         match self.r.below(7) {
             0 if scope.can_break => Stmt::Break(None),
@@ -223,13 +229,15 @@ impl Gen<'_> {
             }
             3 => {
                 let loops: Vec<u32> = labels.iter().filter(|l| l.1).map(|l| l.0).collect();
-                if loops.is_empty() {
+                if loops.is_empty() && depth == 0 {
+                    Stmt::Throw(self.small())
+                } else if loops.is_empty() {
                     Stmt::Return(self.small())
                 } else {
                     Stmt::Continue(Some(loops[self.r.below(loops.len())]))
                 }
             }
-            4 => Stmt::Return(self.small()),
+            4 if depth > 0 => Stmt::Return(self.small()),
             5 => {
                 if self.r.ratio(1, 3) {
                     Stmt::ThrowCall(self.small())
@@ -251,14 +259,14 @@ impl Gen<'_> {
         };
         match choice {
             0 | 1 => Stmt::Print(self.id()),
-            2 => self.jump(scope),
+            2 => self.jump(scope, depth),
             3 => {
                 if scope.vars.is_empty() {
-                    return self.jump(scope);
+                    return self.jump(scope, depth);
                 }
                 let (var, count) = scope.vars[self.r.below(scope.vars.len())];
                 let value = self.r.below(count as usize) as u32;
-                let then = Box::new(self.jump(scope));
+                let then = Box::new(self.jump(scope, depth));
                 Stmt::If { var, value, then }
             }
             4 | 5 => {
@@ -301,11 +309,18 @@ impl Gen<'_> {
                 };
                 let mut inner = scope.clone();
                 inner.can_break = true;
+                let label = if self.r.ratio(1, 3) {
+                    let id = self.id();
+                    inner.labels.push((id, false));
+                    Some(id)
+                } else {
+                    None
+                };
                 let n = 1 + self.r.below(3);
                 let mut cases = Vec::new();
                 let mut has_default = false;
                 for k in 0..n {
-                    let label = if !has_default && self.r.ratio(1, 4) {
+                    let test = if !has_default && self.r.ratio(1, 4) {
                         has_default = true;
                         None
                     } else {
@@ -316,9 +331,9 @@ impl Gen<'_> {
                     } else {
                         self.block(&inner, depth + 1)
                     };
-                    cases.push((label, body));
+                    cases.push((test, body));
                 }
-                Stmt::Switch { on, cases }
+                Stmt::Switch { label, on, cases }
             }
             _ => {
                 let id = self.id();
@@ -424,7 +439,10 @@ fn emit(out: &mut String, s: &Stmt, ind: usize) {
             pad(out, ind);
             out.push_str("}\n");
         }
-        Stmt::Switch { on, cases } => {
+        Stmt::Switch { label, on, cases } => {
+            if let Some(l) = label {
+                out.push_str(&format!("L{l}: "));
+            }
             match on {
                 Disc::Var(v) => out.push_str(&format!("switch (i{v}) {{\n")),
                 Disc::Const(c) => out.push_str(&format!("switch ({c}) {{\n")),
@@ -584,7 +602,7 @@ impl Model {
                 C::Break(Some(l)) if l == *id => C::Normal,
                 c => c,
             },
-            Stmt::Switch { on, cases } => {
+            Stmt::Switch { label, on, cases } => {
                 let d = match on {
                     Disc::Var(v) => self.var(*v),
                     Disc::Const(c) => *c,
@@ -604,8 +622,11 @@ impl Model {
                         }
                     }
                 }
+                // The switch takes an unlabelled `break`; a labelled one
+                // that names it is LabelledEvaluation's (§14.13.4).
                 match c {
                     C::Break(None) => C::Normal,
+                    C::Break(Some(l)) if Some(l) == *label => C::Normal,
                     c => c,
                 }
             }
@@ -657,7 +678,7 @@ fn expected(body: &[Stmt]) -> Option<Vec<String>> {
 
 // ------------------------------------------------------------------- run
 
-fn run(source: &str) -> Option<Vec<String>> {
+fn run(source: &str) -> Vec<String> {
     let mut engine = Engine::with_options(Options {
         heap_size: 16 * 256 * 1024,
         stack_slots: 1 << 12,
@@ -682,13 +703,13 @@ fn run(source: &str) -> Option<Vec<String>> {
     *watchdog().lock().unwrap() = Some((engine.interrupt_handle(), Instant::now()));
     let result = engine.run(source);
     *watchdog().lock().unwrap() = None;
-    match result {
-        Ok(()) => {}
-        Err(Error::Terminated) | Err(Error::OutOfMemory) => return None,
-        Err(e) => panic!("the script failed: {e:?}\n--- script:\n{source}"),
+    // Syntax errors, `Unsupported`, a timeout or a full heap: none can
+    // happen to a script of this grammar on a working engine.
+    if let Err(e) = result {
+        panic!("the script failed: {e:?}\n--- script:\n{source}");
     }
-    let printed = printed.borrow().clone();
-    Some(printed)
+    let lines = printed.borrow().clone();
+    lines
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -707,10 +728,8 @@ fuzz_target!(|data: &[u8]| {
     if dump {
         eprintln!("---\n{src}=> want {want:?}\n   got  {got:?}");
     }
-    if let Some(got) = got {
-        assert_eq!(
-            got, want,
-            "the engine's output differs from the model's\n--- script:\n{src}"
-        );
-    }
+    assert_eq!(
+        got, want,
+        "the engine's output differs from the model's\n--- script:\n{src}"
+    );
 });
