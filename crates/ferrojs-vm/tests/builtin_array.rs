@@ -117,6 +117,16 @@ fn moving_methods_match_node() {
         // Once a non-writable element exists anywhere, the general path.
         &["Object.freeze([1]); var a = []; for (var i = 0; i < 40; i++) a[i] = i; delete a[7]; a.shift(); \
            a.unshift('u'); a.splice(2, 5); a.splice(1, 0, 'v', 'w'); var result = a.join() + (7 in a) + a.length;"],
+        // Objects and strings moved by one memmove (side task side-shift-speed): each
+        // still reads back after the moves and the garbage that follows
+        // (collections under GC stress, the heap verifier on).
+        &["var a = []; for (var i = 0; i < 40; i++) a[i] = i % 2 ? { v: i } : 's' + i; \
+           a.shift(); a.unshift({ v: 'u' }, 'w'); a.splice(5, 3, 'x'); a.splice(9, 1, { v: 'y' }, 'z', 7); \
+           var g = []; for (var i = 0; i < 300; i++) g.push({ i: i }); \
+           var result = a.map(function (e) { return typeof e === 'object' ? e.v : e; }).join() + a.length;"],
+        &["var q = []; for (var i = 0; i < 30; i++) q.push({ v: i }); var s = 0; \
+           for (var i = 0; i < 60; i++) { q.push({ v: i }); var e = q.shift(); s += e.v; 'k' + i; } \
+           var result = s + ':' + q.map(function (e) { return e.v; }).join();"],
         // An element on the prototype takes part in the moves.
         &["var a = []; for (var i = 0; i < 30; i++) a[i] = i; delete a[10]; Array.prototype[10] = 'P'; \
            a.shift(); var result = a[9] + ',' + a.hasOwnProperty(9) + ',' + a[10]; delete Array.prototype[10];"],

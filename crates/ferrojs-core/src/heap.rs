@@ -362,6 +362,19 @@ impl Heap {
         self.cage.store_bytes(offset, src)
     }
 
+    /// Copies `len` bytes from `src` to `dst`, both ranges inside live
+    /// cells; they may overlap (memmove). Each range is checked on its
+    /// own, so this doesn't require one cell: callers that need that
+    /// check it ([`crate::gc::NoGc::move_value_bits`] does).
+    pub fn copy_within(&self, src: u32, dst: u32, len: u32) {
+        if len == 0 {
+            return;
+        }
+        self.check_cell_write(src, len);
+        self.check_cell_write(dst, len);
+        self.cage.store_copy_within(src, dst, len)
+    }
+
     /// Sets `len` bytes of a live cell to `byte`.
     pub fn fill(&self, offset: u32, len: u32, byte: u8) {
         if len == 0 {

@@ -940,9 +940,9 @@ pub(crate) fn dense_capacity(nogc: NoGc<'_>, o: Gc<'_, Object>) -> Option<u32> {
 /// reads each slot before it is overwritten: the element-moving loop of
 /// `shift`, `unshift` and `splice` when nothing can observe it. Refused
 /// (`false`, nothing changed) unless `o` is an extensible array with a
-/// writable length and a dense store holding every source and target
-/// below its length and capacity (a dense store's elements are all
-/// plain). The caller makes sure no prototype has an element.
+/// writable length and a dense store holding every target below its
+/// length and every source and target below its capacity. Slots past the
+/// length are holes, and a dense store's elements are all plain. The caller makes sure no prototype has an element.
 pub(crate) fn move_dense(nogc: NoGc<'_>, o: Gc<'_, Object>, lo: u32, hi: u32, by: i64) -> bool {
     let Some(e) = store(nogc, o) else {
         return false;
@@ -963,17 +963,12 @@ pub(crate) fn move_dense(nogc: NoGc<'_>, o: Gc<'_, Object>, lo: u32, hi: u32, by
     {
         return false;
     }
-    let mut copy = |i: u32| {
-        let bits = nogc.read_u64(e, DATA + 8 * i);
-        let referent = crate::value_ref(bits).and_then(|r| nogc.handle::<()>(r));
-        let to = (i64::from(i) + by) as u32;
-        nogc.write_value_bits(e, DATA + 8 * to, bits, referent);
-    };
-    if by < 0 {
-        (lo..hi).for_each(&mut copy);
-    } else {
-        (lo..hi).rev().for_each(&mut copy);
-    }
+    // One memmove: what copying each slot through `write_value_bits` in
+    // the order the steps take (ascending for a move down, descending for
+    // a move up) leaves behind.
+    nogc.move_value_bits(e, DATA + 8 * lo, DATA + 8 * first as u32, hi - lo, |bits| {
+        crate::value_ref(bits).unwrap_or(0)
+    });
     true
 }
 

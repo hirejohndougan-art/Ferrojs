@@ -336,6 +336,26 @@ impl Cage {
         unsafe { std::ptr::write_bytes(p, byte, len as usize) }
     }
 
+    /// Copies `len` bytes from `src` to `dst` inside the cage; the two
+    /// ranges may overlap (memmove), and both must be committed.
+    pub fn copy_within(&mut self, src: u32, dst: u32, len: u32) {
+        self.store_copy_within(src, dst, len)
+    }
+
+    /// [`Cage::copy_within`] through a shared reference.
+    pub(crate) fn store_copy_within(&self, src: u32, dst: u32, len: u32) {
+        if len == 0 {
+            return;
+        }
+        let from = self.checked_ptr(src, len, 1);
+        let to = self.checked_ptr(dst, len, 1);
+        // SAFETY: `checked_ptr` proved `len` committed bytes start at both
+        // `from` and `to`, each derived from `base`, so both ranges lie in
+        // the one reservation and `to` is writable. `ptr::copy` allows the
+        // ranges to overlap. No racing or aliasing access, as in `store_u8`.
+        unsafe { std::ptr::copy(from, to, len as usize) }
+    }
+
     /// Copies `dst.len()` bytes starting at `offset` out of the cage.
     pub fn read_bytes(&self, offset: u32, dst: &mut [u8]) {
         if dst.is_empty() {
