@@ -1,12 +1,19 @@
-//! The Unicode Case_Ignorable property (version 16.0), which the
-//! Final_Sigma condition of the case mappings needs and Rust's standard
-//! library doesn't expose, task 1.13e (D-076). Data from the Unicode
-//! Character Database (DerivedCoreProperties), as ranges of code points;
-//! the Unicode License v3 allows its use. Cased comes from the standard
-//! library (its Unicode version, like the mappings).
+//! The Unicode Case_Ignorable property, which the Final_Sigma condition
+//! of the case mappings needs and Rust's standard library doesn't expose,
+//! task 1.13e (D-076). Cased and the mappings themselves come from the
+//! standard library, so this table must follow the standard library's
+//! Unicode version (`char::UNICODE_VERSION`, 18.0 when last regenerated)
+//! or Final_Sigma disagrees with the mappings: the 16.0 table of 1.13e
+//! lacked 141 code points that 18.0 made case-ignorable (side task
+//! `side-case-oracle`). The ranges are derived from the standard library
+//! itself, whose `str::to_lowercase` applies Final_Sigma with its own
+//! Case_Ignorable: `c` is case-ignorable exactly when the Σ in "AcΣ"
+//! lowers to a final ς and the one in "cΣ" does not. The test below
+//! re-derives them and prints the new table when the toolchain's Unicode
+//! version moves. Unicode data, Unicode License v3.
 
 /// Case_Ignorable as inclusive code point ranges, ascending.
-pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
+pub(super) const CASE_IGNORABLE: [(u32, u32); 468] = [
     (0x27, 0x27),
     (0x2E, 0x2E),
     (0x3A, 0x3A),
@@ -23,13 +30,14 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0x384, 0x385),
     (0x387, 0x387),
     (0x483, 0x489),
-    (0x559, 0x559),
+    (0x558, 0x559),
     (0x55F, 0x55F),
+    (0x58B, 0x58C),
     (0x591, 0x5BD),
     (0x5BF, 0x5BF),
     (0x5C1, 0x5C2),
     (0x5C4, 0x5C5),
-    (0x5C7, 0x5C7),
+    (0x5C7, 0x5C9),
     (0x5F4, 0x5F4),
     (0x600, 0x605),
     (0x610, 0x61A),
@@ -86,7 +94,7 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0xB3F, 0xB3F),
     (0xB41, 0xB44),
     (0xB4D, 0xB4D),
-    (0xB55, 0xB56),
+    (0xB53, 0xB56),
     (0xB62, 0xB63),
     (0xB82, 0xB82),
     (0xBC0, 0xBC0),
@@ -172,7 +180,7 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0x1A73, 0x1A7C),
     (0x1A7F, 0x1A7F),
     (0x1AA7, 0x1AA7),
-    (0x1AB0, 0x1ACE),
+    (0x1AB0, 0x1AF0),
     (0x1B00, 0x1B03),
     (0x1B34, 0x1B34),
     (0x1B36, 0x1B3A),
@@ -214,7 +222,7 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0x2066, 0x206F),
     (0x2071, 0x2071),
     (0x207F, 0x207F),
-    (0x2090, 0x209C),
+    (0x208F, 0x209F),
     (0x20D0, 0x20F0),
     (0x2C7C, 0x2C7D),
     (0x2CEF, 0x2CF1),
@@ -239,7 +247,7 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0xA700, 0xA721),
     (0xA770, 0xA770),
     (0xA788, 0xA78A),
-    (0xA7F2, 0xA7F4),
+    (0xA7F1, 0xA7F4),
     (0xA7F8, 0xA7F9),
     (0xA802, 0xA802),
     (0xA806, 0xA806),
@@ -300,7 +308,7 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0x10376, 0x1037A),
     (0x10780, 0x10785),
     (0x10787, 0x107B0),
-    (0x107B2, 0x107BA),
+    (0x107B2, 0x107BF),
     (0x10A01, 0x10A03),
     (0x10A05, 0x10A06),
     (0x10A0C, 0x10A0F),
@@ -312,7 +320,9 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0x10D69, 0x10D6D),
     (0x10D6F, 0x10D6F),
     (0x10EAB, 0x10EAC),
-    (0x10EFC, 0x10EFF),
+    (0x10EC5, 0x10EC5),
+    (0x10EC9, 0x10ECF),
+    (0x10EF0, 0x10EFF),
     (0x10F46, 0x10F50),
     (0x10F82, 0x10F85),
     (0x11001, 0x11001),
@@ -389,6 +399,9 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0x11A59, 0x11A5B),
     (0x11A8A, 0x11A96),
     (0x11A98, 0x11A99),
+    (0x11B60, 0x11B60),
+    (0x11B62, 0x11B64),
+    (0x11B66, 0x11B66),
     (0x11C30, 0x11C36),
     (0x11C38, 0x11C3D),
     (0x11C3F, 0x11C3F),
@@ -404,6 +417,8 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0x11D90, 0x11D91),
     (0x11D95, 0x11D95),
     (0x11D97, 0x11D97),
+    (0x11DD9, 0x11DD9),
+    (0x11DF0, 0x11DF0),
     (0x11EF3, 0x11EF4),
     (0x11F00, 0x11F01),
     (0x11F36, 0x11F3A),
@@ -423,6 +438,7 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0x16F8F, 0x16F9F),
     (0x16FE0, 0x16FE1),
     (0x16FE3, 0x16FE4),
+    (0x16FF2, 0x16FF3),
     (0x1AFF0, 0x1AFF3),
     (0x1AFF5, 0x1AFFB),
     (0x1AFFD, 0x1AFFE),
@@ -430,18 +446,20 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0x1BCA0, 0x1BCA3),
     (0x1CF00, 0x1CF2D),
     (0x1CF30, 0x1CF46),
+    (0x1D127, 0x1D128),
     (0x1D167, 0x1D169),
     (0x1D173, 0x1D182),
     (0x1D185, 0x1D18B),
     (0x1D1AA, 0x1D1AD),
     (0x1D242, 0x1D244),
+    (0x1D25B, 0x1D25C),
     (0x1DA00, 0x1DA36),
     (0x1DA3B, 0x1DA6C),
     (0x1DA75, 0x1DA75),
     (0x1DA84, 0x1DA84),
     (0x1DA9B, 0x1DA9F),
     (0x1DAA1, 0x1DAAF),
-    (0x1E000, 0x1E006),
+    (0x1DFCD, 0x1E006),
     (0x1E008, 0x1E018),
     (0x1E01B, 0x1E021),
     (0x1E023, 0x1E024),
@@ -453,6 +471,11 @@ pub(super) const CASE_IGNORABLE: [(u32, u32); 452] = [
     (0x1E2EC, 0x1E2EF),
     (0x1E4EB, 0x1E4EF),
     (0x1E5EE, 0x1E5EF),
+    (0x1E6E3, 0x1E6E3),
+    (0x1E6E6, 0x1E6E6),
+    (0x1E6EE, 0x1E6EF),
+    (0x1E6F5, 0x1E6F5),
+    (0x1E6FF, 0x1E6FF),
     (0x1E8D0, 0x1E8D6),
     (0x1E944, 0x1E94B),
     (0x1F3FB, 0x1F3FF),
@@ -474,4 +497,60 @@ pub(super) fn contains(table: &[(u32, u32)], c: u32) -> bool {
             }
         })
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CASE_IGNORABLE;
+
+    /// Whether the Σ in `s` lowers to a final sigma in the standard
+    /// library's mapping.
+    fn final_sigma(s: &str) -> bool {
+        s.to_lowercase().contains('\u{3C2}')
+    }
+
+    /// The table, derived from the standard library as the module
+    /// comment says (Σ and ς themselves are cased, not case-ignorable).
+    fn derived() -> Vec<(u32, u32)> {
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        let mut buf = String::new();
+        for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            if c == '\u{3A3}' || c == '\u{3C2}' {
+                continue;
+            }
+            buf.clear();
+            buf.push('A');
+            buf.push(c);
+            buf.push('\u{3A3}');
+            if !final_sigma(&buf) || final_sigma(&buf[1..]) {
+                continue;
+            }
+            let u = u32::from(c);
+            match ranges.last_mut() {
+                Some(last) if last.1 + 1 == u => last.1 = u,
+                _ => ranges.push((u, u)),
+            }
+        }
+        ranges
+    }
+
+    #[test]
+    fn case_ignorable_matches_the_standard_library() {
+        let want = derived();
+        if CASE_IGNORABLE[..] != want[..] {
+            let mut table = format!(
+                "pub(super) const CASE_IGNORABLE: [(u32, u32); {}] = [\n",
+                want.len()
+            );
+            for (lo, hi) in &want {
+                table.push_str(&format!("    (0x{lo:X}, 0x{hi:X}),\n"));
+            }
+            table.push_str("];");
+            panic!(
+                "CASE_IGNORABLE is out of step with the standard library's \
+                 Unicode {:?}; replace it with:\n{table}",
+                char::UNICODE_VERSION
+            );
+        }
+    }
 }
