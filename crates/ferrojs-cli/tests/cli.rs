@@ -92,3 +92,42 @@ fn double_dash_runs_a_file_named_like_a_flag() {
     assert_eq!(ferrojs(&["a.js", "b.js"]).status.code(), Some(2));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Half a million elements ran out of the old 16 MiB default heap; the
+/// command now defaults to the whole 4 GiB cage (memory committed as the
+/// heap fills), and `--heap-size` sets a lower limit.
+const MILLION: &str = "var a = []; for (var i = 0; i < 1000000; i++) a.push(i); \
+                       var o = {}; for (var i = 0; i < 200000; i++) o['k' + i] = i; \
+                       print(a.length + ' ' + a[999999] + ' ' + o.k199999)";
+
+#[test]
+fn the_default_heap_holds_a_million_elements() {
+    let out = ferrojs(&["-e", MILLION]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "1000000 999999 199999\n");
+}
+
+#[test]
+fn heap_size_sets_a_lower_limit() {
+    let out = ferrojs(&["--heap-size", "16M", "-e", MILLION]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("out of memory"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    let out = ferrojs(&["--heap-size", "64m", "-e", "print('small')"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "small\n");
+
+    for bad in [
+        &["--heap-size"][..],
+        &["--heap-size", "5G", "-e", "1"],
+        &["--heap-size", "lots", "-e", "1"],
+    ] {
+        let out = ferrojs(bad);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+        assert!(out.stdout.is_empty());
+    }
+}
