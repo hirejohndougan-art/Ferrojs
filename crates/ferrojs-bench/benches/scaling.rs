@@ -146,6 +146,86 @@ const JSON_ROUNDTRIP: &str =
     "function f(n) { const o = {}; for (let i = 0; i < n; i++) o['k' + i] = [i]; \
      return JSON.stringify(JSON.parse(JSON.stringify(o))).length; }";
 
+/// A generator of `n` values driven by `next()` by hand, then a fresh
+/// one spread into an array: resuming must not copy the frame or walk
+/// the values already yielded.
+#[cfg(target_os = "linux")]
+const GENERATOR_ITER: &str =
+    "function f(n) { function* g(n) { for (let i = 0; i < n; i++) yield i; } \
+     let s = 0; const it = g(n); let r = it.next(); \
+     while (!r.done) { s += r.value; r = it.next(); } return s + [...g(n)].length; }";
+
+/// `n` instances of a derived class with a field, a getter and a method,
+/// each reading its neighbour and tested with `instanceof`.
+#[cfg(target_os = "linux")]
+const CLASS_INSTANCES: &str = "function f(n) { class P { x; constructor(v) { this.x = v; } \
+     get double() { return this.x * 2; } add(o) { return this.x + o.x; } } \
+     class Q extends P { constructor(v) { super(v); this.y = v; } } \
+     const a = []; for (let i = 0; i < n; i++) a.push(new Q(i)); let s = 0; \
+     for (let i = 1; i < a.length; i++) s += a[i].add(a[i - 1]) + a[i].double + (a[i] instanceof P); \
+     return s; }";
+
+/// Strings of length about `n` made in one call each (`repeat`,
+/// `padStart`, `padEnd`, `concat` of `n` pieces), then searched once
+/// (`indexOf` from the middle, `lastIndexOf`, `includes`).
+#[cfg(target_os = "linux")]
+const STRING_BUILDERS: &str = "function f(n) { const r = 'ab'.repeat(n); \
+     const p = 'x'.padStart(n, 'yz') + 'x'.padEnd(n, 'zy'); \
+     const t = []; for (let i = 0; i < n; i++) t.push(`${i % 10}`); const j = ''.concat(...t); \
+     return r.length + p.length + j.length + r.indexOf('ba', n) + j.lastIndexOf('9') \
+     + (p.includes('q') ? 1 : 0); }";
+
+/// A string grown by a template literal that embeds the string so far
+/// (the rope path of `+=` reached through template evaluation), then
+/// every unit read by index.
+#[cfg(target_os = "linux")]
+const TEMPLATE_BUILD: &str =
+    "function f(n) { let s = ''; for (let i = 0; i < n; i++) s = `${s}${i % 10}`; \
+     let c = 0; for (let i = 0; i < n; i++) if (s[i] === '9') c++; return c + s.length; }";
+
+/// One pass each of `toString`, `indexOf`, `lastIndexOf`, `findIndex`,
+/// `some` and `every` over `n` strings.
+#[cfg(target_os = "linux")]
+const ARRAY_SEARCH: &str = "function f(n) { const a = []; for (let i = 0; i < n; i++) a.push('s' + i); \
+     const u = a.toString().length; const i1 = a.indexOf('s' + (n - 1)); const i2 = a.lastIndexOf('s0'); \
+     const k = a.findIndex(function (x) { return x === 's' + (n - 1); }); \
+     return u + i1 + i2 + k + (a.some(function (x) { return x === 'q'; }) ? 1 : 0) \
+     + (a.every(function (x) { return x.length > 1; }) ? 1 : 0); }";
+
+/// `n` arguments passed by `apply` and by a spread call, read through
+/// `arguments`, and given to `Math.max` and `Math.min`.
+#[cfg(target_os = "linux")]
+const ARGUMENTS_APPLY: &str = "function f(n) { function g() { let s = 0; \
+     for (let i = 0; i < arguments.length; i++) s += arguments[i]; return s; } \
+     const a = []; for (let i = 0; i < n; i++) a.push(i); \
+     return g.apply(null, a) + g(...a) + Math.max(...a) + Math.min.apply(null, a); }";
+
+/// An array rest element over `n` values and an object rest property
+/// over `n` keys.
+#[cfg(target_os = "linux")]
+const REST_PATTERNS: &str = "function f(n) { const a = []; for (let i = 0; i < n; i++) a.push(i); \
+     const [x, ...r] = a; const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i; \
+     const { k0, ...rest } = o; return x + r.length + k0 + Object.keys(rest).length; }";
+
+/// Element moves that stay linear: `splice` at the end (`n` inserts and
+/// `n` removals), `fill`, `reverse`, one `unshift` of `n` items and one
+/// `splice` of half the array from the front.
+#[cfg(target_os = "linux")]
+const ARRAY_MOVES: &str = "function f(n) { const a = []; \
+     for (let i = 0; i < n; i++) a.splice(a.length, 0, i); \
+     const b = new Array(n).fill(1); b.reverse(); const c = []; c.unshift(...a); \
+     const d = c.splice(0, n >> 1); let s = 0; \
+     while (a.length) s += a.splice(a.length - 1, 1)[0]; \
+     return s + b.length + c.length + d.length + c.slice().reverse()[0]; }";
+
+/// A queue at the front: `n` `unshift`s, then `shift` until empty. Each
+/// call moves every element (§23.1.3.27, §23.1.3.37 step 4b), so the
+/// pair is quadratic; listed in `conformance/scaling-known.txt`.
+#[cfg(target_os = "linux")]
+const SHIFT_UNSHIFT: &str =
+    "function f(n) { const a = []; for (let i = 0; i < n; i++) a.unshift(i); \
+     let s = 0; while (a.length) s += a.shift(); return s; }";
+
 /// The engine with `source` loaded, its template index and the size.
 #[cfg(target_os = "linux")]
 fn loaded(source: &str, n: i32) -> (Vm, u32, i32) {
@@ -299,6 +379,79 @@ fn json_roundtrip_2n() -> (Vm, u32, i32) {
 }
 
 #[cfg(target_os = "linux")]
+fn generator_iter_n() -> (Vm, u32, i32) {
+    loaded(GENERATOR_ITER, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn generator_iter_2n() -> (Vm, u32, i32) {
+    loaded(GENERATOR_ITER, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn class_instances_n() -> (Vm, u32, i32) {
+    loaded(CLASS_INSTANCES, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn class_instances_2n() -> (Vm, u32, i32) {
+    loaded(CLASS_INSTANCES, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn string_builders_n() -> (Vm, u32, i32) {
+    loaded(STRING_BUILDERS, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn string_builders_2n() -> (Vm, u32, i32) {
+    loaded(STRING_BUILDERS, 4_000)
+}
+#[cfg(target_os = "linux")]
+fn template_build_n() -> (Vm, u32, i32) {
+    loaded(TEMPLATE_BUILD, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn template_build_2n() -> (Vm, u32, i32) {
+    loaded(TEMPLATE_BUILD, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn array_search_n() -> (Vm, u32, i32) {
+    loaded(ARRAY_SEARCH, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn array_search_2n() -> (Vm, u32, i32) {
+    loaded(ARRAY_SEARCH, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn arguments_apply_n() -> (Vm, u32, i32) {
+    loaded(ARGUMENTS_APPLY, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn arguments_apply_2n() -> (Vm, u32, i32) {
+    loaded(ARGUMENTS_APPLY, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn rest_patterns_n() -> (Vm, u32, i32) {
+    loaded(REST_PATTERNS, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn rest_patterns_2n() -> (Vm, u32, i32) {
+    loaded(REST_PATTERNS, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn array_moves_n() -> (Vm, u32, i32) {
+    loaded(ARRAY_MOVES, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn array_moves_2n() -> (Vm, u32, i32) {
+    loaded(ARRAY_MOVES, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn shift_unshift_n() -> (Vm, u32, i32) {
+    loaded(SHIFT_UNSHIFT, 500)
+}
+#[cfg(target_os = "linux")]
+fn shift_unshift_2n() -> (Vm, u32, i32) {
+    loaded(SHIFT_UNSHIFT, 1_000)
+}
+
+#[cfg(target_os = "linux")]
 fn promise_chain_n() -> (Vm, u32, i32) {
     loaded(PROMISE_CHAIN, 300)
 }
@@ -341,6 +494,24 @@ fn promise_chain_2n() -> (Vm, u32, i32) {
 #[bench::nested_arrays_2n(setup = nested_arrays_2n)]
 #[bench::json_roundtrip_n(setup = json_roundtrip_n)]
 #[bench::json_roundtrip_2n(setup = json_roundtrip_2n)]
+#[bench::generator_iter_n(setup = generator_iter_n)]
+#[bench::generator_iter_2n(setup = generator_iter_2n)]
+#[bench::class_instances_n(setup = class_instances_n)]
+#[bench::class_instances_2n(setup = class_instances_2n)]
+#[bench::string_builders_n(setup = string_builders_n)]
+#[bench::string_builders_2n(setup = string_builders_2n)]
+#[bench::template_build_n(setup = template_build_n)]
+#[bench::template_build_2n(setup = template_build_2n)]
+#[bench::array_search_n(setup = array_search_n)]
+#[bench::array_search_2n(setup = array_search_2n)]
+#[bench::arguments_apply_n(setup = arguments_apply_n)]
+#[bench::arguments_apply_2n(setup = arguments_apply_2n)]
+#[bench::rest_patterns_n(setup = rest_patterns_n)]
+#[bench::rest_patterns_2n(setup = rest_patterns_2n)]
+#[bench::array_moves_n(setup = array_moves_n)]
+#[bench::array_moves_2n(setup = array_moves_2n)]
+#[bench::shift_unshift_n(setup = shift_unshift_n)]
+#[bench::shift_unshift_2n(setup = shift_unshift_2n)]
 fn run(setup: (Vm, u32, i32)) -> Outcome {
     work(black_box(setup))
 }
