@@ -270,35 +270,216 @@ Order matters: each task builds on the ones above it.
   record the interpreter-vs-QuickJS ratio. Phase 1 gate: real scripts run
   and the interpreter is within 2× of QuickJS.
 
-## Phase 2 — Full language and built-ins (broken down at the monthly review)
+## Phase 2 — Full language and built-ins
 
-Spec-generated built-ins from ECMA-262 pseudocode (fallback: hand-written),
-RegExp via `regress`, Proxy and Reflect, typed arrays and ArrayBuffer,
-Map/Set/WeakMap/WeakRef, iterators and generators complete, modules,
-Annex B, built-in TypeScript type stripping, debugger hooks, WebAssembly
-build target. Gate: 100% of Test262 for the current ECMAScript edition,
-before any JIT work starts (John, 2026-11-25, D-056).
+Gate: 100% of Test262 for the current ECMAScript edition, before any JIT
+work starts (John, 2026-11-25, D-056). Broken into tasks 2026-12-30 from a
+chat session with John, from a probe of 63 language features on `main` and
+the missing Test262 runs per directory (36,473 of 103,348 pass). "Missing"
+counts below are runs, taken that day; they overlap where a test needs
+several features. Split a task that turns out larger than one run
+(AUTOPILOT.md step 5). Every new built-in brings its differential corpus
+file, takes finished files off `tests/diff/pending.txt`, and gets a fuzz
+target when it parses or decodes input.
 
-Always included when Phase 2 is broken down (requested by John, 2026-11-20):
+### 2A. Housekeeping first
 
-- **Real-world code corpus.** A `realworld/` suite of popular npm packages
-  (start with React and ReactDOM server rendering, jQuery on a minimal DOM
-  stub, lodash, Vue, the TypeScript compiler, Babel, a bundler such as
-  esbuild-wasm or Rollup, marked, moment/date-fns, a JSON-heavy workload)
-  plus JetStream, Octane and SunSpider from GitHub. Each entry runs on
-  FerroJS and Node.js through the differential harness (same output, same
-  errors) and, where the package has its own test suite, runs that suite
-  too. Pass count per package goes on the dashboard. Packages come from the
-  npm registry, which the run environment can reach; pin exact versions.
-- **Real-world gate.** Once a package passes, it joins the gate: it must
-  keep passing, like the Test262 baseline.
-- **Real-world tuning.** Profile the corpus and the benchmarks against V8,
-  QuickJS and Boa weekly; slow spots become roadmap tasks.
-- **Restore five Test262 ids** (D-096): when `eval` and
-  `SharedArrayBuffer` are built, the ids listed there must pass again and
-  go back into the baseline.
-- Live websites need a browser (Ironswift) and open internet; that work is
-  planned after FerroJS can be embedded in Ironswift.
+- [ ] 2.1 Merge `hold/side-case-oracle` (HELD, its own gate and CI passed)
+  onto `main` after a full gate, and rewrite `conformance/bench-baseline.txt`
+  with the gate's toolchain (`tools/bench.sh check --write`): the speed fixes
+  merged on 2026-12-30 (D-141) kept the older, higher counts.
+- [ ] 2.2 Arrays past 2^20 elements: `DENSE_LIMIT` (D-040) turns a store
+  sparse at 1,048,576, where every lookup is linear, so building a
+  2,000,000-element list by `push` or `a[i] = i` doesn't finish in 40 s
+  (1,000,000 takes 0.9 s; the old 16 MiB heap hid this). Keep stores that
+  fill in order dense up to what the heap allows, and give sparse stores a
+  lookup that isn't linear. Tests at 4,000,000 elements, and a scaling pair
+  for the sparse store. This is the elements store, not the heap design; if
+  a fix needs a `ferrojs-core` layout change, AUTOPILOT.md step 7 applies.
+- [ ] 2.3 Error messages a person can use: `x is not defined` instead of `a
+  name is not defined`, `o.f is not a function` instead of `not a function`,
+  and calling a missing method (`[1].flat()`) must report its TypeError
+  instead of `Uncaught undefined`. Then `Error.prototype.stack` (function,
+  file, line).
+- [ ] 2.4 Scope of "100%": list which of the 103,348 runs the Phase 2 goal
+  covers. `docs/PLAN.md` excludes `staging`, Stage 3 proposals and Intl
+  (reported separately), but the pass rate counts them. Use Test262's
+  `features.txt` and the current edition. Show both rates on the dashboard;
+  keep the headline rate as it is and put the question of changing it in
+  `docs/QUESTIONS.md`.
+
+### 2B. Everyday language
+
+- [ ] 2.5 `for-in` statements (EnumerateObjectProperties order, prototype
+  chain, deletion during the loop).
+- [ ] 2.6 `for-of` statements with IteratorClose on `break`, `return`,
+  `throw` and labels; per-iteration bindings; destructuring heads
+  (`for-of` 94 of 751 files).
+- [ ] 2.7 String iterators (`String.prototype[@@iterator]`): array patterns,
+  spread and `yield*` over strings.
+- [ ] 2.8 Arrows: `this`, `super`, `super()`, `new.target` and `arguments`
+  inside arrows, class field initializers included; spread in `super(...)`.
+- [ ] 2.9 Object literals: spread, `__proto__: v`, `super` in methods,
+  anonymous-function names under computed keys and in assignments
+  (`=`, `??=`, `||=`, `&&=`).
+- [ ] 2.10 Optional chaining and optional calls, `delete a?.b` included.
+- [ ] 2.11 Tagged templates: the frozen template object, one per site; and
+  `String.raw`.
+- [ ] 2.12a Private fields and `#x in o` (static ones included).
+- [ ] 2.12b Private methods and accessors; the class directories'
+  remaining failures (about 5,000 files in `class` still don't pass, most
+  of them for private names). needs: 2.12a
+- [ ] 2.13 Strings with lone surrogates in literals, templates and property
+  names; `isWellFormed` and `toWellFormed` against them.
+- [ ] 2.14a Accessor elements: getters and setters on index keys, in
+  literals, classes and `defineProperty`; they end an argument's mapping.
+- [ ] 2.14b The rest of `Object` (3,056 missing): `fromEntries`, `groupBy`,
+  `__defineGetter__` and the like, `__proto__`. needs: 2.14a
+- [ ] 2.15 `Symbol.hasInstance` (script-defined, and
+  `Function.prototype[@@hasInstance]`), and the rest of `Symbol`,
+  `Symbol.species` included.
+- [ ] 2.16 The rest of `Array` (2,123 missing): `from`, `fromAsync` once
+  2.20 exists, `flat`, `flatMap`, `copyWithin`, `toSorted`, `toReversed`,
+  `toSpliced`, `with`, `@@unscopables`. needs: 2.6, 2.7
+
+### 2C. Async, generators and iterators
+
+- [ ] 2.17 `Promise` statics (1,038 missing): `all`, `allSettled`, `any`,
+  `race`, `try`; `AggregateError`. needs: 2.6
+- [ ] 2.18 (risky) Async generators: the request queue, `yield`, `yield*`,
+  `return`, AsyncFromSyncIterator (about 800 files in the two
+  `async-generator` directories). needs: 2.17
+- [ ] 2.19 `for await` (92 of 1,234 files). needs: 2.6, 2.18
+- [ ] 2.20 Remaining generator and async gaps, listed in D-100 and
+  `docs/held/COMBINED.md`; `Array.fromAsync`. needs: 2.16, 2.19
+- [ ] 2.21 `Iterator` and its helpers (1,342 missing). needs: 2.6
+
+### 2D. Collections and binary data
+
+- [ ] 2.22 `Map` and `Set` (insertion order, changes during iteration, the
+  set-algebra methods) with linear-time tables and a scaling pair.
+  needs: 2.6
+- [ ] 2.23 (risky) `WeakMap`, `WeakSet`, `WeakRef`,
+  `FinalizationRegistry`. They need weak cells in the collector; a change to
+  the collector's design is Proposed (needs John), D-062. needs: 2.22
+- [ ] 2.24 (risky) `ArrayBuffer` (resizable, `transfer`) and `DataView`
+  (1,562 missing). Buffer memory outside the heap cage would be a heap
+  design change: D-062.
+- [ ] 2.25a (risky) Typed arrays, part 1: the exotic object, constructors,
+  element access and out-of-bounds rules. needs: 2.24
+- [ ] 2.25b Typed arrays, part 2: the prototype methods (4,336 missing for
+  both parts). needs: 2.25a, 2.16
+- [ ] 2.26 `Uint8Array` base64 and hex. needs: 2.25b
+- [ ] 2.27 (risky) `SharedArrayBuffer`, `Atomics` and the multi-agent host
+  hooks (982 missing). Restores two of D-096's five ids. needs: 2.25a
+
+### 2E. Built-ins
+
+- [ ] 2.28a `BigInt`, part 1: the value and its cell, literals, arithmetic
+  and comparison. A new value kind touches D-001: use the pointer tag the
+  encoding already allows, or propose it (needs John).
+- [ ] 2.28b `BigInt`, part 2: the constructor, `asIntN`, `toString`,
+  conversions, and the typed array kinds. needs: 2.28a, 2.25a
+- [ ] 2.29a RegExp, part 1: `regress` behind the engine (literals, `exec`,
+  `test`, flags, `lastIndex`, named groups, `d` and `v` flags), with a step
+  or time limit so a bad pattern can be interrupted, and a fuzz target.
+- [ ] 2.29b RegExp, part 2: `@@match`, `@@matchAll`, `@@replace`,
+  `@@search`, `@@split` and the `String` methods that use them, `escape`,
+  Annex B syntax (3,372 missing for both parts). needs: 2.29a, 2.7
+- [ ] 2.30 The rest of `String` (893 missing): `normalize`,
+  `localeCompare`, Annex B HTML methods. needs: 2.29b
+- [ ] 2.31a `Reflect` (306 missing).
+- [ ] 2.31b (risky) `Proxy`: all 13 traps with their invariants, through
+  every internal method (607 missing). needs: 2.31a, 2.14a
+- [ ] 2.32a `Date`, part 1: time values, UTC, parsing, getters and setters
+  through the clock hook.
+- [ ] 2.32b `Date`, part 2: local time and time zones, strings, Annex B
+  (1,220 missing for both parts). needs: 2.32a
+- [ ] 2.33 Global functions: `encodeURI`, `decodeURI` and their component
+  forms, `escape`, `unescape` (346 missing in the four URI directories).
+- [ ] 2.34 `Function`: the global constructor and the ones for generators
+  and async functions, `toString` source text, `caller` and `arguments`
+  rules (815 missing). needs: 2.36
+- [ ] 2.35 The rest of `Math`, `JSON`, `Number`, `Boolean` and the error
+  types (256, 146, 116, 29 and 242 missing).
+
+### 2F. Scopes, eval and modules
+
+- [ ] 2.36 Indirect `eval` and the compile-at-run-time path, with the
+  host's permission hook.
+- [ ] 2.37 (risky) Direct `eval`: dynamic scopes, `var` hoisting out of it.
+  Restores the other three D-096 ids. needs: 2.36
+- [ ] 2.38 `with` statements and `@@unscopables` (16 of 181 files).
+  needs: 2.37
+- [ ] 2.39 Annex B language: functions in blocks and in `if`, `var` over a
+  catch parameter, HTML-like comments, call assignment targets in patterns
+  (845 missing). needs: 2.37
+- [ ] 2.40a Modules, part 1: records, linking, `import` and `export`, live
+  bindings, namespace objects, cycles; the host loader hook.
+- [ ] 2.40b Modules, part 2: top-level `await`, dynamic `import()`,
+  `import.meta`, JSON modules and import attributes (`dynamic-import` 376 of
+  1,005 files). needs: 2.40a, 2.17
+- [ ] 2.41 Early errors and identifiers: the syntax tests that still fail
+  (`identifiers` 120 missing, `literals` 151, Unicode version included).
+
+### 2G. Features whose edition 2.4 settles
+
+Do these once 2.4 says they belong to the current edition; otherwise they
+come after the Phase 2 gate, behind a flag.
+
+- [ ] 2.42 `using`, `await using`, `DisposableStack`,
+  `AsyncDisposableStack`, `SuppressedError`. needs: 2.4, 2.19
+- [ ] 2.43 `Temporal` through `temporal_rs` (9,232 missing). Split by type
+  first. needs: 2.4, 2.28b
+- [ ] 2.44 Newer `Math`, `JSON` and other methods the probe found missing
+  (`Math.sumPrecise`, `Math.f16round`, `JSON.rawJSON`). needs: 2.4
+- [ ] 2.45 `ShadowRealm`, decorators and auto-accessors. needs: 2.4
+
+### 2H. Safety and speed
+
+- [ ] 2.46 Long fuzz run: every target for at least 30 minutes, from a kept
+  corpus; fix or file each finding. Repeat after 2.31b and 2.40b.
+- [ ] 2.47 (risky) Security review of `ferrojs-core` and every `unsafe`
+  block by a fresh reviewer, plus limits a host relies on (heap, stack,
+  interrupts inside built-ins and RegExp). needs: 2.29a
+- [ ] 2.48 The one-time crash from 1.12e (`docs/held/1.12e.md`): run Test262
+  50 times with core dumps on, under GC stress as well; find it or record
+  that it didn't come back.
+- [ ] 2.49 Measure against QuickJS again (`tools/vs-quickjs.sh`; 8.0× slower
+  before Phase 1 merged, D-116, and the Phase 1 goal is 2×). Record the
+  ratio and file a task for each of the largest costs.
+- [ ] 2.50 Memory per named property: an object with 130,000 of them filled
+  16 MiB. Measure, and shrink it inside the current design; a layout change
+  is John's (D-062).
+
+### 2I. Real programs (John, 2026-11-20)
+
+- [ ] 2.51 `realworld/` harness: pinned npm packages run on FerroJS and
+  Node.js through the differential tool, with a pass count on the
+  dashboard; a package that passes joins the gate and must keep passing.
+  Start with lodash, marked and date-fns. needs: 2.29b, 2.40a
+- [ ] 2.52 React and ReactDOM server rendering, Vue, jQuery on a minimal DOM
+  stub. needs: 2.51
+- [ ] 2.53 The TypeScript compiler, Babel, a bundler, a JSON-heavy workload;
+  JetStream, Octane and SunSpider from GitHub. needs: 2.51
+- [ ] 2.54 Weekly profile of the corpus against V8, QuickJS and Boa; slow
+  spots become tasks here. needs: 2.51
+
+Live websites need a browser (Ironswift) and open internet; that work is
+planned after FerroJS can be embedded in Ironswift.
+
+### 2J. Platform and finish
+
+- [ ] 2.55 Built-in TypeScript: type stripping through oxc. needs: 2.40a
+- [ ] 2.56 Debugger hooks: breakpoints, stepping and scope inspection for a
+  host (the protocol comes in Phase 4). needs: 2.3
+- [ ] 2.57 FerroJS compiled to WebAssembly as a build target.
+- [ ] 2.58 Spec-generated built-ins: try ECMA-262's pseudocode on one
+  finished built-in and compare; decide whether to go on (`docs/PLAN.md`).
+- [ ] 2.59 Intl (6,788 runs, reported separately): scope and split.
+  needs: 2.4
+- [ ] 2.60 The last failures: group whatever still fails by cause and file
+  a task for each group, until the gate is met. needs: 2.4
 
 ## Phase 3 onward
 

@@ -3220,3 +3220,52 @@ planning document and gets logged here as each is implemented.
   -39%, `accessors` -36%, `object_keys` -25%, `index_grow` -20%.
 - **Rejected:** dropping the two `lexical/` files that hung (the tool was
   wrong, not the tests).
+
+## D-141 Merging seven more held side branches into main
+- **Status:** Accepted (chat session on Opus 5.6, 2026-12-30; John said
+  yes to merging them if they pass together).
+- **Choice:** `hold/side-` numeric-corpus, bench-baseline, scaling-traps,
+  scaling-more, lastindexof-speed, shift-speed and species-corpus, joined
+  on `hold/side-merge-2` and gated together. The three branches that add
+  scaling workloads to `scaling.rs` keep all of them.
+  `side-private-corpus` and `side-exceptions-corpus` are earlier commits of
+  shift-speed and species-corpus, not separate work.
+- **Benchmarks:** `side-bench-baseline`'s counts, plus each branch's own new
+  benchmarks. Counts the speed fixes lowered are not lowered here; task 2.1
+  rewrites the file with the gate's toolchain. `shift_unshift` leaves
+  `scaling-known.txt`: with shift-speed's memmove it measures 1.96x.
+- **`move_value_bits` and `BARRIER_ACTIVE`** (shift-speed, `ferrojs-core`):
+  a run of value slots moves inside one cell with one bounds check, as if
+  each had been stored through `write_value_bits`. While
+  `NoGc::BARRIER_ACTIVE` is `false` the write barrier returns at once. A
+  collector that fills in the barrier must set it, and one that snapshots
+  at the beginning must extend `move_value_bits` to pass the overwritten
+  values too. This is inside the accepted design (D-022, D-023).
+
+## D-142 Default heap: 1 GiB, with `--heap-size` up to 4 GiB
+- **Status:** Accepted (John, 2026-12-30, in his chat). A heap decision, so
+  his under D-062; it sets the default that D-002 gave as 4 GB.
+- **Choice:** `Options::default()` and the `ferrojs` command both use
+  1 GiB (`DEFAULT_HEAP_SIZE`). `--heap-size <size>` sets another limit, at
+  most 4 GiB (`MAX_HEAP_SIZE`, the cage). Test262 and the differential
+  runner stay at 16 MiB, the size the baseline was recorded with;
+  `VmOptions::default()` and the fuzz targets are unchanged. Sizes round up
+  to whole 256 KiB chunks.
+- **Why:** 16 MiB (from 1.9) stopped a list at about 516,000 numbers.
+  Chunks are committed only as they fill: starting the command takes 4 ms
+  and 13 MB with 16 MiB, 1 GiB or 4 GiB.
+- **Differs from the branch:** `hold/side-heap-size` was built with
+  256 MiB for embedding and 4 GiB for the command, quoting a go-ahead from
+  John in its own session. His answer in chat, later the same day, was
+  1 GiB, so that replaces both numbers. Its held note is kept as history.
+- **Known limits:** the heap never gives chunks back (GC design, John's);
+  arrays past 2^20 elements turn sparse and become very slow (task 2.2).
+
+## D-143 Phase 2 broken into 68 tasks; chat session outside a monthly review
+- **Status:** Accepted (John said yes to writing the list, 2026-12-30).
+- **Choice:** `docs/ROADMAP.md` Phase 2, ordered by what real code needs
+  first, from a probe of 63 features and Test262's missing runs. Phase
+  weights are unchanged, and Phase 2 is still measured by Test262 (D-056).
+  Built-ins stay hand-written (D-063); 2.58 tries spec generation on one.
+- **Rejected:** counting only in-scope tests now (it would change the
+  headline rate John reads; 2.4 brings him the numbers first).

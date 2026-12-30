@@ -219,8 +219,9 @@ const ARRAY_MOVES: &str = "function f(n) { const a = []; \
      return s + b.length + c.length + d.length + c.slice().reverse()[0]; }";
 
 /// A queue at the front: `n` `unshift`s, then `shift` until empty. Each
-/// call moves every element (§23.1.3.27, §23.1.3.37 step 4b), so the
-/// pair is quadratic; listed in `conformance/scaling-known.txt`.
+/// call moves every element (§23.1.3.27, §23.1.3.37 step 4b), but as one
+/// memmove (D-141), which is too cheap at these sizes to show as
+/// quadratic.
 #[cfg(target_os = "linux")]
 const SHIFT_UNSHIFT: &str =
     "function f(n) { const a = []; for (let i = 0; i < n; i++) a.unshift(i); \
