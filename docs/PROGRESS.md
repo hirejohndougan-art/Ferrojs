@@ -798,3 +798,18 @@ One entry per autopilot run, newest at the bottom. Format is in
 - Test262: 36473 (+140)
 - Next: break Phase 2 into tasks. A held branch's CI result has to be
   checked too: `hold/side-lexical-corpus` was HELD while its CI failed.
+
+## 2026-12-30 10:45 UTC — merge: seven held side branches, 1 GiB default heap, Phase 2 task list
+- Result: merged (chat session on Opus 5.6; John said yes to all three)
+- Changed: `shift`/`unshift`/`splice` move elements with one memmove,
+  `lastIndexOf` searches from the end, 17 new scaling benchmarks, numeric
+  and species corpora (D-141); default heap 1 GiB with `--heap-size`
+  (D-142); Phase 2 broken into 68 tasks (D-143). `hold/side-case-oracle`
+  was HELD after John's list and is task 2.1.
+- Gate: every local step passes (177 corpus files, 0 differ; 123
+  benchmarks, 0 slower). Miri can't run here; it passes in CI on this
+  branch. `ferrojs-core` changes only by shift-speed, unchanged since its
+  own two reviews, so no new review ran.
+- Decisions: D-141, D-142, D-143
+- Test262: 36473 (+0)
+- Next: 2.1. The merge hold is over: runs merge their own work again.
