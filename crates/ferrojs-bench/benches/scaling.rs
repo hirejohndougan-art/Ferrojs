@@ -146,6 +146,14 @@ const JSON_ROUNDTRIP: &str =
     "function f(n) { const o = {}; for (let i = 0; i < n; i++) o['k' + i] = [i]; \
      return JSON.stringify(JSON.parse(JSON.stringify(o))).length; }";
 
+/// A string of `2n` units scanned from the end with `lastIndexOf`, one
+/// match per two units, then a long needle found only at the start: each
+/// call costs the distance it searches, not the length of the string.
+#[cfg(target_os = "linux")]
+const LAST_INDEX_SCAN: &str = "function f(n) { let s = ''; for (let i = 0; i < n; i++) s += 'ab'; \
+     let c = 0; let i = s.lastIndexOf('a'); while (i > 0) { c++; i = s.lastIndexOf('a', i - 1); } \
+     return c + ('needle' + s).lastIndexOf('needle'); }";
+
 /// The engine with `source` loaded, its template index and the size.
 #[cfg(target_os = "linux")]
 fn loaded(source: &str, n: i32) -> (Vm, u32, i32) {
@@ -299,6 +307,15 @@ fn json_roundtrip_2n() -> (Vm, u32, i32) {
 }
 
 #[cfg(target_os = "linux")]
+fn last_index_scan_n() -> (Vm, u32, i32) {
+    loaded(LAST_INDEX_SCAN, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn last_index_scan_2n() -> (Vm, u32, i32) {
+    loaded(LAST_INDEX_SCAN, 2_000)
+}
+
+#[cfg(target_os = "linux")]
 fn promise_chain_n() -> (Vm, u32, i32) {
     loaded(PROMISE_CHAIN, 300)
 }
@@ -341,6 +358,8 @@ fn promise_chain_2n() -> (Vm, u32, i32) {
 #[bench::nested_arrays_2n(setup = nested_arrays_2n)]
 #[bench::json_roundtrip_n(setup = json_roundtrip_n)]
 #[bench::json_roundtrip_2n(setup = json_roundtrip_2n)]
+#[bench::last_index_scan_n(setup = last_index_scan_n)]
+#[bench::last_index_scan_2n(setup = last_index_scan_2n)]
 fn run(setup: (Vm, u32, i32)) -> Outcome {
     work(black_box(setup))
 }

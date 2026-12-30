@@ -58,6 +58,7 @@ pub(super) fn call(it: &mut Interp<'_, '_>, b: Builtin, this: Value, args: &[Val
         | Builtin::StringEndsWith
         | Builtin::StringIncludes
         | Builtin::StringIndexOf
+        | Builtin::StringLastIndexOf
             if this.is_string() =>
         {
             in_place(it, b, this, arg(0), arg(1))
@@ -179,6 +180,45 @@ fn in_place(it: &mut Interp<'_, '_>, b: Builtin, this: Value, a0: Value, a1: Val
             it.flatten_value(this);
             let units = range_of(it, this, from as usize, to as usize);
             string(it, units)
+        }
+        Builtin::StringLastIndexOf => {
+            // §22.1.3.11 steps 3-6: searchStr = ? ToString(searchString),
+            // numPos = ? ToNumber(position); NaN means +∞.
+            let search = props::to_string(it, a0)?;
+            let num = to_number(it, a1)?;
+            let pos = if num.is_nan() {
+                f64::INFINITY
+            } else {
+                num.trunc()
+            };
+            let total = len as usize;
+            let n = search.len();
+            // Steps 7-10: start is pos clamped to 0..=len - searchLen; an
+            // empty searchStr is found at start.
+            let found = if n > total {
+                None
+            } else if n == 0 {
+                Some(pos.clamp(0.0, len) as usize)
+            } else {
+                let last = (pos.clamp(0.0, len) as usize).min(total - n);
+                it.flatten_value(this);
+                // Step 11, from start down: a last window in place (a
+                // near match costs no copy), then one bulk copy of the
+                // units the remaining candidates cover.
+                let window_low = last.saturating_sub(64);
+                let near = (window_low..=last)
+                    .rev()
+                    .find(|&i| (0..n).all(|k| unit_of(it, this, i + k) == search[k]));
+                match near {
+                    Some(i) => Some(i),
+                    None if window_low == 0 => None,
+                    None => {
+                        let head = range_of(it, this, 0, window_low - 1 + n);
+                        last_index_of(&head, &search, window_low - 1)
+                    }
+                }
+            };
+            Ok(Value::number(found.map_or(-1.0, |i| i as f64)))
         }
         _ => {
             // startsWith, endsWith, includes: a RegExp is a TypeError.
@@ -593,12 +633,32 @@ fn index_of(s: &[u16], search: &[u16], from: usize) -> Option<usize> {
 }
 
 /// The last index `<= last` where `search` occurs in `s` (`search` not
-/// empty, fitting in `s`): [`index_of`] on the reversed strings.
+/// empty, `last + search.len() <= s.len()`). Scans `s` backwards in place
+/// and stops at the first match from the end, so the cost is the distance
+/// searched, not the length of `s` (Knuth-Morris-Pratt on the reversed
+/// needle for needles past a few units).
 fn last_index_of(s: &[u16], search: &[u16], last: usize) -> Option<usize> {
-    let end = last + search.len();
-    let rs: Vec<u16> = s[..end].iter().rev().copied().collect();
+    let n = search.len();
+    if n <= 4 {
+        return (0..=last).rev().find(|&i| s[i..i + n] == search[..]);
+    }
     let rn: Vec<u16> = search.iter().rev().copied().collect();
-    index_of(&rs, &rn, 0).map(|r| end - r - search.len())
+    let fail = failure(&rn);
+    let mut q = 0;
+    for i in (0..last + n).rev() {
+        let c = s[i];
+        while q > 0 && rn[q] != c {
+            q = fail[q - 1];
+        }
+        if rn[q] == c {
+            q += 1;
+        }
+        if q == n {
+            // The reversed match ends at `i`: the match is `i..i + n`.
+            return Some(i);
+        }
+    }
+    None
 }
 
 /// The KMP failure function of `p`.
@@ -841,4 +901,63 @@ pub(super) fn install(
         define_value(s, tables, proto, alias, fv, METHOD)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{index_of, last_index_of};
+
+    /// The last start `<= last` of `search` in `s`, by brute force.
+    fn naive_last(s: &[u16], search: &[u16], last: usize) -> Option<usize> {
+        (0..=last)
+            .rev()
+            .find(|&i| s[i..i + search.len()] == search[..])
+    }
+
+    fn units(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn last_index_of_matches_brute_force() {
+        let hay = units("abaabaabaababaabaabaaabaabaababaabaaba-xyzxyzzxyzxyzxyz");
+        let needles = [
+            "a",
+            "ab",
+            "aba",
+            "abaa",
+            "abaab",
+            "baaba",
+            "abaabaab",
+            "aabaababa",
+            "xyzxyz",
+            "zxyzx",
+            "xyzxyzxyz",
+            "q",
+            "qqqqqq",
+            "-xyzx",
+        ];
+        for needle in needles {
+            let n = units(needle);
+            for last in 0..=hay.len() - n.len() {
+                assert_eq!(
+                    last_index_of(&hay, &n, last),
+                    naive_last(&hay, &n, last),
+                    "{needle:?} at or before {last}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn last_index_of_agrees_with_index_of_on_one_match() {
+        let mut hay = vec![u16::from(b'x'); 500];
+        let needle = units("needle");
+        hay.splice(123..123, needle.iter().copied());
+        let last = hay.len() - needle.len();
+        assert_eq!(last_index_of(&hay, &needle, last), Some(123));
+        assert_eq!(index_of(&hay, &needle, 0), Some(123));
+        assert_eq!(last_index_of(&hay, &needle, 122), None);
+        assert_eq!(last_index_of(&hay, &needle, 123), Some(123));
+    }
 }
