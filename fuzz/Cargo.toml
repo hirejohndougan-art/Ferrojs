@@ -36,6 +36,13 @@ debug-assertions = true
 overflow-checks = true
 
 [[bin]]
+name = "case_mapping"
+path = "fuzz_targets/case_mapping.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "value_bits"
 path = "fuzz_targets/value_bits.rs"
 test = false
