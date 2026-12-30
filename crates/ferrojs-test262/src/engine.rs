@@ -166,10 +166,20 @@ fn unnamed_thrown(value: &ferrojs::JsValue) -> Thrown {
     }
 }
 
+/// The heap each Test262 and differential test runs in: 16 MiB, the size
+/// the Test262 baseline was recorded with. It stays this small (the
+/// engine's default is 256 MiB) so that a test which allocates without end
+/// fails quickly and many tests can run in parallel.
+pub const TEST_HEAP_SIZE: u64 = 16 * 1024 * 1024;
+
 /// The body of a job thread: makes the engine, hands its interrupt flag to
 /// the runner, installs the host hooks and runs the script.
 fn run_in_fresh_engine(source: &str, stop: &mpsc::Sender<Arc<AtomicBool>>) -> Execution {
-    let mut engine = match ferrojs::Engine::new() {
+    let options = ferrojs::Options {
+        heap_size: TEST_HEAP_SIZE,
+        ..ferrojs::Options::default()
+    };
+    let mut engine = match ferrojs::Engine::with_options(options) {
         Ok(e) => e,
         Err(e) => return Execution::Crash(format!("could not make an engine: {e}")),
     };

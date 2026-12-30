@@ -43,10 +43,23 @@ use ferrojs_vm::{Vm, VmOptions};
 /// functions as markers (no handles to them yet).
 pub use ferrojs_vm::HostValue as JsValue;
 
+/// The heap size [`Options::default`] gives an engine: 256 MiB. Address
+/// space for the whole heap is reserved up front, but memory is committed
+/// one 256 KiB chunk at a time as the heap fills, so a script that keeps
+/// little alive uses little memory.
+pub const DEFAULT_HEAP_SIZE: u64 = 256 * 1024 * 1024;
+
+/// The largest heap an engine can have: 4 GiB, the whole cage that 32-bit
+/// heap references can address (D-002).
+pub const MAX_HEAP_SIZE: u64 = ferrojs_core::cage::MAX_CAGE_SIZE;
+
 /// Engine settings.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    /// Heap size in bytes (rounded up to the heap's 256 KiB chunks).
+    /// Heap size in bytes, rounded up to the heap's 256 KiB chunks; at
+    /// least 512 KiB and at most [`MAX_HEAP_SIZE`]. The default is
+    /// [`DEFAULT_HEAP_SIZE`]. Running out of heap ends a script with
+    /// [`Error::OutOfMemory`].
     pub heap_size: u64,
     /// Frame stack size in 8-byte slots; deeper recursion is a
     /// `RangeError`.
@@ -60,7 +73,7 @@ impl Default for Options {
     fn default() -> Options {
         let vm = VmOptions::default();
         Options {
-            heap_size: vm.heap_size,
+            heap_size: DEFAULT_HEAP_SIZE,
             stack_slots: vm.stack_slots,
             gc_stress: vm.cx.gc_stress,
         }
@@ -165,8 +178,9 @@ impl Engine {
     }
 
     pub fn with_options(options: Options) -> Result<Engine, SetupError> {
+        let chunk = u64::from(ferrojs_core::cage::CHUNK_SIZE);
         let mut vm_options = VmOptions {
-            heap_size: options.heap_size,
+            heap_size: options.heap_size.div_ceil(chunk).saturating_mul(chunk),
             stack_slots: options.stack_slots,
             ..VmOptions::default()
         };
