@@ -146,6 +146,58 @@ const JSON_ROUNDTRIP: &str =
     "function f(n) { const o = {}; for (let i = 0; i < n; i++) o['k' + i] = [i]; \
      return JSON.stringify(JSON.parse(JSON.stringify(o))).length; }";
 
+/// An object of `n` named properties copied by `Object.assign`, listed by
+/// `Object.getOwnPropertyNames`, then frozen and tested with
+/// `Object.isFrozen` (attribute changes on every property).
+#[cfg(target_os = "linux")]
+const OBJECT_COPY: &str =
+    "function f(n) { const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i; \
+     const a = Object.assign({}, o); const b = Object.assign({}, a); b.extra = 1; \
+     const names = Object.getOwnPropertyNames(b); Object.freeze(b); \
+     return names.length + Object.isFrozen(b) + a['k' + (n - 1)] + \
+     JSON.stringify(Object.getOwnPropertyDescriptor(b, 'k0')).length; }";
+
+/// A two-byte string of `4n + 1` units through `toUpperCase`,
+/// `toLowerCase`, `trim` and `split`, sliced, concatenated and read with
+/// `at`; a final `indexOf` near the end.
+#[cfg(target_os = "linux")]
+const STRING_CASE: &str = "function f(n) { const s = ' aB\\u00e9'.repeat(n) + ' '; \
+     const u = s.toUpperCase(), l = s.toLowerCase(), t = s.trim(); \
+     const parts = t.split(' '); const r = u.slice(1, -1).concat(l.substring(2)); \
+     let c = 0; for (let i = 0; i < l.length; i += 7) if (l.at(i) === 'b') c++; \
+     return u.length + l.length + t.length + parts.length + r.length + c + \
+     s.indexOf('\\u00e9 ', s.length - 3); }";
+
+/// An array with a hole at every odd index (`2n` long), read by the
+/// callback methods, `indexOf`, `join` and `in`, which must skip holes
+/// without scanning past the end.
+#[cfg(target_os = "linux")]
+const SPARSE_ARRAY: &str =
+    "function f(n) { const a = []; for (let i = 0; i < n; i++) a[2 * i] = i; \
+     let s = 0; a.forEach(function (v) { s += v; }); \
+     return s + a.length + a.indexOf(-1) + a.join('').length + \
+     a.filter(function (v) { return v % 2; }).length + (1 in a); }";
+
+/// `2n` code points (half astral) through `String.fromCharCode` by
+/// `apply` and `String.fromCodePoint` by spread, then walked with
+/// `codePointAt`.
+#[cfg(target_os = "linux")]
+const CHAR_CODES: &str = "function f(n) { const c = []; \
+     for (let i = 0; i < n; i++) c.push(65 + i % 26, 0x1F600 + i % 50); \
+     const s = String.fromCharCode.apply(null, c.filter(function (x) { return x < 0x10000; })); \
+     const t = String.fromCodePoint(...c); let k = 0; \
+     for (let i = 0; i < t.length; i++) { const cp = t.codePointAt(i); if (cp > 0xFFFF) i++; k += cp & 1; } \
+     return s.length + t.length + k; }";
+
+/// `2n` values through two levels of `yield*` delegation, drained with
+/// `next()`, then a spread of a smaller delegating generator.
+#[cfg(target_os = "linux")]
+const YIELD_STAR: &str =
+    "function f(n) { function* leaf(m) { for (let i = 0; i < m; i++) yield i; } \
+     function* mid(m) { yield* leaf(m); yield* leaf(m); } function* top(m) { yield* mid(m); } \
+     let s = 0; const g = top(n); for (let r = g.next(); !r.done; r = g.next()) s += r.value; \
+     return s + [...mid(n >> 2)].length; }";
+
 /// The engine with `source` loaded, its template index and the size.
 #[cfg(target_os = "linux")]
 fn loaded(source: &str, n: i32) -> (Vm, u32, i32) {
@@ -297,6 +349,46 @@ fn json_roundtrip_n() -> (Vm, u32, i32) {
 fn json_roundtrip_2n() -> (Vm, u32, i32) {
     loaded(JSON_ROUNDTRIP, 2_000)
 }
+#[cfg(target_os = "linux")]
+fn object_copy_n() -> (Vm, u32, i32) {
+    loaded(OBJECT_COPY, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn object_copy_2n() -> (Vm, u32, i32) {
+    loaded(OBJECT_COPY, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn string_case_n() -> (Vm, u32, i32) {
+    loaded(STRING_CASE, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn string_case_2n() -> (Vm, u32, i32) {
+    loaded(STRING_CASE, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn sparse_array_n() -> (Vm, u32, i32) {
+    loaded(SPARSE_ARRAY, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn sparse_array_2n() -> (Vm, u32, i32) {
+    loaded(SPARSE_ARRAY, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn char_codes_n() -> (Vm, u32, i32) {
+    loaded(CHAR_CODES, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn char_codes_2n() -> (Vm, u32, i32) {
+    loaded(CHAR_CODES, 2_000)
+}
+#[cfg(target_os = "linux")]
+fn yield_star_n() -> (Vm, u32, i32) {
+    loaded(YIELD_STAR, 1_000)
+}
+#[cfg(target_os = "linux")]
+fn yield_star_2n() -> (Vm, u32, i32) {
+    loaded(YIELD_STAR, 2_000)
+}
 
 #[cfg(target_os = "linux")]
 fn promise_chain_n() -> (Vm, u32, i32) {
@@ -341,6 +433,16 @@ fn promise_chain_2n() -> (Vm, u32, i32) {
 #[bench::nested_arrays_2n(setup = nested_arrays_2n)]
 #[bench::json_roundtrip_n(setup = json_roundtrip_n)]
 #[bench::json_roundtrip_2n(setup = json_roundtrip_2n)]
+#[bench::object_copy_n(setup = object_copy_n)]
+#[bench::object_copy_2n(setup = object_copy_2n)]
+#[bench::string_case_n(setup = string_case_n)]
+#[bench::string_case_2n(setup = string_case_2n)]
+#[bench::sparse_array_n(setup = sparse_array_n)]
+#[bench::sparse_array_2n(setup = sparse_array_2n)]
+#[bench::char_codes_n(setup = char_codes_n)]
+#[bench::char_codes_2n(setup = char_codes_2n)]
+#[bench::yield_star_n(setup = yield_star_n)]
+#[bench::yield_star_2n(setup = yield_star_2n)]
 fn run(setup: (Vm, u32, i32)) -> Outcome {
     work(black_box(setup))
 }
