@@ -9,7 +9,7 @@
 //!
 //! Any of these can start with `--heap-size <size>`: the heap limit in
 //! bytes, or with a `K`, `M` or `G` suffix (binary units), at most `4G`.
-//! The default is the whole 4 GiB heap: memory is committed only as the
+//! The default is 1 GiB. Memory is committed only as the
 //! heap fills, so the limit costs nothing until a script needs it.
 //!
 //! Scripts get one host function, `print(value)`, which writes
@@ -22,7 +22,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use ferrojs::{Engine, Error, JsValue, Options, MAX_HEAP_SIZE};
+use ferrojs::{Engine, Error, JsValue, Options, DEFAULT_HEAP_SIZE, MAX_HEAP_SIZE};
 
 const USAGE: &str = "usage: ferrojs [--heap-size <size>] <file.js>\n       \
                      ferrojs [--heap-size <size>] -e '<source>'";
@@ -50,7 +50,7 @@ fn parse_size(text: &str) -> Option<u64> {
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut heap_size = MAX_HEAP_SIZE;
+    let mut heap_size = DEFAULT_HEAP_SIZE;
     if args.first().is_some_and(|a| a == "--heap-size") {
         let Some(size) = args.get(1).and_then(|s| parse_size(s)) else {
             eprintln!("ferrojs: --heap-size needs a size such as 64M or 1G, at most 4G");

@@ -43,11 +43,11 @@ use ferrojs_vm::{Vm, VmOptions};
 /// functions as markers (no handles to them yet).
 pub use ferrojs_vm::HostValue as JsValue;
 
-/// The heap size [`Options::default`] gives an engine: 256 MiB. Address
+/// The heap size [`Options::default`] gives an engine: 1 GiB. Address
 /// space for the whole heap is reserved up front, but memory is committed
 /// one 256 KiB chunk at a time as the heap fills, so a script that keeps
 /// little alive uses little memory.
-pub const DEFAULT_HEAP_SIZE: u64 = 256 * 1024 * 1024;
+pub const DEFAULT_HEAP_SIZE: u64 = 1024 * 1024 * 1024;
 
 /// The largest heap an engine can have: 4 GiB, the whole cage that 32-bit
 /// heap references can address (D-002).

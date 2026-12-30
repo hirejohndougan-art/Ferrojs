@@ -94,8 +94,8 @@ fn double_dash_runs_a_file_named_like_a_flag() {
 }
 
 /// Half a million elements ran out of the old 16 MiB default heap; the
-/// command now defaults to the whole 4 GiB cage (memory committed as the
-/// heap fills), and `--heap-size` sets a lower limit.
+/// command now defaults to 1 GiB (memory committed as the heap fills), and
+/// `--heap-size` sets another limit, up to 4 GiB.
 const MILLION: &str = "var a = []; for (var i = 0; i < 1000000; i++) a.push(i); \
                        var o = {}; for (var i = 0; i < 200000; i++) o['k' + i] = i; \
                        print(a.length + ' ' + a[999999] + ' ' + o.k199999)";
@@ -108,7 +108,7 @@ fn the_default_heap_holds_a_million_elements() {
 }
 
 #[test]
-fn heap_size_sets_a_lower_limit() {
+fn heap_size_sets_the_limit() {
     let out = ferrojs(&["--heap-size", "16M", "-e", MILLION]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -120,6 +120,10 @@ fn heap_size_sets_a_lower_limit() {
     let out = ferrojs(&["--heap-size", "64m", "-e", "print('small')"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "small\n");
+
+    let out = ferrojs(&["--heap-size", "4G", "-e", "print('large')"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "large\n");
 
     for bad in [
         &["--heap-size"][..],

@@ -1,4 +1,4 @@
-//! The embedding API's heap size: a 256 MiB default (the old 16 MiB ran
+//! The embedding API's heap size: a 1 GiB default (the old 16 MiB ran
 //! out at about half a million array elements), sizes rounded up to whole
 //! 256 KiB chunks, and `OutOfMemory` when a script outgrows the heap.
 

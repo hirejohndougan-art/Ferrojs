@@ -168,7 +168,7 @@ fn unnamed_thrown(value: &ferrojs::JsValue) -> Thrown {
 
 /// The heap each Test262 and differential test runs in: 16 MiB, the size
 /// the Test262 baseline was recorded with. It stays this small (the
-/// engine's default is 256 MiB) so that a test which allocates without end
+/// engine's default is 1 GiB) so that a test which allocates without end
 /// fails quickly and many tests can run in parallel.
 pub const TEST_HEAP_SIZE: u64 = 16 * 1024 * 1024;
 
